@@ -18,7 +18,8 @@ router = Router(name="review")
 FIELDS = {
     "task": {
         "title": "Название", "description": "Описание", "due_date": "Срок",
-        "evidence_quote": "Цитата", "timecode": "Таймкод", "clarification": "Уточнение",
+        "keywords": "Ключевые слова", "evidence_quote": "Цитата",
+        "timecode": "Таймкод", "clarification": "Уточнение",
     },
     "wiki": {"title": "Заголовок", "body": "Текст статьи"},
     "event": {
@@ -59,6 +60,7 @@ def _item_text(item: dict) -> str:
         lines += [
             f"Название: {_short(payload.get('title'), 250)}",
             f"Описание: {_short(payload.get('description'))}",
+            f"Ключевые слова: {', '.join(payload.get('keywords') or []) or 'нет'}",
             f"Из речи — доска: {_short(payload.get('board'))}",
             f"Из речи — исполнитель: {_short(payload.get('assignee'))}",
             f"Из речи — срок: {_short(payload.get('due_date'))}",
@@ -210,6 +212,8 @@ async def field_callback(query: CallbackQuery) -> None:
         hint = " Формат: 2026-10-15T14:00+03:00."
     elif field == "due_date":
         hint = " Формат: 2026-10-15 или 2026-10-15T18:00+03:00; '-' убирает срок."
+    elif field == "keywords":
+        hint = " Укажите слова через запятую; '-' очищает список."
     await query.message.answer(
         f"Пришлите новое значение поля «{FIELDS[item['kind']][field]}» одним сообщением.{hint} /cancel — отмена.",
         reply_markup=ForceReply(selective=True),
@@ -241,6 +245,11 @@ async def edited_text_handler(message: Message) -> None:
             except (ValueError, TypeError):
                 await message.answer("Укажите полный срок: 2026-10-15 или 2026-10-15T18:00+03:00.")
                 return
+    if request["field"] == "keywords":
+        value = [] if value == "-" else [part.strip() for part in value.split(",") if part.strip()]
+        if len(value) > 8 or any(len(part) > 40 for part in value):
+            await message.answer("Укажите до 8 слов через запятую, каждое до 40 символов; '-' очищает список.")
+            return
     if request["field"] in {"start", "end"}:
         try:
             nc.parse_event_time(value)

@@ -48,6 +48,15 @@ class ReviewPersistenceTests(unittest.TestCase):
         item = store.list_items(draft_id, 101)[0]
         self.assertFalse(store.citation_valid(item))
 
+    def test_api_approval_survives_restart_and_is_single_use(self):
+        token = store.save_api_approval(101, "test.md", "Проверенный текст", "task")
+        store.initialize()
+        self.assertIsNone(store.consume_api_approval(token, 202))
+        approved = store.consume_api_approval(token, 101)
+        self.assertEqual(approved["mode"], "task")
+        self.assertEqual(approved["approved_text"], "Проверенный текст")
+        self.assertIsNone(store.consume_api_approval(token, 101))
+
 
 class EventFormattingTests(unittest.TestCase):
     def test_dates_require_complete_information(self):

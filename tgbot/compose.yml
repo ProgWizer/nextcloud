@@ -44,7 +44,7 @@ services:
     cpus: 3.5
     mem_limit: 8g
     tmpfs:
-      - /tmp
+      - /tmp:size=1g
     volumes:
       - whisper_models:/models
       - telegram_bot_api_data:/var/lib/telegram-bot-api:ro

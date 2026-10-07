@@ -37,12 +37,13 @@ MEETING_DRAFT_SCHEMA = {
                     "assignee": NULLABLE_STRING,
                     "due_date": NULLABLE_STRING,
                     "board": NULLABLE_STRING,
+                    "keywords": {"type": "array", "items": {"type": "string"}},
                     "evidence_quote": {"type": "string"},
                     "timecode": {"type": "string"},
                     "clarification": {"type": "string"},
                 },
                 "required": [
-                    "title", "description", "assignee", "due_date", "board",
+                    "title", "description", "assignee", "due_date", "board", "keywords",
                     "evidence_quote", "timecode", "clarification",
                 ],
                 "additionalProperties": False,
@@ -91,7 +92,13 @@ INSTRUCTIONS = """Ты готовишь только ЧЕРНОВИК итого
 Если доска не названа, можно предложить Backlog только как вопрос/вариант, но поле board оставь null.
 Событие календаря создавай в черновике только при явно произнесённых дате и времени; иначе вынеси вопрос в clarification/open_questions.
 Не превращай общую идею в задачу, если никто явно не поручил действие.
+Не создавай отдельную задачу «создать задачу» или «записать поручение»: извлеки само поручение.
+Ключевые слова задачи возвращай короткими русскими словами; если они не нужны, верни пустой массив.
 Не вызывай инструменты, не создавай ничего во внешних системах. Верни JSON строго по заданной схеме."""
+
+TASK_INSTRUCTIONS = """Это отдельный запрос пользователя на создание карточки. Извлеки только явно названные задачи.
+Пустые поля оставляй пустыми или null. Не создавай статью Wiki и событие Calendar из такого запроса.
+Пользователь позднее проверит каждую карточку, выберет реальную доску и отдельно подтвердит публикацию."""
 
 
 def _output_text(response: dict) -> str:
@@ -105,7 +112,7 @@ def _output_text(response: dict) -> str:
     raise RuntimeError("OpenAI returned no structured text")
 
 
-async def create_meeting_draft(approved_text: str) -> tuple[dict, dict]:
+async def create_meeting_draft(approved_text: str, mode: str = "meeting") -> tuple[dict, dict]:
     """Send one approved, locally-cleared copy; no retry and no response storage."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
@@ -113,6 +120,8 @@ async def create_meeting_draft(approved_text: str) -> tuple[dict, dict]:
     input_limit = int(os.getenv("OPENAI_MAX_INPUT_CHARS", str(MAX_INPUT_CHARS)))
     if not approved_text.strip() or len(approved_text) > input_limit:
         raise RuntimeError("Approved transcript is empty or exceeds the configured input limit")
+    if mode not in {"meeting", "task"}:
+        raise ValueError("Unknown draft mode")
 
     import aiohttp
 
@@ -124,7 +133,7 @@ async def create_meeting_draft(approved_text: str) -> tuple[dict, dict]:
     }
     payload = {
         "model": model,
-        "instructions": INSTRUCTIONS,
+        "instructions": INSTRUCTIONS + ("\n\n" + TASK_INSTRUCTIONS if mode == "task" else ""),
         "input": approved_text,
         "store": False,
         "reasoning": {"effort": os.getenv("OPENAI_REASONING_EFFORT", "none")},
@@ -153,6 +162,12 @@ async def create_meeting_draft(approved_text: str) -> tuple[dict, dict]:
         draft = json.loads(_output_text(result))
     except (TypeError, json.JSONDecodeError) as exc:
         raise RuntimeError("OpenAI returned an invalid structured draft") from exc
+    if not isinstance(draft, dict) or not isinstance(draft.get("tasks"), list):
+        raise RuntimeError("OpenAI returned an incomplete draft")
+    if mode == "task":
+        # Text commands create card proposals only, even if the model overreaches.
+        draft["wiki_draft"] = {"title": "", "body": ""}
+        draft["calendar_events"] = []
     usage = result.get("usage") or {}
     safe_usage = {
         "model": result.get("model", model),
@@ -200,6 +215,7 @@ def render_draft_markdown(draft: dict, usage: dict) -> str:
                 f"- Исполнитель: {assignee}",
                 f"- Срок: {due}",
                 f"- Доска: {board}",
+                f"- Ключевые слова: {', '.join(item.get('keywords', [])) or 'нет'}",
                 f"- Цитата: «{item['evidence_quote']}» ({item['timecode']})",
                 f"- Уточнение: {item['clarification'] or 'нет'}",
                 "",

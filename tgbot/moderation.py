@@ -14,6 +14,24 @@ from urllib.parse import quote
 MAX_POLICY_BYTES = 20_000
 CHUNK_CHAR_LIMIT = 7_000
 
+# A small deterministic floor catches obvious secrets even when the local model
+# misses them. It is deliberately conservative: a hit requires manual review.
+OBVIOUS_SECRET_PATTERNS = (
+    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\b(?:пароль|password|api[_ -]?key|токен|secret)\s*[:=—-]\s*(?!\[СКРЫТО:)[^\s,;]+", re.IGNORECASE),
+    re.compile(r"(?<!\d)(?:\+7|8)[\s(.-]*\d{3}[\s).-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}(?!\d)"),
+)
+
+
+def mask_obvious_secrets(text: str) -> tuple[str, int]:
+    """Redact local pattern hits and return their count; any hit blocks cloud use."""
+    count = 0
+    for pattern in OBVIOUS_SECRET_PATTERNS:
+        text, found = pattern.subn("[СКРЫТО: требуется проверка]", text)
+        count += found
+    return text, count
+
 OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {

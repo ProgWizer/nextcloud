@@ -67,11 +67,55 @@ def initialize() -> None:
                 field TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS api_approvals (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                source_name TEXT NOT NULL,
+                approved_text TEXT NOT NULL,
+                mode TEXT NOT NULL CHECK(mode IN ('meeting', 'task')),
+                created_at INTEGER NOT NULL,
+                consumed_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS approvals_by_user ON api_approvals(user_id, created_at);
         """)
 
 
 def _id() -> str:
     return secrets.token_urlsafe(9)
+
+
+def save_api_approval(user_id: int, source_name: str, approved_text: str,
+                      mode: str = "meeting", ttl_seconds: int = 24 * 3600) -> str:
+    if mode not in {"meeting", "task"} or not approved_text.strip():
+        raise ValueError("Некорректная проверенная копия")
+    token = _id()
+    now = int(time.time())
+    with _connect() as connection:
+        connection.execute("DELETE FROM api_approvals WHERE created_at<? OR consumed_at IS NOT NULL",
+                           (now - ttl_seconds,))
+        connection.execute("""
+            INSERT INTO api_approvals(token,user_id,source_name,approved_text,mode,created_at)
+            VALUES(?,?,?,?,?,?)
+        """, (token, user_id, source_name[:255], approved_text, mode, now))
+    return token
+
+
+def consume_api_approval(token: str, user_id: int,
+                         ttl_seconds: int = 24 * 3600) -> dict | None:
+    """Claim a cloud request once, including across restarts and double clicks."""
+    now = int(time.time())
+    with _connect() as connection:
+        row = connection.execute("""
+            SELECT source_name,approved_text,mode FROM api_approvals
+            WHERE token=? AND user_id=? AND consumed_at IS NULL AND created_at>=?
+        """, (token, user_id, now - ttl_seconds)).fetchone()
+        if not row:
+            return None
+        changed = connection.execute("""
+            UPDATE api_approvals SET consumed_at=?
+            WHERE token=? AND user_id=? AND consumed_at IS NULL
+        """, (now, token, user_id))
+        return dict(row) if changed.rowcount == 1 else None
 
 
 def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict) -> str:

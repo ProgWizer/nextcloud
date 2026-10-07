@@ -138,9 +138,10 @@ async def create_card(item: dict) -> str:
     due = normalise_due_date(payload.get("due_date"), timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
     description = "\n\n".join(filter(None, [
         str(payload.get("description") or "").strip(),
+        "Ключевые слова: " + ", ".join(payload.get("keywords") or []) if payload.get("keywords") else "",
         f"Основание: «{payload.get('evidence_quote', '')}» ({payload.get('timecode', '')})",
         f"Источник: Nextcloud /Транскрибация встреч/{item['source_name']}",
-        "Создано с помощью ИИ после подтверждения пользователем.",
+        "Пометка: Создано ИИ. Опубликовано после подтверждения пользователем.",
     ]))
     result = await _json("POST", f"{DECK_PATH}/boards/{board_id}/stacks/{stack_id}/cards", json_data={
         "title": title,
@@ -192,7 +193,13 @@ async def create_collective_page(item: dict) -> str:
     body = str(payload.get("body") or "").strip()
     if not title or not body:
         raise ValueError("Для статьи нужны название и текст")
-    result = await _json("POST", f"{COLLECTIVES_PATH}/collectives/{collective_id}/pages/0",
+    pages_result = await _json("GET", f"{COLLECTIVES_PATH}/collectives/{collective_id}/pages")
+    pages = pages_result.get("pages", []) if isinstance(pages_result, dict) else []
+    landing = next((page for page in pages if isinstance(page, dict)
+                    and page.get("fileName") == "Readme.md" and page.get("parentId") == 0), None)
+    if not landing or not landing.get("id"):
+        raise NextcloudError("Не найдена корневая страница раздела Collectives")
+    result = await _json("POST", f"{COLLECTIVES_PATH}/collectives/{collective_id}/pages/{int(landing['id'])}",
                          json_data={"title": title})
     if not isinstance(result, dict) or not isinstance(result.get("page"), dict):
         raise NextcloudError("Collectives не вернул данные созданной страницы; проверьте раздел вручную")
