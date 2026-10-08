@@ -292,16 +292,16 @@ def render_processed_copy(
     """Build a safe-to-review copy; never mutate the raw transcript."""
     if result.status == "passed":
         body = transcript
-        decision = "Проверка пройдена локально. Запрещённых фрагментов по текущей политике не найдено."
-        summary = "Совпадений: 0"
+        decision = "Проверка завершена. Чувствительные фрагменты не найдены."
+        summary = "Текст готов к следующему этапу."
     elif result.status == "flagged":
         body, masked_count = mask_transcript(transcript, result.findings)
         categories = sorted({finding.category for finding in result.findings})
-        decision = "Найдены фрагменты, замаскированные только в этой копии. Исходная расшифровка не изменена."
-        summary = f"Замаскировано фрагментов: {masked_count}; категории: {', '.join(categories)}"
+        decision = "Чувствительные фрагменты скрыты в этой версии."
+        summary = f"Скрыто фрагментов: {masked_count}; категории: {', '.join(categories)}"
     else:
         body, masked_count = mask_transcript(transcript, result.findings) if result.findings else (transcript, 0)
-        decision = "Нужно проверить вручную. Не передавать внешним моделям и не создавать задачи автоматически."
+        decision = "Нужна ручная проверка перед созданием материалов."
         summary = (
             f"Неподтверждённых совпадений: {len(result.findings)}; "
             f"известные точные совпадения замаскированы: {masked_count}"
@@ -309,10 +309,8 @@ def render_processed_copy(
 
     header = (
         f"# Проверенная копия: {filename}\n\n"
-        f"> **Результат локальной проверки:** {decision}\n"
+        f"> **Результат проверки:** {decision}\n"
         f"> **Итог:** {summary}\n"
-        f"> **Уверенность локальной модели:** {result.confidence:.0%}\n"
-        f"> **Политика:** `{result.policy_hash}`\n\n"
         "---\n\n"
     )
     return header + body

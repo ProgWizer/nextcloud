@@ -36,7 +36,7 @@ class MaskingTests(unittest.TestCase):
         finding = Finding("Пароли и ключи", "TEST-ONLY-SECRET-12345", "00:00:01.000", "тест")
         result = ModerationResult("review", (finding,), "deadbeef1234")
         rendered = render_processed_copy(self.transcript, result, "demo.m4a")
-        self.assertIn("Нужно проверить вручную", rendered)
+        self.assertIn("Нужна ручная проверка перед созданием материалов.", rendered)
         self.assertIn("[СКРЫТО: Пароли и ключи]", rendered)
         self.assertNotIn("TEST-ONLY-SECRET-12345", rendered)
 

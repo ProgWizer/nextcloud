@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import nextcloud_objects as nc
 import workflow_store as store
@@ -71,6 +72,54 @@ class EventFormattingTests(unittest.TestCase):
         self.assertNotIn("\nATTENDEE:", escaped)
         folded = nc._ics_fold("SUMMARY:" + "Пример" * 40)
         self.assertTrue(all(len(line.encode("utf-8")) <= 75 for line in folded.split("\r\n")))
+
+
+class DeckCreationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_create_board_posts_only_after_duplicate_check(self):
+        with patch.object(nc, "list_boards", new=AsyncMock(return_value=[])), \
+             patch.object(nc, "_json", new=AsyncMock(return_value={"id": 17, "title": "[ТЕСТ] Новая доска"})) as create:
+            board = await nc.create_board("[ТЕСТ] Новая доска")
+        self.assertEqual(board["id"], 17)
+        create.assert_awaited_once_with(
+            "POST", nc.DECK_PATH + "/boards",
+            json_data={"title": "[ТЕСТ] Новая доска", "color": "0082c9"},
+        )
+
+    async def test_create_stack_requires_editable_board(self):
+        with patch.object(nc, "list_boards", new=AsyncMock(return_value=[])), \
+             patch.object(nc, "_json", new=AsyncMock()) as create:
+            with self.assertRaises(nc.NextcloudError):
+                await nc.create_stack(17, "[ТЕСТ] Новая колонка")
+        create.assert_not_awaited()
+
+    async def test_create_stack_posts_on_selected_board(self):
+        with patch.object(nc, "list_boards", new=AsyncMock(return_value=[{"id": 17}])), \
+             patch.object(nc, "list_stacks", new=AsyncMock(return_value=[])), \
+             patch.object(nc, "_json", new=AsyncMock(return_value={"id": 23, "title": "[ТЕСТ] Новая колонка"})) as create:
+            stack = await nc.create_stack(17, "[ТЕСТ] Новая колонка")
+        self.assertEqual(stack["id"], 23)
+        create.assert_awaited_once_with(
+            "POST", f"{nc.DECK_PATH}/boards/17/stacks",
+            json_data={"title": "[ТЕСТ] Новая колонка", "order": 999},
+        )
+
+    async def test_manual_assignee_is_written_to_description(self):
+        item = {
+            "source_name": "Текстовая задача 2026-10-08 12:00",
+            "payload": {
+                "board_id": 17, "stack_id": 21, "title": "Подготовить смету",
+                "description": "Собрать данные по расходам.", "assignee_custom": "Александр",
+                "keywords": [], "evidence_quote": "Подготовить смету",
+                "timecode": "", "due_date": None,
+            },
+        }
+        with patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "http://nextcloud.example"}), \
+             patch.object(nc, "_json", new=AsyncMock(return_value={"id": 42})) as create:
+            await nc.create_card(item)
+        payload = create.await_args.kwargs["json_data"]
+        self.assertIn("Ответственный: Александр", payload["description"])
+        self.assertIn("Источник: письменное поручение.", payload["description"])
+        self.assertNotIn("/Транскрибация встреч/", payload["description"])
 
 
 if __name__ == "__main__":

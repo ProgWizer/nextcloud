@@ -212,23 +212,22 @@ async def help_handler(message: Message) -> None:
 async def status_handler(message: Message) -> None:
     authorized = is_allowed(message)
     api_configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
-    api_state = "ключ задан; доступность API проверяется при вызове" if api_configured else "ключ ещё не добавлен"
+    api_state = "готовы" if api_configured else "временно недоступны"
     access_state = "доступ разрешён" if authorized else "доступ к обработке файлов не настроен для вашего аккаунта"
     await message.answer(
         "Состояние бота\n"
         f"• Ваш Telegram ID: {message.from_user.id if message.from_user else 'не определён'}\n"
         f"• Доступ: {access_state}\n"
-        "• Транскрибация Whisper и локальная проверка Qwen: включены\n"
-        f"• Черновики через OpenAI: {api_state}\n"
-        "• Создание карточек Deck, статей Wiki и событий Calendar: только после проверки и отдельного подтверждения каждого пункта\n"
-        "• Черновики после GPT: сохраняются для проверки через /drafts; создание каждого объекта требует отдельного подтверждения\n\n"
-        "Это показывает конфигурацию бота, но не выполняет тестовый запрос к OpenAI."
+        "• Обработка записей и проверка содержимого: готовы\n"
+        f"• Умные черновики: {api_state}\n"
+        "• Карточки, статьи и события создаются после вашего подтверждения\n"
+        "• Сохранённые предложения доступны через /drafts"
     )
 
 
 @router.message(Command("task"))
 async def task_request_handler(message: Message) -> None:
-    """A written task request follows the same local check and approval path as audio."""
+    """Check a written request and offer a task draft without pretending it is audio."""
     if not is_allowed(message):
         await message.answer("Доступ пока не настроен. Отправьте /start администратору.")
         return
@@ -239,24 +238,41 @@ async def task_request_handler(message: Message) -> None:
     if len(text) > MAX_TEXT_REQUEST_CHARS:
         await message.answer("Текст слишком длинный. Для встречи отправьте запись; краткий запрос /task ограничен 4000 символами.")
         return
-    progress = await message.answer("Запрос принят. Проверяю его локально по политике Nextcloud…")
+    progress = await message.answer("Поручение принято. Проверяю данные перед созданием карточки…")
     try:
         if job_lock.locked():
-            await progress.edit_text("Запрос принят в очередь. Обрабатываю записи и заявки по одной.")
+            await progress.edit_text("Поручение принято в очередь.")
         async with job_lock:
-            with tempfile.TemporaryDirectory(prefix="task-", dir="/tmp") as temp_dir:
-                directory = Path(temp_dir)
-                source_name = "Текстовая_заявка_" + datetime.now().astimezone().strftime("%Y-%m-%d_%H-%M-%S") + ".md"
-                transcript = directory / source_name
-                transcript.write_text(
-                    f"# Текстовый запрос: {source_name}\n\n## Текст с таймкодами\n\n"
-                    f"- **00:00:00.000–00:00:00.000** {text}\n",
-                    encoding="utf-8",
+            policy = await fetch_policy()
+            internal_text = f"# Текстовое поручение\n\n- **Текстовая заявка** {text}\n"
+            result = await moderate_transcript(internal_text, policy)
+            checked_text = render_processed_copy(internal_text, result, "Текстовое поручение")
+            checked_text, guard_hits = mask_obvious_secrets(checked_text)
+            if guard_hits:
+                result = ModerationResult(
+                    status="review", findings=result.findings,
+                    policy_hash=result.policy_hash, confidence=result.confidence,
                 )
-                await finish_transcript(message, progress, directory, transcript, source_name, mode="task")
+            if result.status != "passed":
+                await progress.edit_text(
+                    "Поручение требует проверки: в тексте найдены данные, которые нельзя использовать для автоматического черновика. "
+                    "Отредактируйте поручение и отправьте команду /task ещё раз."
+                )
+                return
+            source_name = "Текстовая задача " + datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+            markup = _gpt_approval_keyboard(
+                message.from_user.id, checked_text, source_name, mode="task"
+            ) if message.from_user else None
+            if markup:
+                await progress.edit_text(
+                    "Поручение готово. Нажмите кнопку, чтобы сформировать карточку для проверки.",
+                    reply_markup=markup,
+                )
+            else:
+                await progress.edit_text("Поручение проверено, но создание черновика сейчас недоступно.")
     except Exception:
         logging.exception("Text task request failed")
-        await progress.edit_text("Не удалось обработать запрос. Подробности записаны в журнал без текста заявки.")
+        await progress.edit_text("Не удалось подготовить черновик задачи. Попробуйте позже.")
 
 
 def _help_text(message: Message) -> str:
@@ -266,31 +282,25 @@ def _help_text(message: Message) -> str:
         if is_allowed(message)
         else "Пока ваш аккаунт не добавлен в список доступа. Передайте администратору свой ID ниже."
     )
-    api_note = (
-        "После проверки появится отдельная кнопка согласия на отправку обработанной копии в OpenAI."
-        if os.getenv("OPENAI_API_KEY", "").strip()
-        else "Ключ OpenAI ещё не настроен, поэтому кнопки отправки в GPT не будет."
-    )
+    draft_note = "Создание черновиков готово." if os.getenv("OPENAI_API_KEY", "").strip() else "Создание черновиков временно недоступно."
     return (
-        "Привет! Я бот для обработки записей встреч.\n\n"
+        "Привет! Я превращаю записи встреч в понятные рабочие материалы.\n\n"
         "Как пользоваться\n"
-        "1. Отправьте аудио/видео, голосовое или видеосообщение. Поддерживаются M4A, MP3, WAV, OGG, MP4, MOV, MKV и WEBM.\n"
-        "   Или напишите /task и текст поручения для отдельной карточки.\n"
-        "2. Whisper локально распознает русскую речь и добавит таймкоды. Исходный протокол придёт сюда и сохранится в Nextcloud.\n"
-        "3. Локальная Qwen сверит отдельную копию с политикой проверки из Nextcloud. Найденное будет замаскировано; при сомнении дальнейшая обработка блокируется. Исходник не меняется.\n"
-        "4. Только если проверка пройдена, можно отдельно согласиться на отправку обработанной копии в OpenAI для подготовки черновика итогов встречи.\n\n"
-        "Важно о приватности: исходная расшифровка отправляется в Telegram. OpenAI — внешний облачный сервис; его кнопка появляется только после локальной проверки и требует отдельного нажатия. Локальная проверка не гарантирует обнаружение всех чувствительных данных.\n\n"
-        "После GPT откройте /drafts, проверьте каждый пункт, выберите доску/раздел/календарь и нажмите «Создать в Nextcloud». Бот не создаёт их без отдельного подтверждения.\n\n"
+        "1. Отправьте аудио, видео, голосовое или видеосообщение.\n"
+        "2. Я подготовлю расшифровку с таймкодами и проверенную версию.\n"
+        "3. После вашего подтверждения появятся черновики задач, статьи и встреч.\n"
+        "4. Проверьте их через /drafts, выберите место назначения и создайте нужные материалы в Nextcloud.\n\n"
+        "Для одной задачи используйте /task и напишите поручение обычным текстом. В этом режиме расшифровка и файлы протокола не создаются.\n\n"
         "Команды\n"
         "/start — показать эту инструкцию\n"
         "/help — показать инструкцию ещё раз\n"
         "/status — проверить доступ и текущую конфигурацию\n\n"
-        "/drafts — открыть сохранённые предложения GPT\n"
+        "/drafts — открыть сохранённые предложения\n"
         "/task текст — предложить карточку из письменного поручения\n"
         "/cancel — отменить ввод правки\n\n"
         f"Состояние для вас: {access_note}\n"
         f"Ваш Telegram ID: {user_id}\n"
-        f"OpenAI: {api_note}"
+        f"Состояние: {draft_note}"
     )
 
 
@@ -304,7 +314,7 @@ def _gpt_approval_keyboard(user_id: int, processed_text: str, source_name: str,
     token = save_api_approval(user_id, source_name, processed_text, mode)
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="Отправить проверенную копию в OpenAI API",
+            text=("Сформировать черновик задачи" if mode == "task" else "Подготовить материалы встречи"),
             callback_data=f"gpt:{token}",
         )
     ]])
@@ -323,35 +333,37 @@ async def approve_gpt_handler(query: CallbackQuery) -> None:
     approved_text = pending["approved_text"]
     source_name = pending["source_name"]
     if len(approved_text) > int(os.getenv("OPENAI_MAX_INPUT_CHARS", "100000")):
-        await query.answer("Текст превышает ограничение запроса к GPT.", show_alert=True)
+        await query.answer("Текст слишком большой для создания черновика.", show_alert=True)
         return
 
-    await query.answer("Подтверждено. Отправляю локально проверенную копию в GPT.")
+    await query.answer("Подтверждено. Готовлю черновик.")
     if not query.message:
         return
-    progress = await query.message.answer("Готовлю черновик GPT-6 Luna. Новые данные в Deck/Calendar/Wiki не создаются.")
+    progress_text = "Готовлю черновик задачи…" if pending["mode"] == "task" else "Готовлю предложения для проверки…"
+    progress = await query.message.answer(progress_text)
     try:
         draft, usage = await create_meeting_draft(approved_text, pending["mode"])
-        markdown = render_draft_markdown(draft, usage)
         draft_id = save_draft(query.from_user.id, source_name, approved_text, draft)
-        with tempfile.TemporaryDirectory(prefix="gpt-draft-", dir="/tmp") as temp_dir:
-            stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
-            document = Path(temp_dir) / f"{stamp}_GPT-черновик.md"
-            document.write_text(markdown, encoding="utf-8")
-            try:
-                await upload_to_nextcloud(
-                    document,
-                    os.getenv("NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч"),
+        if pending["mode"] == "meeting":
+            markdown = render_draft_markdown(draft, usage)
+            with tempfile.TemporaryDirectory(prefix="gpt-draft-", dir="/tmp") as temp_dir:
+                stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+                document = Path(temp_dir) / f"{stamp}_Материалы-встречи.md"
+                document.write_text(markdown, encoding="utf-8")
+                try:
+                    await upload_to_nextcloud(
+                        document,
+                        os.getenv("NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч"),
+                    )
+                    saved_notice = "Материалы встречи сохранены."
+                except Exception:
+                    logging.exception("Meeting draft was saved in review database, but file upload failed")
+                    saved_notice = "Файл материалов не сохранился, предложения доступны через /drafts."
+                await query.message.answer_document(
+                    FSInputFile(document),
+                    caption=saved_notice + " Проверьте предложения перед созданием.",
                 )
-                saved_notice = "Черновик GPT сохранён в Nextcloud."
-            except Exception:
-                logging.exception("GPT draft was saved in review database, but Nextcloud file upload failed")
-                saved_notice = "Не удалось сохранить файл черновика в Nextcloud; предложения остались в /drafts."
-            await query.message.answer_document(
-                FSInputFile(document),
-                caption=saved_notice + " Проверьте цитаты и уточнения; объекты ещё не созданы.",
-            )
-        await send_review_intro(query.message, draft_id, query.from_user.id)
+        await send_review_intro(query.message, draft_id, query.from_user.id, pending["mode"])
         input_tokens = usage.get("input_tokens", 0)
         output_tokens = usage.get("output_tokens", 0)
         approximate_usd = input_tokens * 0.10 / 1_000_000 + output_tokens * 0.50 / 1_000_000
@@ -363,12 +375,12 @@ async def approve_gpt_handler(query: CallbackQuery) -> None:
             approximate_usd,
         )
         await progress.edit_text(
-            f"Черновик готов. Использовано {usage.get('total_tokens', 0)} токенов; "
-            f"ориентировочная стоимость ${approximate_usd:.6f}. Предложения ждут проверки через /drafts."
+            f"Черновик готов: предложения доступны через /drafts. "
+            f"Обработка: {usage.get('total_tokens', 0)} токенов, около ${approximate_usd:.6f}."
         )
     except Exception:
         logging.exception("User-approved OpenAI draft request failed")
-        await progress.edit_text("Не получилось получить черновик GPT. Текст встречи в журнал не записан; попробуйте отправить файл ещё раз.")
+        await progress.edit_text("Не получилось подготовить черновик. Попробуйте ещё раз позже.")
 
 
 async def finish_transcript(message: Message, status: Message, directory: Path,
@@ -379,8 +391,6 @@ async def finish_transcript(message: Message, status: Message, directory: Path,
     raw_cloud_copy.write_text(raw_text, encoding="utf-8")
     processed = directory / f"{safe_stem(filename)}.checked.md"
 
-    # Raw transcript is intentionally delivered as requested. Telegram is
-    # a cloud service, so this is an explicit privacy boundary.
     raw_folder = os.getenv("NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч")
     try:
         await upload_to_nextcloud(raw_cloud_copy, raw_folder)
@@ -389,7 +399,7 @@ async def finish_transcript(message: Message, status: Message, directory: Path,
         logging.exception("Raw transcript is ready, but Nextcloud upload failed")
         raw_saved = False
 
-    await status.edit_text("Транскрипция готова. Проверяю её локально по политике Nextcloud…")
+    await status.edit_text("Расшифровка готова. Проверяю содержимое…")
     try:
         policy = await fetch_policy()
         result = await moderate_transcript(raw_text, policy)
@@ -432,44 +442,38 @@ async def finish_transcript(message: Message, status: Message, directory: Path,
     await message.answer_document(
         FSInputFile(transcript),
         caption=(
-            ("Исходный текст запроса." if mode == "task" else "Исходная расшифровка Whisper с таймкодами.") + " Исходник не изменялся. "
-            "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
-            + ("Сохранена в Nextcloud." if raw_saved else "Не удалось сохранить исходник в Nextcloud.")
+            "Расшифровка встречи с таймкодами. "
+            + ("Сохранена." if raw_saved else "Не удалось сохранить расшифровку.")
         ),
     )
     result_label = {
-        "passed": "Проверка пройдена локально",
-        "flagged": "Найдены и замаскированы фрагменты",
-        "review": "Нужно проверить вручную; дальнейшая автоматическая обработка заблокирована",
+        "passed": "Проверка завершена",
+        "flagged": "Чувствительные фрагменты скрыты",
+        "review": "Требуется ручная проверка",
     }[result.status]
     approval_markup = None
     if result.status == "passed" and message.from_user:
         approval_markup = _gpt_approval_keyboard(message.from_user.id, processed_text, raw_cloud_copy.name, mode)
     if result.status != "passed":
-        api_notice = " Внешняя GPT-обработка заблокирована результатом локальной проверки."
+        api_notice = " Создание автоматического черновика приостановлено."
     elif not os.getenv("OPENAI_API_KEY", "").strip():
-        api_notice = " Для GPT сначала нужно добавить API-ключ в серверный файл .env."
+        api_notice = " Создание черновика сейчас недоступно."
     elif not approval_markup:
-        api_notice = " Текст превышает установленный предел размера запроса GPT."
+        api_notice = " Запись слишком большая для следующего этапа."
     else:
-        api_notice = (
-            " Кнопка отправит эту копию во внешний облачный сервис OpenAI. Локальная проверка не гарантирует, "
-            "что нашла всё; store=false отключает сохранение ответа как API-объекта, но не исключает "
-            "стандартное хранение части данных в журналах безопасности до 30 дней."
-        )
+        api_notice = " Нажмите кнопку, чтобы подготовить рабочие материалы."
 
     await message.answer_document(
         FSInputFile(processed),
         caption=(
-            f"{result_label}. Это отдельная копия; исходная расшифровка не менялась. "
-            + ("Сохранена в Nextcloud." if processed_saved else "Не удалось сохранить копию в Nextcloud.")
+            f"{result_label}. "
+            + ("Копия сохранена." if processed_saved else "Не удалось сохранить копию.")
             + api_notice
         ),
         reply_markup=approval_markup,
     )
     await status.edit_text(
-        "Этапы завершены: исходная расшифровка сохранена отдельно; локальный результат — "
-        f"«{result_label}». GPT доступна только после отдельного подтверждения; автоматического создания карточек нет."
+        f"Обработка завершена: {result_label.lower()}. Материалы создаются только после вашего подтверждения."
     )
 
 
@@ -486,9 +490,9 @@ async def media_handler(message: Message, bot: Bot) -> None:
 
     file_id, filename, file_size = attachment
     if file_size and file_size > MAX_MEDIA_BYTES:
-        await message.answer("Файл превышает предел 512 МБ для этого сервера. Разделите запись на части.")
+        await message.answer("Файл больше 512 МБ. Разделите запись на части.")
         return
-    status = await message.answer("Файл принят. Готовлю локальную русскую транскрибацию…")
+    status = await message.answer("Файл принят. Готовлю расшифровку…")
     try:
         if job_lock.locked():
             await status.edit_text("Файл принят в очередь. Обрабатываю записи по одной.")
@@ -526,7 +530,7 @@ async def media_handler(message: Message, bot: Bot) -> None:
                     await message.answer("Внимание: исходная запись не сохранилась в Nextcloud. Расшифровка обработана отдельно.")
     except Exception:
         logging.exception("Audio/video transcription failed")
-        await status.edit_text("Не удалось обработать запись. Ошибка записана в журнал без сохранения содержимого аудио.")
+        await status.edit_text("Не удалось обработать запись. Попробуйте ещё раз или отправьте файл в другом формате.")
 
 
 async def main() -> None:

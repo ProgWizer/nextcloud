@@ -130,8 +130,11 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict) 
             candidates.append(("task", index, {
                 **task,
                 "board_id": None,
+                "board_name": None,
                 "stack_id": None,
+                "stack_name": None,
                 "assignee_uid": None,
+                "assignee_custom": None,
                 "assignee_resolved": not bool(task.get("assignee")),
             }))
     wiki = draft.get("wiki_draft")

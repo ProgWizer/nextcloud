@@ -91,11 +91,48 @@ async def list_boards() -> list[dict]:
             and (board.get("permissions") or {}).get("PERMISSION_EDIT", False)]
 
 
+async def create_board(title: str) -> dict:
+    """Create a Deck board owned by the bot account."""
+    title = str(title).strip()
+    if not title or len(title) > 100:
+        raise ValueError("Название доски должно содержать от 1 до 100 символов")
+    existing = await list_boards()
+    if any(str(board.get("title", "")).casefold() == title.casefold() for board in existing):
+        raise ValueError("Доска с таким названием уже существует")
+    result = await _json("POST", DECK_PATH + "/boards", json_data={
+        "title": title,
+        "color": "0082c9",
+    })
+    if not isinstance(result, dict) or not result.get("id"):
+        raise NextcloudError("Deck не вернул созданную доску")
+    return result
+
+
 async def list_stacks(board_id: int) -> list[dict]:
     result = await _json("GET", f"{DECK_PATH}/boards/{int(board_id)}/stacks")
     if not isinstance(result, list):
         raise NextcloudError("Не удалось получить колонки Deck")
     return [stack for stack in result if isinstance(stack, dict) and not stack.get("deletedAt")]
+
+
+async def create_stack(board_id: int, title: str) -> dict:
+    """Create a column on an editable Deck board."""
+    title = str(title).strip()
+    if not title or len(title) > 100:
+        raise ValueError("Название колонки должно содержать от 1 до 100 символов")
+    boards = await list_boards()
+    if not any(int(board["id"]) == int(board_id) for board in boards):
+        raise NextcloudError("Доска недоступна для изменения")
+    existing = await list_stacks(int(board_id))
+    if any(str(stack.get("title", "")).casefold() == title.casefold() for stack in existing):
+        raise ValueError("Колонка с таким названием уже существует")
+    result = await _json("POST", f"{DECK_PATH}/boards/{int(board_id)}/stacks", json_data={
+        "title": title,
+        "order": 999,
+    })
+    if not isinstance(result, dict) or not result.get("id"):
+        raise NextcloudError("Deck не вернул созданную колонку")
+    return result
 
 
 async def list_board_users(board_id: int) -> list[dict]:
@@ -136,11 +173,18 @@ async def create_card(item: dict) -> str:
     if not title or len(title) > 255:
         raise ValueError("Название карточки должно содержать от 1 до 255 символов")
     due = normalise_due_date(payload.get("due_date"), timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+    source_name = str(item.get("source_name") or "")
+    source_line = (
+        "Источник: письменное поручение."
+        if source_name.startswith("Текстовая задача ")
+        else f"Источник: запись встречи «{source_name}»."
+    )
     description = "\n\n".join(filter(None, [
         str(payload.get("description") or "").strip(),
+        f"Ответственный: {payload['assignee_custom']}" if payload.get("assignee_custom") else "",
         "Ключевые слова: " + ", ".join(payload.get("keywords") or []) if payload.get("keywords") else "",
         f"Основание: «{payload.get('evidence_quote', '')}» ({payload.get('timecode', '')})",
-        f"Источник: Nextcloud /Транскрибация встреч/{item['source_name']}",
+        source_line,
         "Пометка: Создано ИИ. Опубликовано после подтверждения пользователем.",
     ]))
     result = await _json("POST", f"{DECK_PATH}/boards/{board_id}/stacks/{stack_id}/cards", json_data={
