@@ -21,7 +21,8 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.filters import Command, CommandStart
 from aiogram.types import BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from faster_whisper import WhisperModel
-from moderation import ModerationResult, fetch_policy, moderate_transcript, render_processed_copy
+from moderation import ModerationResult, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
+from transcription import TranscriptionSettings, transcribe_file
 from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router, send_review_intro
 from workflow_store import initialize as initialize_review_store, save_draft
@@ -90,9 +91,11 @@ async def get_model() -> WhisperModel:
     if model is None:
         async with model_lock:
             if model is None:
-                model_name = os.getenv("WHISPER_MODEL", "large-v3")
+                settings = TranscriptionSettings.from_env()
+                model_name = settings.model_name
                 model_dir = os.getenv("WHISPER_MODEL_DIR", "/models")
-                cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", "4"))
+                cpu_threads = settings.cpu_threads
+                started = time.monotonic()
                 logging.info("Loading local Whisper model %s (CPU int8)", model_name)
                 model = await asyncio.to_thread(
                     WhisperModel,
@@ -103,7 +106,7 @@ async def get_model() -> WhisperModel:
                     cpu_threads=cpu_threads,
                     num_workers=1,
                 )
-                logging.info("Whisper model is ready")
+                logging.info("Whisper model is ready: load_seconds=%.1f", time.monotonic() - started)
     return model
 
 
@@ -127,17 +130,6 @@ def timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}.{milliseconds_part:03d}"
 
 
-def transcribe_file(model_instance: WhisperModel, source: Path):
-    segments, info = model_instance.transcribe(
-        str(source),
-        language="ru",
-        beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "5")),
-        vad_filter=True,
-        condition_on_previous_text=True,
-    )
-    return list(segments), info
-
-
 def safe_stem(filename: str) -> str:
     stem = Path(filename).stem
     stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
@@ -151,7 +143,7 @@ def write_transcript(filename: str, segments: list, language_probability: float,
         f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
         "- Язык распознавания: русский (задан принудительно)",
         f"- Уверенность определения языка: {language_probability:.0%}",
-        f"- Модель: `faster-whisper {os.getenv('WHISPER_MODEL', 'large-v3')}`, CPU `int8`",
+        f"- Модель: `faster-whisper {TranscriptionSettings.from_env().model_name}`, CPU `int8`",
         "",
         "## Текст с таймкодами",
         "",
@@ -374,11 +366,16 @@ async def media_handler(message: Message, bot: Bot) -> None:
             if job_lock.locked():
                 await status.edit_text("Файл принят в очередь. Обрабатываю записи по одной.")
             async with job_lock:
+                job_started = time.monotonic()
+                # Ollama's keep-alive must not overlap the next Whisper job.
+                await unload_moderator()
                 whisper = await get_model()
-                await status.edit_text("Распознаю русскую речь. Это может занять время для длинной записи…")
-                segments, info = await asyncio.to_thread(transcribe_file, whisper, source)
-                del whisper
-                await unload_model()
+                try:
+                    await status.edit_text("Распознаю русскую речь. Это может занять время для длинной записи…")
+                    segments, info = await asyncio.to_thread(transcribe_file, whisper, source)
+                finally:
+                    del whisper
+                    await unload_model()
 
                 transcript = directory / f"{safe_stem(filename)}.md"
                 write_transcript(filename, segments, info.language_probability, transcript)
@@ -390,6 +387,14 @@ async def media_handler(message: Message, bot: Bot) -> None:
 
                 # Raw transcript is intentionally delivered as requested. Telegram is
                 # a cloud service, so this is an explicit privacy boundary.
+                await message.answer_document(
+                    FSInputFile(transcript),
+                    caption=(
+                        "Исходная расшифровка Whisper с таймкодами готова. "
+                        "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
+                        "Сохранение в Nextcloud и локальная проверка выполняются далее; проверенная копия придёт отдельно."
+                    ),
+                )
                 raw_folder = os.getenv("NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч")
                 try:
                     await upload_to_nextcloud(raw_cloud_copy, raw_folder)
@@ -409,6 +414,8 @@ async def media_handler(message: Message, bot: Bot) -> None:
                         findings=(),
                         policy_hash=hashlib.sha256(b"policy unavailable").hexdigest()[:12],
                     )
+                finally:
+                    await unload_moderator()
 
                 try:
                     processed_text = render_processed_copy(raw_text, result, filename)
@@ -431,14 +438,6 @@ async def media_handler(message: Message, bot: Bot) -> None:
                     logging.exception("Checked transcript could not be uploaded to Nextcloud")
                     processed_saved = False
 
-                await message.answer_document(
-                    FSInputFile(transcript),
-                    caption=(
-                        "Исходная расшифровка Whisper с таймкодами. Она не изменялась. "
-                        "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
-                        + ("Сохранена в Nextcloud." if raw_saved else "Не удалось сохранить исходник в Nextcloud.")
-                    ),
-                )
                 result_label = {
                     "passed": "Проверка пройдена локально",
                     "flagged": "Найдены и замаскированы фрагменты",
@@ -470,9 +469,12 @@ async def media_handler(message: Message, bot: Bot) -> None:
                     reply_markup=approval_markup,
                 )
                 await status.edit_text(
-                    "Этапы завершены: исходная расшифровка сохранена отдельно; локальный результат — "
+                    "Этапы завершены. "
+                    + ("Исходник сохранён в Nextcloud. " if raw_saved else "Не удалось сохранить исходник в Nextcloud. ")
+                    + "Локальный результат — "
                     f"«{result_label}». GPT доступна только после отдельного подтверждения; автоматического создания карточек нет."
                 )
+                logging.info("Meeting job completed: seconds=%.1f", time.monotonic() - job_started)
     except Exception:
         logging.exception("Audio/video transcription failed")
         await status.edit_text("Не удалось обработать запись. Ошибка записана в журнал без сохранения содержимого аудио.")

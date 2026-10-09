@@ -240,6 +240,30 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
     )
 
 
+async def unload_moderator() -> None:
+    """Release Ollama weights between jobs; never include meeting text."""
+    import aiohttp
+
+    base_url = os.getenv("OLLAMA_BASE_URL", "http://nextcloud-moderator:11434").rstrip("/")
+    payload = {
+        "model": os.getenv("OLLAMA_MODEL", "qwen3.5:4b-q4_K_M"),
+        "messages": [],
+        "stream": False,
+        "keep_alive": 0,
+    }
+    try:
+        timeout = aiohttp.ClientTimeout(total=8, connect=3)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(f"{base_url}/api/chat", json=payload) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Ollama unload failed with HTTP {response.status}")
+                await response.read()
+        logging.info("Local moderator model unload completed")
+    except Exception as exc:
+        # An unavailable moderator must not prevent raw local transcription.
+        logging.warning("Could not unload local moderator: %s", type(exc).__name__)
+
+
 def mask_transcript(text: str, findings: tuple[Finding, ...]) -> tuple[str, int]:
     """Mask only model-provided exact quotes on matching timestamped lines.
 
