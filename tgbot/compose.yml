@@ -27,6 +27,7 @@ services:
     environment:
       WHISPER_MODEL_DIR: /models
       WHISPER_CPU_THREADS: 4
+      OMP_NUM_THREADS: 4
       HF_HOME: /models/huggingface
       HF_HUB_CACHE: /models/huggingface/hub
       HF_XET_CACHE: /models/huggingface/xet

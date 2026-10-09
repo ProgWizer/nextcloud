@@ -12,6 +12,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY bot.py moderation.py openai_pipeline.py workflow_store.py nextcloud_objects.py review_ui.py test_moderation.py test_openai_pipeline.py test_workflow.py .
+COPY bot.py transcription.py moderation.py openai_pipeline.py workflow_store.py nextcloud_objects.py review_ui.py test_transcription.py test_media_pipeline.py test_moderation.py test_openai_pipeline.py test_workflow.py .
 
 CMD ["python", "bot.py"]
