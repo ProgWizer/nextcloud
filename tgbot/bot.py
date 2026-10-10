@@ -21,10 +21,9 @@ from aiogram.filters import Command
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from faster_whisper import WhisperModel
 import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
-from transcription import TranscriptionSettings, transcribe_file
+from transcription import TranscriptionSettings, load_transcription_model, transcribe_file
 from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router
 from material_ui import router as material_router
@@ -37,7 +36,7 @@ SUPPORTED_EXTENSIONS = {
     ".aac", ".flac", ".m4a", ".m4v", ".mkv", ".mov", ".mp3", ".mp4",
     ".oga", ".ogg", ".opus", ".wav", ".webm", ".wma", ".3gp",
 }
-model: WhisperModel | None = None
+model = None
 model_lock = asyncio.Lock()
 job_lock = asyncio.Lock()
 def allowed_user_ids() -> set[int]:
@@ -86,32 +85,24 @@ def get_attachment(message: Message) -> tuple[str, str, int | None] | None:
     return item.file_id, safe_name, item.file_size
 
 
-async def get_model() -> WhisperModel:
+async def get_model():
     global model
     if model is None:
         async with model_lock:
             if model is None:
                 settings = TranscriptionSettings.from_env()
-                model_name = settings.model_name
-                model_dir = os.getenv("WHISPER_MODEL_DIR", "/models")
-                cpu_threads = settings.cpu_threads
                 started = time.monotonic()
-                logging.info("Loading local Whisper model %s (CPU int8)", model_name)
+                logging.info("Loading local ASR model %s (ONNX CPU int8)", settings.model_name)
                 model = await asyncio.to_thread(
-                    WhisperModel,
-                    model_name,
-                    device="cpu",
-                    compute_type="int8",
-                    download_root=model_dir,
-                    cpu_threads=cpu_threads,
-                    num_workers=1,
+                    load_transcription_model, settings,
                 )
-                logging.info("Whisper model is ready: load_seconds=%.1f", time.monotonic() - started)
+                logging.info("ASR model is ready: model=%s load_seconds=%.1f",
+                             settings.model_name, time.monotonic() - started)
     return model
 
 
 async def unload_model() -> None:
-    """Free Whisper's RAM before loading the local moderation model."""
+    """Free ASR RAM before loading the local moderation model."""
     global model
     async with model_lock:
         previous = model
@@ -119,7 +110,7 @@ async def unload_model() -> None:
         if previous is not None:
             del previous
             await asyncio.to_thread(gc.collect)
-            logging.info("Whisper model released before local moderation")
+            logging.info("ASR model released before local moderation")
 
 
 def timestamp(seconds: float) -> str:
@@ -152,15 +143,14 @@ def display_filename(filename: str) -> str:
     return value or "запись"
 
 
-def write_transcript(filename: str, segments: list, language_probability: float, destination: Path) -> None:
+def write_transcript(filename: str, segments: list, language_probability: float | None, destination: Path) -> None:
     filename = safe_filename(filename)
     lines = [
         f"# Расшифровка: {filename}",
         "",
         f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
-        "- Язык распознавания: русский (задан принудительно)",
-        f"- Уверенность определения языка: {language_probability:.0%}",
-        f"- Модель: `faster-whisper {os.getenv('WHISPER_MODEL', 'large-v3')}`, CPU `int8`",
+        "- Язык распознавания: автоматический (поддерживается русский)",
+        "- Модель: `NVIDIA Parakeet TDT 0.6B v3`, ONNX CPU `int8`",
         "",
         "## Текст с таймкодами",
         "",

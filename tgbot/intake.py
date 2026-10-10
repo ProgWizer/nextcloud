@@ -316,12 +316,12 @@ def register(router, backend):
                     await backend.unload_moderator()
                     stage = 'transcription'
                     store.update_material(material_id,user,status='transcribing')
-                    whisper = await backend.get_model()
+                    recognizer = await backend.get_model()
                     try:
                         async with stage_status(status,progress_label):
-                            segments,info = await asyncio.to_thread(backend.transcribe_file,whisper,source)
+                            segments,info = await asyncio.to_thread(backend.transcribe_file,recognizer,source)
                     finally:
-                        del whisper
+                        del recognizer
                         await backend.unload_model()
                     transcript = directory/(backend.safe_stem(filename)+'.md')
                     backend.write_transcript(filename,segments,info.language_probability,transcript)

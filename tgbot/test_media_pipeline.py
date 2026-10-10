@@ -34,7 +34,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
             download_file=AsyncMock(),
         )
         self.segment = SimpleNamespace(start=1.0, end=2.0, text="Синтетическая тестовая встреча.")
-        self.info = SimpleNamespace(duration=30.0, language_probability=1.0)
+        self.info = SimpleNamespace(duration=30.0, language_probability=None)
         original_tempdir = tempfile.TemporaryDirectory
         self.patches = [
             patch("bot.is_allowed", return_value=True),

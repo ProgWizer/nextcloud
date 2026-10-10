@@ -59,9 +59,15 @@ def _check_state() -> None:
         connection.execute("SELECT 1").fetchone()
 
 
+def _check_asr() -> None:
+    from pathlib import Path
+    from asr_models import check_models
+    check_models(Path(os.getenv("ASR_MODEL_DIR", "/asr-models")))
+
+
 def main() -> int:
     checks = (("telegram", _check_telegram), ("nextcloud", _check_nextcloud),
-              ("moderator", _check_moderator), ("state", _check_state))
+              ("moderator", _check_moderator), ("state", _check_state), ("asr", _check_asr))
     failed = []
     for name, check in checks:
         try:

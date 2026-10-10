@@ -1,4 +1,5 @@
 aiogram==3.31.0
-faster-whisper==1.2.1
-# faster-whisper 1.2.1 still passes metadata_errors to av.open; PyAV 19 removed it.
-av<19
+onnx-asr==0.12.0
+onnxruntime==1.30.0
+numpy==2.5.3
+huggingface-hub==1.33.0

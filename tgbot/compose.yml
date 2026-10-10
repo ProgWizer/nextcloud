@@ -25,13 +25,15 @@ services:
       - path: .env
         required: false
     environment:
-      WHISPER_MODEL_DIR: /models
-      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-4}
-      OMP_NUM_THREADS: ${WHISPER_CPU_THREADS:-4}
-      HF_HOME: /models/huggingface
-      HF_HUB_CACHE: /models/huggingface/hub
-      HF_XET_CACHE: /models/huggingface/xet
-      XDG_CACHE_HOME: /models/cache
+      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3
+      ASR_MODEL_DIR: /asr-models
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-1}
+      ASR_MAX_SPEECH_SECONDS: ${ASR_MAX_SPEECH_SECONDS:-25}
+      ASR_VAD_MIN_SILENCE_MS: ${ASR_VAD_MIN_SILENCE_MS:-500}
+      OMP_NUM_THREADS: ${ASR_CPU_THREADS:-1}
+      HF_HOME: /asr-models/cache
+      HF_HUB_OFFLINE: "1"
+      XDG_CACHE_HOME: /asr-models/cache
       TELEGRAM_API_BASE: http://telegram-bot-api:8081
       NEXTCLOUD_POLICY_FOLDER: ${NEXTCLOUD_POLICY_FOLDER:-Настройки обработки}
       NEXTCLOUD_POLICY_FILE: ${NEXTCLOUD_POLICY_FILE:-Политика проверки.md}
@@ -56,7 +58,7 @@ services:
     tmpfs:
       - /tmp:size=1g
     volumes:
-      - whisper_models:/models
+      - parakeet_models:/asr-models
       - telegram_bot_api_data:/var/lib/telegram-bot-api:ro
       - review_state:/state
     networks:
@@ -94,6 +96,7 @@ services:
       - no-new-privileges:true
 
 volumes:
+  parakeet_models:
   whisper_models:
   telegram_bot_api_data:
   review_state:

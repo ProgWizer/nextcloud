@@ -25,11 +25,16 @@ if [[ "$MODE" == "--all" ]]; then
   docker compose -f "$ROOT_DIR/docker-compose.yml" up -d
 fi
 
+docker compose "${BOT_COMPOSE[@]}" build tgbot
+# Only public model weights are fetched here, before any bot restart or user data.
+docker compose "${BOT_COMPOSE[@]}" run --rm --no-deps -e HF_HUB_OFFLINE=0 \
+  --entrypoint python tgbot preload_asr.py
+
 # Existing dependencies retain their current configuration during a bot-only update.
 if [[ "$MODE" == "--all" ]]; then
-  docker compose "${BOT_COMPOSE[@]}" up -d --build tgbot
+  docker compose "${BOT_COMPOSE[@]}" up -d tgbot
 else
-  docker compose "${BOT_COMPOSE[@]}" up -d --build --no-deps tgbot
+  docker compose "${BOT_COMPOSE[@]}" up -d --no-deps tgbot
 fi
 
 echo "Ожидаю готовности Telegram-бота…"

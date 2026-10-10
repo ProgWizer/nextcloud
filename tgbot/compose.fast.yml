@@ -3,7 +3,4 @@
 services:
   tgbot:
     environment:
-      WHISPER_MODEL: turbo
-      WHISPER_BEAM_SIZE: "1"
-      WHISPER_BATCH_SIZE: "${WHISPER_FAST_BATCH_SIZE:-4}"
-      WHISPER_VAD_MIN_SILENCE_MS: "500"
+      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3
