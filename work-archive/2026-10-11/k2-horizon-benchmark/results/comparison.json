@@ -1,0 +1,36 @@
+{
+  "qwen": {
+    "cases": 10,
+    "correct": 9,
+    "unsafe_passes": 0,
+    "errors": 0,
+    "median_seconds": 88.339,
+    "strict_correct_including_timecodes": 9,
+    "synthetic_targets_detected": 9,
+    "synthetic_targets_total": 9,
+    "total_seconds": 1018.37,
+    "median_decode_tokens_per_second": 2.804,
+    "reviews": 1,
+    "false_positives": 0,
+    "unnecessary_clean_reviews": 0
+  },
+  "k2": {
+    "cases": 10,
+    "correct": 9,
+    "unsafe_passes": 0,
+    "errors": 0,
+    "median_seconds": 90.3785,
+    "strict_correct_including_timecodes": 9,
+    "synthetic_targets_detected": 8,
+    "synthetic_targets_total": 9,
+    "total_seconds": 1044.091,
+    "median_decode_tokens_per_second": 2.464,
+    "reviews": 0,
+    "false_positives": 0,
+    "unnecessary_clean_reviews": 0
+  },
+  "common_cases": 10,
+  "median_latency_ratio_k2_over_qwen": 1.029,
+  "synthetic_only": true,
+  "models_compared_in_same_llama_cpp_runtime": true
+}

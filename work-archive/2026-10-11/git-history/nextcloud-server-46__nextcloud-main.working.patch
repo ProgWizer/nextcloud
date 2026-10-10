@@ -1,0 +1,298 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index ee149b9..1aee9e0 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -31,7 +31,7 @@
+ 5. Копия со статусом `passed` отправляется в OpenAI API (`gpt-6-luna`) только после отдельного нажатия Telegram-кнопки пользователем; `flagged`/`review` исключены. Тело запроса stateless с `store=false`, лимиты 100 000 символов и 3 000 выходных токенов, автоматических повторов нет. API key только в серверном `tgbot/.env`.
+ 6. GPT готовит проекты карточек/статей/событий. Бот сохраняет их в `review_state` SQLite, показывает пользователю по одному и разрешает исправлять поля. Deck/Calendar/Wiki меняются только после отдельного подтверждения каждого пункта. Нераспознанная доска — спросить и дать выбрать; не назначать исполнителя/сроки догадками.
+ 
+-Текущий этап: вход в Telegram, Whisper `large-v3` (CPU `int8`, принудительный русский), отдельный исходник в Nextcloud и первичная локальная проверка с отдельной копией. `tgbot/moderation_policy.md` — шаблон политики, рабочая политика должна лежать в Nextcloud по `NEXTCLOUD_POLICY_FOLDER/NEXTCLOUD_POLICY_FILE` и загружаться на каждую запись. Категории согласованы: персональные данные, пароли/ключи, конфиденциальные сведения о клиентах; список расширяемый владельцем через файл Nextcloud. Модератор — Ollama на внутренней Docker-сети, без опубликованного порта и с `OLLAMA_NO_CLOUD=1`. Обработка записей последовательная; Whisper выгружается из RAM до локальной проверки. Проверять только синтетическими примерами.
++Текущий этап: вход в Telegram, Whisper `turbo` (CPU `int8`, принудительный русский), отдельный исходник в Nextcloud и первичная локальная проверка с отдельной копией. `tgbot/moderation_policy.md` — шаблон политики, рабочая политика должна лежать в Nextcloud по `NEXTCLOUD_POLICY_FOLDER/NEXTCLOUD_POLICY_FILE` и загружаться на каждую запись. Категории согласованы: персональные данные, пароли/ключи, конфиденциальные сведения о клиентах; список расширяемый владельцем через файл Nextcloud. Модератор — Ollama на внутренней Docker-сети, без опубликованного порта и с `OLLAMA_NO_CLOUD=1`. Обработка записей последовательная; Whisper выгружается из RAM до локальной проверки. Проверять только синтетическими примерами.
+ 
+ В Telegram меню команд должно включать `/start` и `/help` с понятным русским описанием всего текущего конвейера и ограничений, `/status` для диагностики, `/drafts` для списка сохранённых предложений и `/cancel` для отмены ввода правки. Регистрация меню выполняется при старте polling.
+ 
+@@ -84,3 +84,12 @@ docker compose exec -u www-data nextcloud php occ app:list --enabled
+ - Перед обновлением сначала проверь `docker compose config --quiet`, локальные тесты маскирования, затем сервисы и журнал. Для контроля памяти учитывай последовательную работу и освобождение Whisper перед Qwen; не разрешай параллельное выполнение тяжёлых моделей.
+ 
+ Для локальной проверки Compose используй `.env` с реальными секретами только на сервере; локально допустим `.env.example`.
++
++
++## Ускорение обработки — 2026-10-09
++
++По запросу пользователя подготовлен быстрый профиль: `turbo`, CPU `int8`, `beam_size=1`, `best_of=1`, `temperature=0`, пакет до четырёх фрагментов одной записи и VAD с `min_silence_duration_ms=500`. Русский язык и исходные таймкоды сохраняются. Другие записи всё ещё ждут общей блокировки; параллельные тяжёлые модели не запускать. При недостатке памяти уменьшать `WHISPER_BATCH_SIZE` до 1; не увеличивать лимиты CPU/RAM без проверки реальных ресурсов VPS.
++
++`tgbot/transcription.py` хранит настройки и измеряет время распознавания без содержания встречи. Сырая расшифровка отправляется сразу после Whisper, до WebDAV и Qwen; проверенная копия приходит позже. Порог модерации и подтверждение внешнего API остаются обязательными. Whisper освобождается также при ошибке; Ollama получает запрос выгрузки весов до следующего распознавания и после модерации.
++
++`tgbot/compose.fast.yml` явно переопределяет старые значения `WHISPER_MODEL=large-v3` / `WHISPER_BEAM_SIZE=5` из серверного `.env`, не изменяя секреты. Для включения использовать оба Compose-файла; см. `tgbot/README.md`. Dockerfile включает новый модуль и тесты `test_transcription.py`, `test_media_pipeline.py`. До обновления проверить Compose и тесты; после — реальные журналы, состояние и короткую синтетическую русскую запись. Пока SSH не отвечает, не заявлять о развёртывании или измеренном ускорении на VPS.
+diff --git a/README.md b/README.md
+index 9f88791..bab857d 100644
+--- a/README.md
++++ b/README.md
+@@ -36,5 +36,5 @@ Deck — доски; Calendar — календарь; Collectives — вики/
+ 
+ ## Отдельные сервисы
+ 
+-- [`tgbot/`](tgbot/README.md) — Telegram-бот: локальная русская транскрибация Whisper `large-v3`, отдельная копия после проверки Ollama Qwen и опциональный OpenAI `gpt-6-luna` только по пользовательской кнопке после статуса `passed`. Предложения GPT сохраняются в SQLite; пользователь может отдельно исправить и подтвердить создание карточки Deck, статьи Collectives или события Calendar. Реальный сквозной вызов с ключом GPT и создание объектов пока требуют проверки.
++- [`tgbot/`](tgbot/README.md) — Telegram-бот: локальная русская транскрибация Whisper `turbo`, отдельная копия после проверки Ollama Qwen и опциональный OpenAI `gpt-6-luna` только по пользовательской кнопке после статуса `passed`. Предложения GPT сохраняются в SQLite; пользователь может отдельно исправить и подтвердить создание карточки Deck, статьи Collectives или события Calendar. Реальный сквозной вызов с ключом GPT и создание объектов пока требуют проверки.
+ - [Описание проекта](ОПИСАНИЕ_ПРОЕКТА.md) — подробный обзор для обсуждения концепции и этапов.
+diff --git a/tgbot/.env.example b/tgbot/.env.example
+index abbb1b9..d1f4c57 100644
+--- a/tgbot/.env.example
++++ b/tgbot/.env.example
+@@ -5,10 +5,13 @@ TELEGRAM_API_ID=
+ TELEGRAM_API_HASH=
+ # Список разрешённых Telegram user ID через запятую; узнать свой можно командой /start у бота.
+ ALLOWED_TELEGRAM_USER_IDS=
+-# Полная мультиязычная модель Whisper (CPU int8; медленнее turbo).
+-WHISPER_MODEL=large-v3
+-# Beam search влияет на точность/скорость; число 5 — исходное значение для тестирования.
+-WHISPER_BEAM_SIZE=5
++# Быстрая мультиязычная модель Whisper (CPU int8).
++WHISPER_MODEL=turbo
++# Один вариант декодирования; пакет из четырёх фрагментов одной записи.
++WHISPER_BEAM_SIZE=1
++WHISPER_BATCH_SIZE=4
++# Для меньшего потребления памяти установите WHISPER_BATCH_SIZE=1.
++WHISPER_VAD_MIN_SILENCE_MS=500
+ # Отдельный пользователь Nextcloud только для загрузки документов.
+ NEXTCLOUD_BASE_URL=http://nextcloud-app
+ NEXTCLOUD_PUBLIC_URL=http://46.8.238.49
+diff --git a/tgbot/Dockerfile b/tgbot/Dockerfile
+index b3c97d6..f93151d 100644
+--- a/tgbot/Dockerfile
++++ b/tgbot/Dockerfile
+@@ -12,6 +12,6 @@ WORKDIR /app
+ COPY requirements.txt .
+ RUN pip install --no-cache-dir -r requirements.txt
+ 
+-COPY bot.py moderation.py openai_pipeline.py workflow_store.py nextcloud_objects.py review_ui.py test_moderation.py test_openai_pipeline.py test_workflow.py .
++COPY bot.py transcription.py moderation.py openai_pipeline.py workflow_store.py nextcloud_objects.py review_ui.py test_transcription.py test_media_pipeline.py test_moderation.py test_openai_pipeline.py test_workflow.py .
+ 
+ CMD ["python", "bot.py"]
+diff --git a/tgbot/README.md b/tgbot/README.md
+index f91c806..a1fddd3 100644
+--- a/tgbot/README.md
++++ b/tgbot/README.md
+@@ -1,6 +1,6 @@
+ # Telegram-бот
+ 
+-Telegram-бот на aiogram 3 принимает аудио/видео, распознаёт русскую речь локально через faster-whisper `large-v3` (CPU `int8`), отправляет исходную расшифровку пользователю и сохраняет её отдельно в Nextcloud. Затем локальный Ollama/Qwen сверяет текст с динамической политикой Nextcloud и создаёт вторую `.md`-копию. Исходник не переписывается.
++Telegram-бот на aiogram 3 принимает аудио/видео, распознаёт русскую речь локально через faster-whisper `turbo` (CPU `int8`), отправляет исходную расшифровку пользователю и сохраняет её отдельно в Nextcloud. Затем локальный Ollama/Qwen сверяет текст с динамической политикой Nextcloud и создаёт вторую `.md`-копию. Исходник не переписывается.
+ 
+ ## Конвейер сейчас
+ 
+@@ -63,6 +63,29 @@ docker exec nextcloud-tgbot python -m unittest test_workflow -v
+ 
+ Безопасный перезапуск бота после кода: `docker compose -f compose.yml up -d --build tgbot`. Не публиковать порт Ollama и не использовать `down -v`.
+ 
++## Быстрый профиль
++
++Исходная расшифровка отправляется сразу после распознавания, до сохранения в Nextcloud и локальной проверки Qwen. Проверенная копия приходит отдельно. Все разрешения на внешнюю обработку сохраняются: GPT доступна только после `passed` и нажатия пользователем кнопки.
++
++По умолчанию используются `turbo`, CPU `int8`, один вариант декодирования и пакет из четырёх фрагментов одной записи. VAD пропускает паузы длиннее 500 мс. При недостатке памяти уменьшите `WHISPER_BATCH_SIZE` до 1; с включённым `compose.fast.yml` вместо него задайте `WHISPER_FAST_BATCH_SIZE=1` в серверном `.env`. Имена и числовые сведения по-прежнему требуют проверки; качество и ускорение следует сравнить на одинаковой синтетической русской записи. Данные встреч не отправляются в облачную транскрибацию.
++
++Для существующего сервера со старой моделью в `.env` включите отдельный профиль, который переопределяет только параметры распознавания:
++
++```bash
++cd /root/nextcloud/tgbot
++docker compose -f compose.yml -f compose.fast.yml config --quiet
++docker compose -f compose.yml -f compose.fast.yml up -d --build tgbot
++docker compose -f compose.yml -f compose.fast.yml ps
++docker exec nextcloud-tgbot python -m unittest discover -p 'test_*.py' -v
++docker compose -f compose.yml -f compose.fast.yml logs --tail=100 tgbot moderator
++```
++
++Перед обновлением сохраните проверенную резервную копию прежних исходников и Compose-конфигурации на сервере. Секреты `.env` и состояние Docker volumes не заменяются. Все дальнейшие команды обслуживания быстрого профиля должны содержать оба `-f`; старый Compose без профиля снова прочитает прежнюю модель из `.env`. Первая запись потребует загрузки весов `turbo` из Hugging Face в существующий volume моделей; последующие используют этот кэш. Получение весов не передаёт содержание встречи.
++
++По журналам `Whisper completed` видны длительность аудио, время распознавания и отношение времени обработки к длительности записи. `Whisper model is ready` отдельно показывает загрузку модели; существующие журналы Qwen показывают время каждого фрагмента. В журналы не добавляются текст встречи и цитаты. После модерации Qwen выгружается, чтобы её веса не занимали RAM при следующей записи.
++
++Изменения подготовлены локально; работу быстрого профиля и характеристики VPS необходимо подтвердить после восстановления SSH. Численные обещания ускорения до такого замера не делать.
++
+ ## Следующие этапы
+ 
+ - Добавить `OPENAI_API_KEY` в серверный `.env` через SSH/панель сервера; секрет не передавать через этот чат. До этого кнопка не показывается. Код интеграции уже развёрнут, но сам API не авторизован без ключа.
+diff --git a/tgbot/bot.py b/tgbot/bot.py
+index 30dc242..3ccede6 100644
+--- a/tgbot/bot.py
++++ b/tgbot/bot.py
+@@ -21,7 +21,8 @@ from aiogram.client.telegram import TelegramAPIServer
+ from aiogram.filters import Command, CommandStart
+ from aiogram.types import BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+ from faster_whisper import WhisperModel
+-from moderation import ModerationResult, fetch_policy, moderate_transcript, render_processed_copy
++from moderation import ModerationResult, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
++from transcription import TranscriptionSettings, transcribe_file
+ from openai_pipeline import create_meeting_draft, render_draft_markdown
+ from review_ui import router as review_router, send_review_intro
+ from workflow_store import initialize as initialize_review_store, save_draft
+@@ -90,9 +91,11 @@ async def get_model() -> WhisperModel:
+     if model is None:
+         async with model_lock:
+             if model is None:
+-                model_name = os.getenv("WHISPER_MODEL", "large-v3")
++                settings = TranscriptionSettings.from_env()
++                model_name = settings.model_name
+                 model_dir = os.getenv("WHISPER_MODEL_DIR", "/models")
+-                cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", "4"))
++                cpu_threads = settings.cpu_threads
++                started = time.monotonic()
+                 logging.info("Loading local Whisper model %s (CPU int8)", model_name)
+                 model = await asyncio.to_thread(
+                     WhisperModel,
+@@ -103,7 +106,7 @@ async def get_model() -> WhisperModel:
+                     cpu_threads=cpu_threads,
+                     num_workers=1,
+                 )
+-                logging.info("Whisper model is ready")
++                logging.info("Whisper model is ready: load_seconds=%.1f", time.monotonic() - started)
+     return model
+ 
+ 
+@@ -127,17 +130,6 @@ def timestamp(seconds: float) -> str:
+     return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}.{milliseconds_part:03d}"
+ 
+ 
+-def transcribe_file(model_instance: WhisperModel, source: Path):
+-    segments, info = model_instance.transcribe(
+-        str(source),
+-        language="ru",
+-        beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "5")),
+-        vad_filter=True,
+-        condition_on_previous_text=True,
+-    )
+-    return list(segments), info
+-
+-
+ def safe_stem(filename: str) -> str:
+     stem = Path(filename).stem
+     stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
+@@ -151,7 +143,7 @@ def write_transcript(filename: str, segments: list, language_probability: float,
+         f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
+         "- Язык распознавания: русский (задан принудительно)",
+         f"- Уверенность определения языка: {language_probability:.0%}",
+-        f"- Модель: `faster-whisper {os.getenv('WHISPER_MODEL', 'large-v3')}`, CPU `int8`",
++        f"- Модель: `faster-whisper {TranscriptionSettings.from_env().model_name}`, CPU `int8`",
+         "",
+         "## Текст с таймкодами",
+         "",
+@@ -374,11 +366,16 @@ async def media_handler(message: Message, bot: Bot) -> None:
+             if job_lock.locked():
+                 await status.edit_text("Файл принят в очередь. Обрабатываю записи по одной.")
+             async with job_lock:
++                job_started = time.monotonic()
++                # Ollama's keep-alive must not overlap the next Whisper job.
++                await unload_moderator()
+                 whisper = await get_model()
+-                await status.edit_text("Распознаю русскую речь. Это может занять время для длинной записи…")
+-                segments, info = await asyncio.to_thread(transcribe_file, whisper, source)
+-                del whisper
+-                await unload_model()
++                try:
++                    await status.edit_text("Распознаю русскую речь. Это может занять время для длинной записи…")
++                    segments, info = await asyncio.to_thread(transcribe_file, whisper, source)
++                finally:
++                    del whisper
++                    await unload_model()
+ 
+                 transcript = directory / f"{safe_stem(filename)}.md"
+                 write_transcript(filename, segments, info.language_probability, transcript)
+@@ -390,6 +387,14 @@ async def media_handler(message: Message, bot: Bot) -> None:
+ 
+                 # Raw transcript is intentionally delivered as requested. Telegram is
+                 # a cloud service, so this is an explicit privacy boundary.
++                await message.answer_document(
++                    FSInputFile(transcript),
++                    caption=(
++                        "Исходная расшифровка Whisper с таймкодами готова. "
++                        "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
++                        "Сохранение в Nextcloud и локальная проверка выполняются далее; проверенная копия придёт отдельно."
++                    ),
++                )
+                 raw_folder = os.getenv("NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч")
+                 try:
+                     await upload_to_nextcloud(raw_cloud_copy, raw_folder)
+@@ -409,6 +414,8 @@ async def media_handler(message: Message, bot: Bot) -> None:
+                         findings=(),
+                         policy_hash=hashlib.sha256(b"policy unavailable").hexdigest()[:12],
+                     )
++                finally:
++                    await unload_moderator()
+ 
+                 try:
+                     processed_text = render_processed_copy(raw_text, result, filename)
+@@ -431,14 +438,6 @@ async def media_handler(message: Message, bot: Bot) -> None:
+                     logging.exception("Checked transcript could not be uploaded to Nextcloud")
+                     processed_saved = False
+ 
+-                await message.answer_document(
+-                    FSInputFile(transcript),
+-                    caption=(
+-                        "Исходная расшифровка Whisper с таймкодами. Она не изменялась. "
+-                        "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
+-                        + ("Сохранена в Nextcloud." if raw_saved else "Не удалось сохранить исходник в Nextcloud.")
+-                    ),
+-                )
+                 result_label = {
+                     "passed": "Проверка пройдена локально",
+                     "flagged": "Найдены и замаскированы фрагменты",
+@@ -470,9 +469,12 @@ async def media_handler(message: Message, bot: Bot) -> None:
+                     reply_markup=approval_markup,
+                 )
+                 await status.edit_text(
+-                    "Этапы завершены: исходная расшифровка сохранена отдельно; локальный результат — "
++                    "Этапы завершены. "
++                    + ("Исходник сохранён в Nextcloud. " if raw_saved else "Не удалось сохранить исходник в Nextcloud. ")
++                    + "Локальный результат — "
+                     f"«{result_label}». GPT доступна только после отдельного подтверждения; автоматического создания карточек нет."
+                 )
++                logging.info("Meeting job completed: seconds=%.1f", time.monotonic() - job_started)
+     except Exception:
+         logging.exception("Audio/video transcription failed")
+         await status.edit_text("Не удалось обработать запись. Ошибка записана в журнал без сохранения содержимого аудио.")
+diff --git a/tgbot/compose.yml b/tgbot/compose.yml
+index 5d2b924..399e4c5 100644
+--- a/tgbot/compose.yml
++++ b/tgbot/compose.yml
+@@ -27,6 +27,7 @@ services:
+     environment:
+       WHISPER_MODEL_DIR: /models
+       WHISPER_CPU_THREADS: 4
++      OMP_NUM_THREADS: 4
+       HF_HOME: /models/huggingface
+       HF_HUB_CACHE: /models/huggingface/hub
+       HF_XET_CACHE: /models/huggingface/xet
+diff --git a/tgbot/moderation.py b/tgbot/moderation.py
+index 7fe2034..183a127 100644
+--- a/tgbot/moderation.py
++++ b/tgbot/moderation.py
+@@ -240,6 +240,30 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
+     )
+ 
+ 
++async def unload_moderator() -> None:
++    """Release Ollama weights between jobs; never include meeting text."""
++    import aiohttp
++
++    base_url = os.getenv("OLLAMA_BASE_URL", "http://nextcloud-moderator:11434").rstrip("/")
++    payload = {
++        "model": os.getenv("OLLAMA_MODEL", "qwen3.5:4b-q4_K_M"),
++        "messages": [],
++        "stream": False,
++        "keep_alive": 0,
++    }
++    try:
++        timeout = aiohttp.ClientTimeout(total=8, connect=3)
++        async with aiohttp.ClientSession(timeout=timeout) as session:
++            async with session.post(f"{base_url}/api/chat", json=payload) as response:
++                if response.status != 200:
++                    raise RuntimeError(f"Ollama unload failed with HTTP {response.status}")
++                await response.read()
++        logging.info("Local moderator model unload completed")
++    except Exception as exc:
++        # An unavailable moderator must not prevent raw local transcription.
++        logging.warning("Could not unload local moderator: %s", type(exc).__name__)
++
++
+ def mask_transcript(text: str, findings: tuple[Finding, ...]) -> tuple[str, int]:
+     """Mask only model-provided exact quotes on matching timestamped lines.
+ 

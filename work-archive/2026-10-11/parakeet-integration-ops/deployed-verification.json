@@ -1,0 +1,18 @@
+{
+  "healthy": true,
+  "image": "sha256:3d25e9f7c83927822e05274c20f0e9630c1c349ee3388e82b8f24434c6e06f96",
+  "merge_sha": "57e5fd7d31b0f658639e54e1f16889084f6986cf",
+  "release_files_verified": 18,
+  "model": "nemo-parakeet-tdt-0.6b-v3",
+  "cpu_threads": "1",
+  "smoke": {
+    "installed_asr_ok": true,
+    "duration": 30.0,
+    "segments": 4,
+    "seconds_with_load": 15.646395219999249,
+    "counts": {
+      "materials": 1,
+      "drafts": 2
+    }
+  }
+}

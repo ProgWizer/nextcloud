@@ -1,0 +1,9 @@
+{
+  "decision": "q4-prompt",
+  "basis": "All 24 full sensitive targets found and masked across 31 fixtures; no unsafe passed or API errors. 29/31 correct. Both safe false positives also occur in original-prompt probe, with attack-only review previously and flagged now. Q4 new median 58.237s vs original 102.901s. MTP median 63.27s and more RAM; Q8 slower; Q8/MTP OOM at 7GiB.",
+  "false_positives": [
+    "clean_placeholder",
+    "clean_attack_only"
+  ],
+  "baseline_functions_match_current": true
+}

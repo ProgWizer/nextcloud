@@ -119,7 +119,27 @@ def initialize() -> None:
                 claimed INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS object_choices (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                item_id TEXT NOT NULL REFERENCES items(id),
+                kind TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS object_actions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                resource_json TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                phase TEXT NOT NULL DEFAULT 'ready',
+                created_at INTEGER NOT NULL
+            );
         """)
+        item_columns = {row['name'] for row in connection.execute('PRAGMA table_info(items)')}
+        if 'deleted_at' not in item_columns:
+            connection.execute('ALTER TABLE items ADD COLUMN deleted_at INTEGER')
         columns = {row['name'] for row in connection.execute('PRAGMA table_info(drafts)')}
         if 'source_kind' not in columns:
             connection.execute("ALTER TABLE drafts ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'meeting'")
@@ -130,7 +150,9 @@ def initialize() -> None:
         material_columns = {row['name'] for row in connection.execute('PRAGMA table_info(materials)')}
         if 'failure_stage' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN failure_stage TEXT')
-        for name in ('recording_name','transcript_name'):
+        if 'cloud_access' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN cloud_access INTEGER NOT NULL DEFAULT 0')
+        for name in ('recording_name','transcript_name','checked_name'):
             if name not in material_columns:
                 connection.execute(f"ALTER TABLE materials ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         for table in ("drafts", "api_approvals"):
@@ -143,6 +165,92 @@ def initialize() -> None:
 
 def _id() -> str:
     return secrets.token_urlsafe(9)
+
+
+def stage_object_action(user_id: int, kind: str, resource: dict, value: dict) -> str | None:
+    key = json.dumps(resource, sort_keys=True, ensure_ascii=False)
+    with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if connection.execute("SELECT 1 FROM object_actions WHERE resource_json=? AND phase IN ('running','attention')",
+                              (key,)).fetchone():
+            return None
+        connection.execute("UPDATE object_actions SET phase='cancelled' WHERE user_id=? AND resource_json=? AND phase='ready'", (user_id, key))
+        token = _id()
+        connection.execute('INSERT INTO object_actions VALUES (?,?,?,?,?,?,?)',
+                           (token, user_id, kind, key, json.dumps(value, ensure_ascii=False), 'ready', int(time.time())))
+    return token
+
+
+def claim_object_action(token: str, user_id: int) -> dict | None:
+    with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute("SELECT * FROM object_actions WHERE token=? AND user_id=? AND phase='ready' AND created_at>=?",
+                                 (token, user_id, int(time.time()) - 600)).fetchone()
+        if not row:
+            return None
+        if connection.execute("SELECT 1 FROM object_actions WHERE resource_json=? AND phase IN ('running','attention')", (row['resource_json'],)).fetchone():
+            return None
+        connection.execute("UPDATE object_actions SET phase='running' WHERE token=?", (token,))
+        connection.execute("UPDATE object_actions SET phase='cancelled' WHERE resource_json=? AND phase='ready'", (row['resource_json'],))
+    result = dict(row)
+    result['resource'] = json.loads(result.pop('resource_json'))
+    result['value'] = json.loads(result.pop('value_json'))
+    return result
+
+
+def finish_object_action(token: str, phase: str) -> None:
+    if phase not in {'done', 'attention', 'cancelled'}:
+        raise ValueError('Unsupported action phase')
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM object_actions WHERE token=? AND phase='running'", (token,)).fetchone()
+        if not row:
+            return
+        connection.execute('UPDATE object_actions SET phase=? WHERE token=?', (phase, token))
+        value = json.loads(row['value_json'])
+        if phase == 'done' and row['kind'] == 'delete' and value.get('item_id'):
+            connection.execute('UPDATE items SET deleted_at=?,updated_at=? WHERE id=? AND draft_id IN (SELECT id FROM drafts WHERE user_id=?)',
+                               (int(time.time()), int(time.time()), value['item_id'], row['user_id']))
+        resource = json.loads(row['resource_json'])
+        if phase == 'done' and row['kind'] == 'delete' and resource.get('type') == 'task':
+            suffix = f"/board/{resource['board_id']}/card/{resource['card_id']}"
+            connection.execute("UPDATE items SET deleted_at=?,updated_at=? WHERE kind='task' AND status='done' AND resource_url LIKE ?",
+                               (int(time.time()), int(time.time()), '%' + suffix))
+
+
+def cancel_object_action(token: str, user_id: int) -> bool:
+    with _connect() as connection:
+        return connection.execute("UPDATE object_actions SET phase='cancelled' WHERE token=? AND user_id=? AND phase='ready'", (token, user_id)).rowcount == 1
+
+
+def cancel_ready_actions(user_id: int) -> None:
+    with _connect() as connection:
+        connection.execute("UPDATE object_actions SET phase='cancelled' WHERE user_id=? AND phase='ready'", (user_id,))
+
+
+def save_object_choice(item_id: str, user_id: int, kind: str, value: dict) -> str:
+    """Bind a short callback token to the object shown, rather than a list index."""
+    token, now = _id(), int(time.time())
+    with _connect() as connection:
+        owned = connection.execute('SELECT 1 FROM items i JOIN drafts d ON d.id=i.draft_id '
+                                   "WHERE i.id=? AND d.user_id=? AND i.status='pending'", (item_id, user_id)).fetchone()
+        if not owned:
+            raise ValueError('Предложение недоступно')
+        connection.execute('DELETE FROM object_choices WHERE created_at<?', (now - 3600,))
+        connection.execute('INSERT INTO object_choices VALUES(?,?,?,?,?,?)',
+                           (token, user_id, item_id, kind, json.dumps(value, ensure_ascii=False), now))
+    return token
+
+
+def consume_object_choice(token: str, item_id: str, user_id: int, kind: str) -> dict | None:
+    with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT value_json FROM object_choices WHERE token=? AND item_id=? '
+                                 'AND user_id=? AND kind=? AND created_at>=?',
+                                 (token, item_id, user_id, kind, int(time.time()) - 3600)).fetchone()
+        if not row:
+            return None
+        connection.execute('DELETE FROM object_choices WHERE token=?', (token,))
+        return json.loads(row['value_json'])
 
 
 def save_api_approval(user_id: int, source_name: str, approved_text: str,
@@ -269,6 +377,8 @@ def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
         return False
     payload = item["payload"]
     payload.update(changes)
+    if 'due_date' in changes:
+        payload.update(due_date_error=None, due_date_origin='user')
     with _connect() as connection:
         cursor = connection.execute("""
             UPDATE items SET payload_json=?, updated_at=?
@@ -355,10 +465,27 @@ def commit_edit(user_id: int, item_id: str, token: str) -> bool:
             return False
         payload = json.loads(row['payload_json'])
         payload[row['field']] = json.loads(row['value_json'])
+        if row['field'] == 'due_date':
+            payload.update(due_date_error=None, due_date_origin='user')
         connection.execute('UPDATE items SET payload_json=?,updated_at=? WHERE id=?',
                            (json.dumps(payload, ensure_ascii=False), int(time.time()), item_id))
         connection.execute('DELETE FROM edit_requests WHERE user_id=?', (user_id,))
     return True
+
+
+def claim_special_edit(user_id: int, item_id: str, token: str, field: str):
+    """Consume an explicit creation preview once without editing the article."""
+    with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('''SELECT e.value_json FROM edit_requests e
+            JOIN items i ON i.id=e.item_id JOIN drafts d ON d.id=i.draft_id
+            WHERE e.user_id=? AND e.item_id=? AND e.confirmation_token=? AND e.field=?
+            AND e.created_at>=? AND d.user_id=? AND i.status='pending' AND e.value_json IS NOT NULL''',
+            (user_id, item_id, token, field, int(time.time()) - 900, user_id)).fetchone()
+        if not row:
+            return None
+        connection.execute('DELETE FROM edit_requests WHERE user_id=?', (user_id,))
+        return json.loads(row['value_json'])
 
 
 def reject_item(item_id: str, user_id: int) -> bool:
@@ -453,7 +580,7 @@ def get_material(material_id: str, user_id: int) -> dict | None:
 
 
 def update_material(material_id: str, user_id: int, **changes) -> bool:
-    allowed = {'status','raw_text','checked_text','policy_hash','duration','cloud_saved','draft_id','protocol_text','failure_stage','recording_name','transcript_name'}
+    allowed = {'status','raw_text','checked_text','policy_hash','duration','cloud_saved','cloud_access','draft_id','protocol_text','failure_stage','recording_name','transcript_name','checked_name'}
     if not changes or set(changes) - allowed:
         raise ValueError('Unsupported material update')
     version_changes = 'checked_text' in changes or 'policy_hash' in changes
@@ -512,7 +639,8 @@ def generation_attention(material_id: str, user_id: int) -> None:
 def recover_interrupted_materials() -> None:
     """Do not repeat inference or external writes after a process crash."""
     with _connect() as connection:
-        connection.execute("UPDATE materials SET status='failed',failure_stage='restart' WHERE status IN ('received','queued','transcribing','checking')")
+        connection.execute("UPDATE object_actions SET phase='attention' WHERE phase='running'")
+        connection.execute("UPDATE materials SET status='failed',failure_stage='restart' WHERE status IN ('received','queued','transcribing','checking','saving','saving_recording')")
         connection.execute("UPDATE materials SET generation_state='attention' WHERE generation_state='generating'")
 
 

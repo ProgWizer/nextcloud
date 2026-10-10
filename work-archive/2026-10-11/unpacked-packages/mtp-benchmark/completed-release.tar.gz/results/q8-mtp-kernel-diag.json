@@ -1,0 +1,8 @@
+{
+  "exit_code": 0,
+  "filtered_kernel_oom": [
+    "llama-server invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0",
+    "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=docker-59c36d854de86d513a208913f0be13651df2ac54cdf21e243d0c2b2d0cf1333a.scope,mems_allowed=0,oom_memcg=/system.slice/docker-59c36d854de86d513a208913f0be13651df2ac54cdf21e243d0c2b2d0cf1333a.scope,task_memcg=/system.slice/docker-59c36d854de86d513a208913f0be13651df2ac54cdf21e243d0c2b2d0cf1333a.scope,task=llama-server,pid=562140,uid=0",
+    "Memory cgroup out of memory: Killed process 562140 (llama-server) total-vm:10026332kB, anon-rss:7313308kB, file-rss:15616kB, shmem-rss:0kB, UID:0 pgtables:14632kB oom_score_adj:0"
+  ]
+}

@@ -58,6 +58,7 @@ def register(router, backend):
             await message.answer(f'Для доступа передайте администратору свой Telegram ID: {message.from_user.id if message.from_user else "—"}.')
             return
         store.clear_edit_request(message.from_user.id)
+        store.cancel_ready_actions(message.from_user.id)
         from review_ui import _deck_edit_requests
         _deck_edit_requests.pop(message.from_user.id,None)
         store.set_input_mode(message.from_user.id,None)
@@ -65,7 +66,7 @@ def register(router, backend):
 
     @router.message(Command('help'))
     async def help_handler(message: Message):
-        await message.answer(ui.help_text(),reply_markup=ui.menu_keyboard() if backend.is_allowed(message) else None)
+        await message.answer(ui.help_text(),reply_markup=ui.help_keyboard() if backend.is_allowed(message) else None)
 
     @router.message(Command('status'))
     async def status_handler(message: Message):
@@ -88,6 +89,10 @@ def register(router, backend):
         _deck_edit_requests.pop(message.from_user.id,None)
         store.set_input_mode(message.from_user.id,None)
         await message.answer('Ввод отменён. Сохранённые материалы остались.',reply_markup=ui.menu_keyboard())
+        store.cancel_ready_actions(message.from_user.id)
+
+    ui.diagnostics_handler = status_handler
+    ui.cancel_handler = cancel_handler
 
     @router.message(F.text.in_(ui.MENU_LABELS))
     async def menu_handler(message: Message):
@@ -95,6 +100,7 @@ def register(router, backend):
             await reject_access(message)
             return
         user = message.from_user.id
+        store.cancel_ready_actions(user)
         store.clear_edit_request(user)
         from review_ui import _deck_edit_requests
         _deck_edit_requests.pop(user,None)
@@ -102,7 +108,7 @@ def register(router, backend):
         if message.text == ui.MATERIALS:
             await ui.history(message,user)
         elif message.text == ui.HELP:
-            await message.answer(ui.help_text(),reply_markup=ui.menu_keyboard())
+            await message.answer(ui.help_text(),reply_markup=ui.help_keyboard())
         elif message.text == ui.CARD:
             store.set_input_mode(user,'card')
             await message.answer('Новая карточка\n\nНапишите поручение или отправьте голос.\n'
@@ -137,8 +143,8 @@ def register(router, backend):
         if guard_hits:
             result = ModerationResult(status='review',findings=result.findings,policy_hash=result.policy_hash)
             checked, _ = mask_obvious_secrets(backend.render_processed_copy(raw_text,result,source_name))
-        store.update_material(material_id,user_id,status=result.status,checked_text=checked,policy_hash=result.policy_hash)
-        return checked
+        store.update_material(material_id,user_id,status='saving',checked_text=checked,policy_hash=result.policy_hash)
+        return checked, result.status
 
     async def save_local_card(material_id,user_id,text,timecode=''):
         material = store.get_material(material_id,user_id)
@@ -149,6 +155,32 @@ def register(router, backend):
                                     source_kind='text' if material['kind']=='text_card' else 'voice')
         store.update_material(material_id,user_id,draft_id=draft_id)
         return draft_id
+
+    async def persist_texts(directory, stamp, original_filename, raw, checked, material_id, user, recording_saved):
+        saved = recording_saved
+        for suffix, content, folder in [('.md', raw, os.getenv('NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч')),
+                                       ('.checked.md', checked, os.getenv('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч'))]:
+            document = directory / f'{stamp}_{backend.safe_stem(original_filename)}{suffix}'
+            document.write_text(content, encoding='utf-8')
+            try:
+                await backend.upload_to_nextcloud(document, folder)
+                field = 'transcript_name' if suffix == '.md' else 'checked_name'
+                store.update_material(material_id, user, **{field: document.name})
+            except Exception:
+                saved = False
+                logging.warning('Material persists in SQLite; cloud upload failed')
+        access = False
+        if saved:
+            import nextcloud_objects as nc
+            try:
+                for key, default in [('NEXTCLOUD_RECORDINGS_FOLDER', 'Записи встреч'),
+                                     ('NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч'),
+                                     ('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч')]:
+                    await nc.ensure_source_access(os.getenv(key, default))
+                access = True
+            except Exception:
+                logging.warning('Source files saved, but owner access not confirmed')
+        return saved, access
 
     @router.message(F.text)
     async def text_handler(message: Message):
@@ -251,7 +283,8 @@ def register(router, backend):
             await message.answer('Формат не поддерживается. Отправьте M4A, MP3, WAV, OGG, MP4, MOV, MKV или WEBM.')
             return
         user = owner_id or message.from_user.id
-        if store.get_edit_request(user):
+        from review_ui import _deck_edit_requests
+        if store.get_edit_request(user) or user in _deck_edit_requests:
             await message.answer('Сейчас редактируется поле карточки. Отмените ввод кнопкой «Меню» перед новой записью.')
             return
         file_id,filename,file_size = attachment
@@ -303,7 +336,9 @@ def register(router, backend):
                     recording_saved = bool(source_recording_name)
                     if not recording_saved:
                         try:
-                            await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),remote_name=original_name)
+                            store.update_material(material_id, user, status='saving_recording')
+                            async with stage_status(status, 'Сохраняю оригинал записи…'):
+                                await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),remote_name=original_name)
                             recording_saved = True
                         except Exception:
                             logging.exception('Original media could not be saved; continue with durable transcript')
@@ -327,24 +362,17 @@ def register(router, backend):
                     backend.write_transcript(filename,segments,info.language_probability,transcript)
                     raw = transcript.read_text(encoding='utf-8')
                     store.update_material(material_id,user,raw_text=raw,duration=getattr(info,'duration',None))
-                    await status.edit_text('Расшифровка готова. Проверяю текст…',reply_markup=ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]]))
+                    next_step = ('После проверки появится кнопка «Подготовить протокол» для выделения задач.'
+                                 if kind == 'meeting' else 'После проверки покажу черновик карточки.')
+                    await status.edit_text('Расшифровка готова. Проверяю текст…\n' + next_step,
+                                           reply_markup=ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]]))
                     stage = 'checking'
-                    async with stage_status(status,'Проверяю текст локально…', ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]])):
-                        checked = await check_material(material_id,user,raw,filename)
-                    saved = recording_saved
-                    for suffix,content,folder in [('.md',raw,os.getenv('NEXTCLOUD_RAW_FOLDER','Транскрибация встреч')),
-                                                  ('.checked.md',checked,os.getenv('NEXTCLOUD_PROCESSED_FOLDER','Выгрузка встреч'))]:
-                        transcript_stem = backend.safe_stem(original_filename)
-                        document = directory/f'{stamp}_{transcript_stem}{suffix}'
-                        document.write_text(content,encoding='utf-8')
-                        try:
-                            await backend.upload_to_nextcloud(document,folder)
-                            if suffix == '.md':
-                                store.update_material(material_id,user,transcript_name=document.name)
-                        except Exception:
-                            saved = False
-                            logging.exception('Material remains available in SQLite; Nextcloud upload failed')
-                    store.update_material(material_id,user,cloud_saved=int(saved))
+                    async with stage_status(status,'Проверяю текст…\n' + next_step, ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]])):
+                        checked, checked_status = await check_material(material_id,user,raw,filename)
+                    async with stage_status(status, 'Проверка завершена. Сохраняю результаты…'):
+                        saved, access = await persist_texts(directory, stamp, original_filename, raw, checked,
+                                                           material_id, user, recording_saved)
+                    store.update_material(material_id,user,cloud_saved=int(saved),cloud_access=int(access),status=checked_status)
                     if duration:
                         store.record_processing_metric(duration,time.monotonic()-started)
                     if kind=='voice_card':
@@ -358,6 +386,10 @@ def register(router, backend):
                             store.change_payload(task['id'],user,{'evidence_quote':spoken[0].text.strip()})
                     final = store.get_material(material_id,user)
                     await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+                    if kind == 'meeting' or not final['draft_id']:
+                        completion = 'Обработка встречи завершена.' if kind == 'meeting' else 'Обработка поручения завершена.'
+                        await message.answer(completion + '\n\n' + ui.material_text(final),
+                                             reply_markup=ui.material_buttons(final),parse_mode=None)
                     if final['draft_id']:
                         from review_ui import send_review_intro
                         await send_review_intro(message,final['draft_id'],user)

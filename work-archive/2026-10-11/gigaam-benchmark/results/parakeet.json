@@ -1,0 +1,286 @@
+{
+  "model": "parakeet",
+  "model_name": "Parakeet TDT 0.6B v3",
+  "precision": "int8",
+  "load_seconds": 7.401916201997665,
+  "warm_seconds": 0.8736446099937893,
+  "cpu_limit": 1,
+  "threads": 1,
+  "memory_limit_gib": 4,
+  "vad_max_seconds": 25,
+  "runs": [
+    {
+      "run": 1,
+      "seconds": 155.53440003200376,
+      "audio_seconds": 493.6335,
+      "speed_times_realtime": 3.173789849052215,
+      "cpu_seconds": 124.92810600000003,
+      "peak_rss_mib": 1572.19140625,
+      "segments": 45,
+      "characters": 5452,
+      "first_speech_start": 0.472,
+      "last_speech_end": 493.6335,
+      "timestamp_errors": [],
+      "text_sha256": "6be099117800024c64bb063a362fabccdcfa4e4a9178f18b74d3c9d4dfdd722d",
+      "disagreement_vs_whisper": {
+        "reference_words": 801,
+        "hypothesis_words": 832,
+        "edit_count": 92,
+        "rate": 0.11485642946317104
+      }
+    }
+  ],
+  "synthetic": [
+    {
+      "id": "meeting",
+      "seconds": 4.056395949999569,
+      "audio_seconds": 9.9498125,
+      "hypothesis": "Сегодня обсудили план обновления сервера. Сначала проверим резервную копию, затем установим новую версию. После проверки Олег сообщит команде о результате.",
+      "reference": "Сегодня обсудили план обновления сервера. Сначала проверим резервную копию, затем установим новую версию. После проверки Олег сообщит команде о результате.",
+      "quality": {
+        "reference_words": 20,
+        "hypothesis_words": 20,
+        "edit_count": 0,
+        "wer": 0.0
+      },
+      "entities": [
+        {
+          "entity": "резервную копию",
+          "found": true
+        },
+        {
+          "entity": "новую версию",
+          "found": true
+        },
+        {
+          "entity": "олег",
+          "found": true
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "numbers",
+      "seconds": 3.3662240890116664,
+      "audio_seconds": 9.961375,
+      "hypothesis": "Дата встречи пятнадцать октября. Начало девять. Тридцать. Бюджет двести сорок тысяч рублей. Нужно подготовить три документа и отправить их Ами.",
+      "reference": "Дата встречи: пятнадцать октября. Начало: девять тридцать. Бюджет: двести сорок тысяч рублей. Нужно подготовить три документа и отправить их Анне.",
+      "quality": {
+        "reference_words": 20,
+        "hypothesis_words": 20,
+        "edit_count": 1,
+        "wer": 0.05
+      },
+      "entities": [
+        {
+          "entity": "пятнадцать октября",
+          "found": true
+        },
+        {
+          "entity": "девять тридцать",
+          "found": true
+        },
+        {
+          "entity": "двести сорок тысяч",
+          "found": true
+        },
+        {
+          "entity": "три документа",
+          "found": true
+        },
+        {
+          "entity": "анне",
+          "found": false
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "negation",
+      "seconds": 3.2625607999943895,
+      "audio_seconds": 9.276375,
+      "hypothesis": "Вторую базу данных не удалять. Не отправляйте документы клиенту, пока руководитель не подтвердит результат проверки. Перезапуск сервера пока отменен.",
+      "reference": "Старую базу данных не удалять. Не отправляйте документы клиенту, пока руководитель не подтвердит результат проверки. Перезапуск сервера пока отменён.",
+      "quality": {
+        "reference_words": 19,
+        "hypothesis_words": 19,
+        "edit_count": 1,
+        "wer": 0.05263157894736842
+      },
+      "entities": [
+        {
+          "entity": "не удалять",
+          "found": true
+        },
+        {
+          "entity": "не отправляйте",
+          "found": true
+        },
+        {
+          "entity": "не подтвердит",
+          "found": true
+        },
+        {
+          "entity": "отменен",
+          "found": true
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "technical",
+      "seconds": 2.9363016490096925,
+      "audio_seconds": 10.24,
+      "hypothesis": "Настройте контейнер распознавания речи, проверьте загрузку процессора, объем оперативной памяти и журнал ошибок. Исходную запись Сохраняем отдельно от расшифровки.",
+      "reference": "Настройте контейнер распознавания речи. Проверьте загрузку процессора, объём оперативной памяти и журнал ошибок. Исходную запись сохраняем отдельно от расшифровки.",
+      "quality": {
+        "reference_words": 19,
+        "hypothesis_words": 19,
+        "edit_count": 0,
+        "wer": 0.0
+      },
+      "entities": [
+        {
+          "entity": "контейнер",
+          "found": true
+        },
+        {
+          "entity": "процессора",
+          "found": true
+        },
+        {
+          "entity": "оперативной памяти",
+          "found": true
+        },
+        {
+          "entity": "отдельно",
+          "found": true
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "names",
+      "seconds": 3.1735148559964728,
+      "audio_seconds": 9.5318125,
+      "hypothesis": "Алексей Мороз подготовит отчет. И Катерина Соколова проверит договор. Михаил Овлов отвечает за московский филиал. Ответственных менять не нужно.",
+      "reference": "Алексей Морозов подготовит отчёт. Екатерина Соколова проверит договор. Михаил Орлов отвечает за московский филиал. Ответственных менять не нужно.",
+      "quality": {
+        "reference_words": 18,
+        "hypothesis_words": 19,
+        "edit_count": 4,
+        "wer": 0.2222222222222222
+      },
+      "entities": [
+        {
+          "entity": "алексей морозов",
+          "found": false
+        },
+        {
+          "entity": "екатерина соколова",
+          "found": false
+        },
+        {
+          "entity": "михаил орлов",
+          "found": false
+        },
+        {
+          "entity": "не нужно",
+          "found": true
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "meeting_noise",
+      "seconds": 2.9120803370024078,
+      "audio_seconds": 9.9498125,
+      "hypothesis": "Сегодня обсудили план обновления и серы. Сначала проверим резервную копию, затем установим новую ветку. После проверки о лекции общей команде о результате.",
+      "reference": "Сегодня обсудили план обновления сервера. Сначала проверим резервную копию, затем установим новую версию. После проверки Олег сообщит команде о результате.",
+      "quality": {
+        "reference_words": 20,
+        "hypothesis_words": 22,
+        "edit_count": 6,
+        "wer": 0.3
+      },
+      "entities": [
+        {
+          "entity": "резервную копию",
+          "found": true
+        },
+        {
+          "entity": "новую версию",
+          "found": false
+        },
+        {
+          "entity": "олег",
+          "found": false
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "numbers_noise",
+      "seconds": 3.6011912819958525,
+      "audio_seconds": 9.961375,
+      "hypothesis": "5, 15 октября, начало 9.3. Бюджет 240 тысяч рублей. Нужно подготовить три документа и отправить их айну.",
+      "reference": "Дата встречи: пятнадцать октября. Начало: девять тридцать. Бюджет: двести сорок тысяч рублей. Нужно подготовить три документа и отправить их Анне.",
+      "quality": {
+        "reference_words": 20,
+        "hypothesis_words": 19,
+        "edit_count": 4,
+        "wer": 0.2
+      },
+      "entities": [
+        {
+          "entity": "пятнадцать октября",
+          "found": true
+        },
+        {
+          "entity": "девять тридцать",
+          "found": false
+        },
+        {
+          "entity": "двести сорок тысяч",
+          "found": true
+        },
+        {
+          "entity": "три документа",
+          "found": true
+        },
+        {
+          "entity": "анне",
+          "found": false
+        }
+      ],
+      "segments": 1,
+      "silence_ok": null
+    },
+    {
+      "id": "silence",
+      "seconds": 0.0968222460069228,
+      "audio_seconds": 5,
+      "hypothesis": "",
+      "reference": "",
+      "quality": {
+        "reference_words": 0,
+        "hypothesis_words": 0,
+        "edit_count": 0,
+        "wer": 0
+      },
+      "entities": [],
+      "segments": 0,
+      "silence_ok": true
+    }
+  ],
+  "complete": true,
+  "peak_rss_mib": 1572.56640625,
+  "repeat_identical": true,
+  "normalization": "Нижний регистр; ё -> е; пунктуация удалена; числа, группы тысяч и знак рубля приведены к словам. Имена и отрицания сохраняются."
+}

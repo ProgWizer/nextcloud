@@ -1,0 +1,2554 @@
+From b0ae7bb3c65dae3bc91c611b33dd28f85f71e534 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sat, 10 Oct 2026 16:23:44 +0300
+Subject: [PATCH] Redesign Telegram intake, material history and card review
+
+---
+ .gitattributes                                |   5 +
+ AGENTS.md                                     |  12 +-
+ README.md                                     |   3 +-
+ tgbot/.env.example                            |   8 +
+ tgbot/AGENTS.md                               |  25 ++
+ tgbot/Dockerfile                              |   2 +-
+ tgbot/README.md                               |  38 +-
+ tgbot/bot.py                                  | 316 +---------------
+ tgbot/card_draft.py                           |  31 ++
+ tgbot/compose.yml                             |  20 +-
+ tgbot/intake.py                               | 344 ++++++++++++++++++
+ tgbot/material_ui.py                          | 275 ++++++++++++++
+ tgbot/nextcloud_objects.py                    |   7 +-
+ tgbot/openai_pipeline.py                      |   2 +-
+ tgbot/review_ui.py                            | 186 ++++++++--
+ tgbot/test_materials.py                       | 241 ++++++++++++
+ tgbot/test_media_pipeline.py                  |  66 +++-
+ tgbot/test_phone_flow.py                      | 100 +++++
+ tgbot/workflow_store.py                       | 216 ++++++++++-
+ ...20\236\320\225\320\232\320\242\320\220.md" |   2 +
+ ...1\217_\320\261\320\276\321\202\320\260.md" |   8 +-
+ 21 files changed, 1522 insertions(+), 385 deletions(-)
+ create mode 100644 .gitattributes
+ create mode 100644 tgbot/AGENTS.md
+ create mode 100644 tgbot/card_draft.py
+ create mode 100644 tgbot/intake.py
+ create mode 100644 tgbot/material_ui.py
+ create mode 100644 tgbot/test_materials.py
+ create mode 100644 tgbot/test_phone_flow.py
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..b2e2e1e
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,5 @@
++*.py text eol=lf
++*.yml text eol=lf
++*.md text eol=lf
++Dockerfile text eol=lf
++.env.example text eol=lf
+diff --git a/AGENTS.md b/AGENTS.md
+index 1aee9e0..4f08430 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -26,14 +26,14 @@
+ 
+ 1. Пользователь отправляет боту аудио- или видеофайл записи встречи.
+ 2. Локальный Whisper транскрибирует русскую речь.
+-3. Исходник отправляется пользователю в Telegram и сохраняется в Nextcloud. Telegram является облачным сервисом, поэтому исходная расшифровка там не является локальной/серверной тайной.
++3. Исходная расшифровка сохраняется в SQLite и Nextcloud. По ТЗ от 10 октября её просмотр или скачивание в Telegram требует отдельной кнопки; автоматическая отправка файлов заменена единым итогом. Telegram является облачным сервисом, поэтому выдаваемый туда исходник не является локальной/серверной тайной.
+ 4. Локальная модель Qwen проверяет динамическую политику из Nextcloud и делает отдельную копию: точные найденные фрагменты заменяются маркерами `[СКРЫТО: категория]`. Исходник не меняется. Ошибка/неуверенность/непроверяемая цитата — закрытый статус «Нужно проверить», никакого внешнего вызова.
+ 5. Копия со статусом `passed` отправляется в OpenAI API (`gpt-6-luna`) только после отдельного нажатия Telegram-кнопки пользователем; `flagged`/`review` исключены. Тело запроса stateless с `store=false`, лимиты 100 000 символов и 3 000 выходных токенов, автоматических повторов нет. API key только в серверном `tgbot/.env`.
+ 6. GPT готовит проекты карточек/статей/событий. Бот сохраняет их в `review_state` SQLite, показывает пользователю по одному и разрешает исправлять поля. Deck/Calendar/Wiki меняются только после отдельного подтверждения каждого пункта. Нераспознанная доска — спросить и дать выбрать; не назначать исполнителя/сроки догадками.
+ 
+ Текущий этап: вход в Telegram, Whisper `turbo` (CPU `int8`, принудительный русский), отдельный исходник в Nextcloud и первичная локальная проверка с отдельной копией. `tgbot/moderation_policy.md` — шаблон политики, рабочая политика должна лежать в Nextcloud по `NEXTCLOUD_POLICY_FOLDER/NEXTCLOUD_POLICY_FILE` и загружаться на каждую запись. Категории согласованы: персональные данные, пароли/ключи, конфиденциальные сведения о клиентах; список расширяемый владельцем через файл Nextcloud. Модератор — Ollama на внутренней Docker-сети, без опубликованного порта и с `OLLAMA_NO_CLOUD=1`. Обработка записей последовательная; Whisper выгружается из RAM до локальной проверки. Проверять только синтетическими примерами.
+ 
+-В Telegram меню команд должно включать `/start` и `/help` с понятным русским описанием всего текущего конвейера и ограничений, `/status` для диагностики, `/drafts` для списка сохранённых предложений и `/cancel` для отмены ввода правки. Регистрация меню выполняется при старте polling.
++Основной вход — четыре кнопки карточек, встреч, материалов и помощи. Меню команд включает `/start`, `/help`, `/materials`, `/status`, `/drafts`, `/cancel`; команды — дополнительные сокращения. Регистрация меню выполняется при старте polling.
+ 
+ Предварительная конфигурация Whisper из сохранённого проекта: `faster-whisper`, `large-v3`, CPU `int8`, язык принудительно `ru`, VAD включён, последовательная обработка одной записи. Каркас возвращает Markdown с таймкодами и после отправки удаляет исходное аудио из временной папки. Полная модель потенциально точнее turbo, но медленнее; проверить это на одинаковых русскоязычных записях и не обещать качество без теста.
+ 
+@@ -47,7 +47,7 @@
+ - Nextcloud secrets хранятся только в серверном `/root/nextcloud/.env`; Telegram/API secrets (`BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `OPENAI_API_KEY`) — только в `/root/nextcloud/tgbot/.env`. Для примеров используй `.env.example` без реальных значений. Не проси прислать OpenAI key в чат.
+ - Nextcloud upload credentials хранятся в серверном `/root/nextcloud/tgbot/.env` под отдельной учётной записью `meetingbot`; Nextcloud WebDAV доступен боту только через внутреннюю Docker-сеть `nextcloud_default`.
+ - Политика проверки — пользовательский контент Nextcloud. Получать только WebDAV по внутренней сети; при отсутствии, ошибке чтения, пустом/слишком большом файле запрещать дальнейшую внешнюю обработку. Не логировать тело записей, цитаты находок, API ключи и значения персональных данных.
+-- Исходная расшифровка намеренно посылается в Telegram согласно решению владельца; перед отправкой напоминай о границе доверия Telegram. Строгое требование «секреты не покидают сервер» несовместимо с этой настройкой — при изменении требования прекратить отправку сырого текста.
++- Исходная расшифровка выдаётся в Telegram по отдельной кнопке согласно решению владельца; перед отправкой напоминай о границе доверия Telegram. Строгое требование «секреты не покидают сервер» несовместимо с этой настройкой — при изменении требования прекратить отправку сырого текста.
+ - Ollama должна быть доступна только боту во внутренней Docker-сети; не публиковать порт 11434. `OLLAMA_NO_CLOUD=1`, не использовать облачные модели для фильтрации. Загрузка весов Ollama с реестра — отдельное исходящее сетевое действие; после загрузки данные встреч должны оставаться локальными на сервере.
+ - Qwen не является DLP-гарантией. «Пройдено» означает только отсутствие срабатываний этой модели по текущей политике, а не подтверждение отсутствия всех секретов. При сомнении — ручная проверка и блокировка внешнего API.
+ - Перед переносом или восстановлением делай проверенную резервную копию. Не заменяй volumes и не запускай `down -v`, `volume rm`, очистку данных или сброс без отдельного явного запроса владельца.
+@@ -90,6 +90,10 @@ docker compose exec -u www-data nextcloud php occ app:list --enabled
+ 
+ По запросу пользователя подготовлен быстрый профиль: `turbo`, CPU `int8`, `beam_size=1`, `best_of=1`, `temperature=0`, пакет до четырёх фрагментов одной записи и VAD с `min_silence_duration_ms=500`. Русский язык и исходные таймкоды сохраняются. Другие записи всё ещё ждут общей блокировки; параллельные тяжёлые модели не запускать. При недостатке памяти уменьшать `WHISPER_BATCH_SIZE` до 1; не увеличивать лимиты CPU/RAM без проверки реальных ресурсов VPS.
+ 
+-`tgbot/transcription.py` хранит настройки и измеряет время распознавания без содержания встречи. Сырая расшифровка отправляется сразу после Whisper, до WebDAV и Qwen; проверенная копия приходит позже. Порог модерации и подтверждение внешнего API остаются обязательными. Whisper освобождается также при ошибке; Ollama получает запрос выгрузки весов до следующего распознавания и после модерации.
++`tgbot/transcription.py` хранит настройки и измеряет время распознавания без содержания встречи. Сырая расшифровка сохраняется в SQLite сразу после Whisper; Telegram выдаёт её по явной кнопке. Порог модерации и подтверждение внешнего API остаются обязательными. Whisper освобождается также при ошибке; Ollama получает запрос выгрузки весов до следующего распознавания и после модерации.
+ 
+ `tgbot/compose.fast.yml` явно переопределяет старые значения `WHISPER_MODEL=large-v3` / `WHISPER_BEAM_SIZE=5` из серверного `.env`, не изменяя секреты. Для включения использовать оба Compose-файла; см. `tgbot/README.md`. Dockerfile включает новый модуль и тесты `test_transcription.py`, `test_media_pipeline.py`. До обновления проверить Compose и тесты; после — реальные журналы, состояние и короткую синтетическую русскую запись. Пока SSH не отвечает, не заявлять о развёртывании или измеренном ускорении на VPS.
++
++## Переделка интерфейса 10 октября 2026
++
++Сервис получил отдельные [инструкции tgbot](tgbot/AGENTS.md). Меню: карточка, встреча, материалы, помощь. `intake.py` управляет сценариями, `material_ui.py` показывает результаты, `card_draft.py` создаёт локальный редактируемый черновик из явно заданного текста. Состояние материалов и согласие на конкретную версию проверенного текста находятся в прежнем volume `review_state`; существующие черновики сохраняются. Новая переменная `MAX_MEDIA_BYTES` ограничивает размер записи. Внутренние ID убраны из рабочего представления карточки; сроки выбираются кнопками или вводятся как полная дата. Прерывание локальной записи требует повторной загрузки, а неоднозначный внешний запрос не повторяется автоматически. Документация не означает развёртывание на рабочем сервере.
+diff --git a/README.md b/README.md
+index bab857d..9609c4e 100644
+--- a/README.md
++++ b/README.md
+@@ -36,5 +36,6 @@ Deck — доски; Calendar — календарь; Collectives — вики/
+ 
+ ## Отдельные сервисы
+ 
+-- [`tgbot/`](tgbot/README.md) — Telegram-бот: локальная русская транскрибация Whisper `turbo`, отдельная копия после проверки Ollama Qwen и опциональный OpenAI `gpt-6-luna` только по пользовательской кнопке после статуса `passed`. Предложения GPT сохраняются в SQLite; пользователь может отдельно исправить и подтвердить создание карточки Deck, статьи Collectives или события Calendar. Реальный сквозной вызов с ключом GPT и создание объектов пока требуют проверки.
++- [`tgbot/`](tgbot/README.md) — Telegram-бот с меню карточек и встреч. Текстовые поручения становятся редактируемыми черновиками без тяжёлой модели; записи проходят локальные Whisper `turbo` и Ollama/Qwen. История, тексты и предложения сохраняются в SQLite. Просмотр, скачивание, внешний генератор протокола и создание объектов Nextcloud запускаются отдельными кнопками. Новая версия подготовлена локально; её развёртывание и проверка реальных интеграций ещё не выполнены.
++- [ТЗ развития бота](ТЗ_развития_бота.md) — требования, этапы, результаты сравнения моделей и состояние реализации.
+ - [Описание проекта](ОПИСАНИЕ_ПРОЕКТА.md) — подробный обзор для обсуждения концепции и этапов.
+diff --git a/tgbot/.env.example b/tgbot/.env.example
+index d1f4c57..14693a5 100644
+--- a/tgbot/.env.example
++++ b/tgbot/.env.example
+@@ -32,3 +32,11 @@ OPENAI_MAX_INPUT_CHARS=100000
+ # Состояние подтверждений хранится в отдельном Docker volume.
+ REVIEW_DB_PATH=/state/reviews.sqlite3
+ MEETING_TIMEZONE=Europe/Moscow
++# Максимальная запись: 500 МиБ. Скачивание больших файлов выполняется по одному.
++MAX_MEDIA_BYTES=524288000
++# Лимиты контейнеров; это не измеренные минимальные требования.
++TRANSCRIPTION_CPUS=3.5
++TRANSCRIPTION_MEMORY=8g
++WHISPER_CPU_THREADS=4
++MODERATION_CPUS=2.5
++MODERATION_MEMORY=5g
+diff --git a/tgbot/AGENTS.md b/tgbot/AGENTS.md
+new file mode 100644
+index 0000000..2dc743f
+--- /dev/null
++++ b/tgbot/AGENTS.md
+@@ -0,0 +1,25 @@
++# Правила Telegram сервиса
++
++Действуют общие инструкции `../AGENTS.md`. Изменения 10 октября 2026 года реализуют первый этап `../ТЗ_развития_бота.md` в отдельной рабочей ветке.
++
++## Модули
++
++- `bot.py` — запуск, транспорт, загрузка Whisper, формат расшифровки и WebDAV.
++- `intake.py` — меню, текстовые поручения, выбор режима записи, последовательный конвейер и внешнее согласие.
++- `material_ui.py` — история, единый итог, страницы текста и скачивание по кнопке.
++- `card_draft.py` — ручной черновик из текста без внешней модели; распознаёт только явно названные поля.
++- `workflow_store.py` — сохраняемые материалы, черновики, миграции, согласия и публикация без дублей.
++- `review_ui.py` — редактирование, даты, выбор объектов Nextcloud и подтверждённое создание.
++- `moderation.py`, `transcription.py`, `openai_pipeline.py`, `nextcloud_objects.py` — отдельные этапы обработки и интеграции.
++
++## Ограничения и проверки
++
++Не ослаблять проверку основания для встреч и голоса. Только `source_kind=text` допускает исходное сообщение без таймкода; цитата должна присутствовать в нём. Текстовая карточка имеет статус черновика, а не пройденной языковой проверки. Внешний генератор вызывается только для встречи со статусом `passed`, доступной политикой, правильной версией текста и атомарным согласием владельца.
++
++Все запросы к материалам проверяют владельца. После перезапуска не повторять внешний запрос с неопределённым результатом. Данные встреч и Telegram file ID хранятся только в state volume и не входят в Git. Исходники выдаются в Telegram по явной кнопке, с уведомлением о передаче в облако.
++
++Текстовые правки сначала сохраняются как предварительный просмотр. Применение по кнопке привязано к владельцу и последнему токену просмотра, одноразово; «Меню» и отмена сбрасывают ввод. Публикация сравнивает поля с версией, прошедшей проверку прав, и блокируется при несохранённой правке. Теги пока записываются в описание карточки, а не в нативные метки Deck.
++
++Сохранённые черновики прежней версии доступны после миграции. Очередь пока не возобновляет обработку медиа: при прерывании пользователю предлагается повторить загрузку. Постоянное хранение записи, полный транскрипт в вики, словарь и сравнительный выбор новой модели находятся в следующих этапах.
++
++Для изменения обработчиков прогонять синтетические тесты `python -m unittest discover -p 'test_*.py' -v`, включая `test_phone_flow.py`, который использует настоящий маршрутизатор aiogram с имитацией Telegram и Nextcloud. Настоящие API, секреты, модели и встречные данные в эти тесты не подключать. Для Compose перед запуском проверять `config --quiet`. Команды обслуживания приведены в README.
+diff --git a/tgbot/Dockerfile b/tgbot/Dockerfile
+index f93151d..41ab9dd 100644
+--- a/tgbot/Dockerfile
++++ b/tgbot/Dockerfile
+@@ -12,6 +12,6 @@ WORKDIR /app
+ COPY requirements.txt .
+ RUN pip install --no-cache-dir -r requirements.txt
+ 
+-COPY bot.py transcription.py moderation.py openai_pipeline.py workflow_store.py nextcloud_objects.py review_ui.py test_transcription.py test_media_pipeline.py test_moderation.py test_openai_pipeline.py test_workflow.py .
++COPY *.py ./
+ 
+ CMD ["python", "bot.py"]
+diff --git a/tgbot/README.md b/tgbot/README.md
+index a1fddd3..892eaec 100644
+--- a/tgbot/README.md
++++ b/tgbot/README.md
+@@ -1,17 +1,31 @@
+ # Telegram-бот
+ 
+-Telegram-бот на aiogram 3 принимает аудио/видео, распознаёт русскую речь локально через faster-whisper `turbo` (CPU `int8`), отправляет исходную расшифровку пользователю и сохраняет её отдельно в Nextcloud. Затем локальный Ollama/Qwen сверяет текст с динамической политикой Nextcloud и создаёт вторую `.md`-копию. Исходник не переписывается.
++Telegram-бот на aiogram 3 показывает меню для карточек и встреч. Из текста создаётся редактируемый черновик без Whisper и внешнего API. Запись распознаётся локально через faster-whisper `turbo` (CPU `int8`), затем проверяется локальной Ollama/Qwen. Тексты сохраняются в SQLite и Nextcloud, читаются в чате по страницам; файлы выдаются по запросу. Исходник не переписывается.
++
++## Интерфейс от 10 октября 2026
++
++Основные кнопки: «Создать карточку», «Обработать встречу», «Мои материалы», «Помощь». Дополнительный домен и Mini App не нужны. См. [правила сервиса](AGENTS.md).
++
++Карточка из текста: нажмите действие и напишите, например, `Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15`. Текст сохраняется целиком в описании, первая строка становится редактируемым названием. Именованные поля распознаются правилами; неявные даты, люди и доски не угадываются. Это ручной черновик: языковая модерация и внешний генератор для текстового ввода не запускаются. Семантический разбор сложных поручений и разделение нескольких задач относятся к следующему этапу ТЗ.
++
++Карточка из голоса: выберите действие и отправьте голос или аудиофайл. Выполняются локальная транскрибация и проверка, затем показывается черновик. Любая запись без выбранного режима сначала предлагает выбор «Карточка» или «Встреча»; скачивание начинается после выбора. Выбор действует до часа, повторное нажатие не запускает второй приём.
++
++Перед созданием выберите доску, колонку и при необходимости аккаунт исполнителя. В сроках доступны «Сегодня», «Завтра», «Без срока» и ввод даты `15.10.2026`. Теги вводятся через запятую, сохраняются строкой в описании Deck; связь с нативными метками Deck пока не реализована. Текстовая правка сначала показывается в предварительном просмотре, затем сохраняется или отменяется кнопкой. Старый предварительный просмотр не перезаписывает новую правку. Подтверждение каждого объекта обязательно; повторное нажатие открывает созданный результат. Основные экраны показывают названия вместо внутренних ID.
++
++После обработки встречи показан единый итог с кнопками расшифровки, очищенной копии, файлов и протокола. Во время работы статус обновляет время ожидания каждые 25 секунд. Согласие на внешний протокол относится к версии проверенного текста и хранится в SQLite; старое или повторное подтверждение не запускает запрос.
++
++«Мои материалы» содержит записи и самостоятельные карточки с пагинацией, включая неподтверждённые черновики. Кнопка ранее сохранённых предложений открывает черновики прежней версии. После перезапуска прерванная локальная обработка отмечается как прерванная и требует повторной отправки записи. Внешний запрос с неопределённым результатом блокируется для ручной проверки. Возобновляемая очередь и постоянное хранение исходных медиа — последующие этапы ТЗ.
+ 
+ ## Конвейер сейчас
+ 
+ 1. Приём файла разрешённым пользователем из `ALLOWED_TELEGRAM_USER_IDS`.
+ 2. Русская транскрибация Whisper с таймкодами.
+-3. Исходный протокол сохраняется в `Транскрибация встреч` и отправляется пользователю.
++3. Исходная расшифровка сохраняется в SQLite сразу после Whisper, затем в `Транскрибация встреч`. Просмотр и скачивание выполняются по кнопке с уведомлением о передаче Telegram.
+ 4. Whisper выгружается из RAM; записи обрабатываются последовательно.
+ 5. Политика читается при каждой записи из `Настройки обработки/Политика проверки.md`.
+-6. Ollama с Qwen3.5 4B Q4 проверяет фрагменты локально и выставляет уверенность. Точные совпадения в отдельной копии маскируются как `[СКРЫТО: категория]`; таймкоды сохраняются. Копия сохраняется в `Выгрузка встреч` и отправляется пользователю.
++6. Ollama с Qwen3.5 4B Q4 проверяет фрагменты локально и выставляет уверенность. Точные совпадения в отдельной копии маскируются как `[СКРЫТО: категория]`; таймкоды сохраняются. Копия сохраняется в SQLite и `Выгрузка встреч`, доступна по кнопке.
+ 7. Уверенность ниже 85%, ошибка, неоднозначность, неподтверждённая цитата/таймкод или сбой политики дают статус «Нужно проверить». Известные точные находки в копии всё равно маскируются. Внешний вызов при этом заблокирован.
+-8. Только после `passed` и отдельного нажатия Telegram-кнопки проверенная копия отправляется в OpenAI Responses API (`gpt-6-luna`). Результат — черновик summary, решений, задач, wiki и встреч с цитатами/таймкодами; он сохраняется в `Выгрузка встреч`. При `flagged` или `review` API-вызова нет. Ошибки API не запускают автоматические повторы.
++8. Только после `passed` и отдельного согласия проверенная копия отправляется внешнему генератору. Черновик протокола и предложений сохраняется в SQLite и доступен через итог встречи. При `flagged` или `review` API-вызова нет. Ошибки и неопределённые ответы не вызывают автоматического повторения.
+ 9. Предложения сохраняются в SQLite на отдельном Docker volume и доступны через `/drafts` после перезапуска. Каждую задачу, статью и встречу пользователь открывает, при необходимости исправляет, выбирает реальную доску/колонку, раздел Collectives или календарь и отдельно нажимает «Создать в Nextcloud». Бот не публикует черновик сам.
+ 10. Код создания объектов Deck, Collectives и CalDAV подготовлен, но реальные GPT-вызовы и создание пользовательских объектов пока не проверялись. Перед использованием нужно дать учётной записи `meetingbot` права на целевые объекты и выполнить короткий контролируемый тест.
+ 
+@@ -25,9 +39,10 @@ Telegram-бот на aiogram 3 принимает аудио/видео, рас
+ - `/help` — повторно показать инструкцию, этапы обработки и предупреждения о приватности.
+ - `/status` — проверить, разрешён ли текущий Telegram ID, настроен ли ключ OpenAI и какие этапы включены. Это проверка конфигурации, не тестовый API-запрос.
+ - `/drafts` — открыть сохранённые GPT-предложения и их статусы.
++- `/materials` — открыть встречи и самостоятельные карточки.
+ - `/cancel` — отменить ввод правки поля.
+ 
+-Для обработки отправьте аудио/видео, voice или video note поддерживаемого формата. Бот возвращает исходную расшифровку, затем отдельную копию после локальной проверки. Если статус разрешает облачный этап и API настроен, пользователь увидит отдельную кнопку подтверждения перед OpenAI. После ответа GPT появляются пункты на проверку. Бот проверяет совпадение цитаты и таймкода с проверенной копией, требует выбор места назначения и однократно создаёт каждый подтверждённый пункт. Если ответ Nextcloud при публикации неоднозначен, пункт блокируется для ручной проверки, чтобы повторное нажатие не создало дубль. Команды можно повторить в любой момент; бот не пишет пользователю сам при каждом перезапуске — Telegram требует, чтобы пользователь сначала открыл диалог и отправил `/start`.
++Для обработки выберите действие и отправьте текст либо запись. Итог и кнопки заменяют обязательное скачивание файлов. Бот проверяет основание предложения и требует выбор места назначения; публикует только после отдельного подтверждения. При неоднозначном ответе Nextcloud повторное создание блокируется. Бот не рассылает приветствия при каждом перезапуске; пользователь открывает диалог и меню самостоятельно.
+ 
+ Состояние подтверждений хранится в `/state/reviews.sqlite3` на Docker volume `review_state`. В нём есть проверенная копия текста и черновики; включите этот volume в резервное копирование и не выгружайте в Git. Выбор исполнителя производится по реальному аккаунту участника доски; имя из расшифровки не связывается с пользователем Nextcloud автоматически. Срок Deck допускается только как полная дата `YYYY-MM-DD` либо время с часовым поясом. Встречи Calendar требуют начало и конец с часовым поясом.
+ 
+@@ -47,7 +62,9 @@ Qwen — эвристическая проверка, а не сертифици
+ 
+ Секреты хранятся только в `/root/nextcloud/tgbot/.env` (в Git не добавлять): `BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `ALLOWED_TELEGRAM_USER_IDS`, а также `NEXTCLOUD_BASE_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_PASSWORD` и имена папок для WebDAV. `NEXTCLOUD_PUBLIC_URL` задаёт ссылки для пользователя, `REVIEW_DB_PATH` — путь SQLite внутри volume, `MEETING_TIMEZONE` — часовой пояс срока задачи без времени.
+ 
+-`moderation` использует `OLLAMA_MODEL=qwen3.5:4b-q4_K_M`, внутреннюю сеть без опубликованных портов, ограничение 5 GiB RAM и 2.5 CPU. Whisper ограничен 8 GiB/3.5 CPU и выгружается перед проверкой, чтобы не держать обе модели одновременно в памяти.
++`moderation` использует `OLLAMA_MODEL=qwen3.5:4b-q4_K_M`, внутреннюю сеть без опубликованных портов, по умолчанию ограничение 5 GiB RAM и 2.5 CPU. Whisper ограничен 8 GiB/3.5 CPU и выгружается перед проверкой, чтобы не держать обе модели одновременно в памяти. Лимиты задаются через `MODERATION_CPUS`, `MODERATION_MEMORY`, `TRANSCRIPTION_CPUS`, `TRANSCRIPTION_MEMORY`, число потоков — `WHISPER_CPU_THREADS`. Это лимиты текущей конфигурации, а не измеренные минимальные требования. `MAX_MEDIA_BYTES` ограничивает размер записи (по умолчанию 500 МиБ); скачивания также идут последовательно.
++
++Сравнение Qwen и K2 Horizon на десяти синтетических примерах не показало ускорения K2: медианы запросов 88,339 и 90,379 с; полностью найдены 9/9 и 8/9 тестовых значений соответственно. Сравнение выполнено в llama.cpp, поэтому это не замер задержки работающего бота в Ollama. Действующая модель не заменена. Следующий кандидат — меньший Qwen с обязательной проверкой качества по ТЗ.
+ 
+ ## Обслуживание
+ 
+@@ -59,13 +76,20 @@ docker compose -f compose.yml logs --tail=100 tgbot moderator
+ docker exec nextcloud-moderator ollama list
+ docker exec nextcloud-tgbot python -m unittest test_moderation -v
+ docker exec nextcloud-tgbot python -m unittest test_workflow -v
++docker exec nextcloud-tgbot python -m unittest discover -p 'test_*.py' -v
+ ```
+ 
+ Безопасный перезапуск бота после кода: `docker compose -f compose.yml up -d --build tgbot`. Не публиковать порт Ollama и не использовать `down -v`.
+ 
++Перед обновлением новой версии сохраните исходники и согласованную копию SQLite через `sqlite3.Connection.backup`, затем скопируйте её из volume в закрытую папку резервных копий. Проверьте копию командой `PRAGMA integrity_check`. Простое копирование открытого файла SQLite не заменяет такую копию. Миграция добавляет таблицы и поля, сохраняя прежние черновики; старые предложения доступны через «Мои материалы» → «Ранее сохранённые предложения».
++
++После установки выполните синтетический сценарий: `/start` → карточка из текста → правка → сохранение/отмена → выбор тестовой доски → создание → повторное нажатие. Проверьте ссылку и единственность объекта. Затем проверьте короткую голосовую запись, расшифровку и историю после перезапуска. Эти проверки на сервере ещё не выполнялись; локальные тесты используют имитации Telegram и Nextcloud.
++
++Локальная проверка от 10 октября: 40 тестов прошли, включая настоящий маршрутизатор aiogram, миграцию прежних черновиков, владельцев, устаревшие согласия, отмену правок и двойные нажатия. Обе Compose-конфигурации вместе проверены через `config --quiet`; отдельно проверены закрытая сеть модератора и переопределение модели/ресурсов через env. Сборка Docker-образа и запуск этой версии на сервере этим не подтверждаются.
++
+ ## Быстрый профиль
+ 
+-Исходная расшифровка отправляется сразу после распознавания, до сохранения в Nextcloud и локальной проверки Qwen. Проверенная копия приходит отдельно. Все разрешения на внешнюю обработку сохраняются: GPT доступна только после `passed` и нажатия пользователем кнопки.
++Исходная расшифровка сохраняется в SQLite сразу после распознавания. Файлы автоматически не рассылаются; просмотр и скачивание — отдельные действия. Все разрешения на внешнюю обработку сохраняются: протокол доступен только после `passed` и отдельного согласия пользователя.
+ 
+ По умолчанию используются `turbo`, CPU `int8`, один вариант декодирования и пакет из четырёх фрагментов одной записи. VAD пропускает паузы длиннее 500 мс. При недостатке памяти уменьшите `WHISPER_BATCH_SIZE` до 1; с включённым `compose.fast.yml` вместо него задайте `WHISPER_FAST_BATCH_SIZE=1` в серверном `.env`. Имена и числовые сведения по-прежнему требуют проверки; качество и ускорение следует сравнить на одинаковой синтетической русской записи. Данные встреч не отправляются в облачную транскрибацию.
+ 
+diff --git a/tgbot/bot.py b/tgbot/bot.py
+index 3ccede6..36e4d8b 100644
+--- a/tgbot/bot.py
++++ b/tgbot/bot.py
+@@ -2,11 +2,9 @@
+ 
+ import asyncio
+ import gc
+-import hashlib
+ import logging
+ import os
+ import re
+-import secrets
+ import sys
+ import tempfile
+ import time
+@@ -15,17 +13,19 @@ from pathlib import Path
+ from urllib.parse import quote
+ 
+ import aiohttp
+-from aiogram import Bot, Dispatcher, F, Router
++from aiogram import Bot, Dispatcher, Router
+ from aiogram.client.session.aiohttp import AiohttpSession
+ from aiogram.client.telegram import TelegramAPIServer
+-from aiogram.filters import Command, CommandStart
+-from aiogram.types import BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
++from aiogram.types import BotCommand, Message
+ from faster_whisper import WhisperModel
+-from moderation import ModerationResult, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
++from moderation import fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
+ from transcription import TranscriptionSettings, transcribe_file
+ from openai_pipeline import create_meeting_draft, render_draft_markdown
+-from review_ui import router as review_router, send_review_intro
+-from workflow_store import initialize as initialize_review_store, save_draft
++from review_ui import router as review_router
++from material_ui import router as material_router
++import workflow_store as store
++from intake import register
++from workflow_store import initialize as initialize_review_store
+ 
+ router = Router(name="main")
+ SUPPORTED_EXTENSIONS = {
+@@ -35,11 +35,6 @@ SUPPORTED_EXTENSIONS = {
+ model: WhisperModel | None = None
+ model_lock = asyncio.Lock()
+ job_lock = asyncio.Lock()
+-pending_gpt_approvals: dict[str, tuple[int, float, str, str]] = {}
+-PENDING_APPROVAL_TTL_SECONDS = 30 * 60
+-MAX_PENDING_GPT_APPROVALS = 5
+-
+-
+ def allowed_user_ids() -> set[int]:
+     raw = os.getenv("ALLOWED_TELEGRAM_USER_IDS", "")
+     ids: set[int] = set()
+@@ -187,297 +182,7 @@ async def upload_to_nextcloud(source: Path, folder: str) -> None:
+                 raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
+ 
+ 
+-@router.message(CommandStart())
+-async def start_handler(message: Message) -> None:
+-    await message.answer(_help_text(message))
+-
+-
+-@router.message(Command("help"))
+-async def help_handler(message: Message) -> None:
+-    await message.answer(_help_text(message))
+-
+-
+-@router.message(Command("status"))
+-async def status_handler(message: Message) -> None:
+-    authorized = is_allowed(message)
+-    api_configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
+-    api_state = "ключ задан; доступность API проверяется при вызове" if api_configured else "ключ ещё не добавлен"
+-    access_state = "доступ разрешён" if authorized else "доступ к обработке файлов не настроен для вашего аккаунта"
+-    await message.answer(
+-        "Состояние бота\n"
+-        f"• Ваш Telegram ID: {message.from_user.id if message.from_user else 'не определён'}\n"
+-        f"• Доступ: {access_state}\n"
+-        "• Транскрибация Whisper и локальная проверка Qwen: включены\n"
+-        f"• Черновики через OpenAI: {api_state}\n"
+-        "• Создание карточек Deck, статей Wiki и событий Calendar: только после проверки и отдельного подтверждения каждого пункта\n"
+-        "• Черновики после GPT: сохраняются для проверки через /drafts; создание каждого объекта требует отдельного подтверждения\n\n"
+-        "Это показывает конфигурацию бота, но не выполняет тестовый запрос к OpenAI."
+-    )
+-
+-
+-def _help_text(message: Message) -> str:
+-    user_id = message.from_user.id if message.from_user else "не определён"
+-    access_note = (
+-        "Доступ к обработке для вашего аккаунта разрешён."
+-        if is_allowed(message)
+-        else "Пока ваш аккаунт не добавлен в список доступа. Передайте администратору свой ID ниже."
+-    )
+-    api_note = (
+-        "После проверки появится отдельная кнопка согласия на отправку обработанной копии в OpenAI."
+-        if os.getenv("OPENAI_API_KEY", "").strip()
+-        else "Ключ OpenAI ещё не настроен, поэтому кнопки отправки в GPT не будет."
+-    )
+-    return (
+-        "Привет! Я бот для обработки записей встреч.\n\n"
+-        "Как пользоваться\n"
+-        "1. Отправьте аудио/видео, голосовое или видеосообщение. Поддерживаются M4A, MP3, WAV, OGG, MP4, MOV, MKV и WEBM.\n"
+-        "2. Whisper локально распознает русскую речь и добавит таймкоды. Исходный протокол придёт сюда и сохранится в Nextcloud.\n"
+-        "3. Локальная Qwen сверит отдельную копию с политикой проверки из Nextcloud. Найденное будет замаскировано; при сомнении дальнейшая обработка блокируется. Исходник не меняется.\n"
+-        "4. Только если проверка пройдена, можно отдельно согласиться на отправку обработанной копии в OpenAI для подготовки черновика итогов встречи.\n\n"
+-        "Важно о приватности: исходная расшифровка отправляется в Telegram. OpenAI — внешний облачный сервис; его кнопка появляется только после локальной проверки и требует отдельного нажатия. Локальная проверка не гарантирует обнаружение всех чувствительных данных.\n\n"
+-        "После GPT откройте /drafts, проверьте каждый пункт, выберите доску/раздел/календарь и нажмите «Создать в Nextcloud». Бот не создаёт их без отдельного подтверждения.\n\n"
+-        "Команды\n"
+-        "/start — показать эту инструкцию\n"
+-        "/help — показать инструкцию ещё раз\n"
+-        "/status — проверить доступ и текущую конфигурацию\n\n"
+-        "/drafts — открыть сохранённые предложения GPT\n"
+-        "/cancel — отменить ввод правки\n\n"
+-        f"Состояние для вас: {access_note}\n"
+-        f"Ваш Telegram ID: {user_id}\n"
+-        f"OpenAI: {api_note}"
+-    )
+-
+-
+-def _gpt_approval_keyboard(user_id: int, processed_text: str, source_name: str) -> InlineKeyboardMarkup | None:
+-    if (
+-        not os.getenv("OPENAI_API_KEY", "").strip()
+-        or len(processed_text) > int(os.getenv("OPENAI_MAX_INPUT_CHARS", "100000"))
+-    ):
+-        return None
+-    now = time.monotonic()
+-    expired = [
+-        token for token, (_, created_at, _, _) in pending_gpt_approvals.items()
+-        if now - created_at > PENDING_APPROVAL_TTL_SECONDS
+-    ]
+-    for token in expired:
+-        pending_gpt_approvals.pop(token, None)
+-    while len(pending_gpt_approvals) >= MAX_PENDING_GPT_APPROVALS:
+-        oldest = min(pending_gpt_approvals, key=lambda key: pending_gpt_approvals[key][1])
+-        pending_gpt_approvals.pop(oldest, None)
+-    token = secrets.token_urlsafe(12)
+-    pending_gpt_approvals[token] = (user_id, now, processed_text, source_name)
+-    return InlineKeyboardMarkup(inline_keyboard=[[
+-        InlineKeyboardButton(
+-            text="Отправить проверенную копию в OpenAI API",
+-            callback_data=f"gpt:{token}",
+-        )
+-    ]])
+-
+-
+-@router.callback_query(F.data.startswith("gpt:"))
+-async def approve_gpt_handler(query: CallbackQuery) -> None:
+-    if not query.from_user or query.from_user.id not in allowed_user_ids():
+-        await query.answer("Нет доступа.", show_alert=True)
+-        return
+-    token = query.data.split(":", 1)[1]
+-    pending = pending_gpt_approvals.get(token)
+-    if not pending:
+-        await query.answer("Подтверждение истекло или уже обработано. Отправьте запись заново.", show_alert=True)
+-        return
+-    owner_id, created_at, approved_text, source_name = pending
+-    if owner_id != query.from_user.id:
+-        await query.answer("Подтверждение доступно только владельцу записи.", show_alert=True)
+-        return
+-    pending_gpt_approvals.pop(token, None)
+-    if time.monotonic() - created_at > PENDING_APPROVAL_TTL_SECONDS:
+-        await query.answer("Подтверждение истекло. Отправьте запись заново.", show_alert=True)
+-        return
+-    if len(approved_text) > int(os.getenv("OPENAI_MAX_INPUT_CHARS", "100000")):
+-        await query.answer("Текст превышает ограничение запроса к GPT.", show_alert=True)
+-        return
+-
+-    await query.answer("Подтверждено. Отправляю локально проверенную копию в GPT.")
+-    if not query.message:
+-        return
+-    progress = await query.message.answer("Готовлю черновик GPT-6 Luna. Новые данные в Deck/Calendar/Wiki не создаются.")
+-    try:
+-        draft, usage = await create_meeting_draft(approved_text)
+-        markdown = render_draft_markdown(draft, usage)
+-        draft_id = save_draft(query.from_user.id, source_name, approved_text, draft)
+-        with tempfile.TemporaryDirectory(prefix="gpt-draft-", dir="/tmp") as temp_dir:
+-            stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+-            document = Path(temp_dir) / f"{stamp}_GPT-черновик.md"
+-            document.write_text(markdown, encoding="utf-8")
+-            try:
+-                await upload_to_nextcloud(
+-                    document,
+-                    os.getenv("NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч"),
+-                )
+-                saved_notice = "Черновик GPT сохранён в Nextcloud."
+-            except Exception:
+-                logging.exception("GPT draft was saved in review database, but Nextcloud file upload failed")
+-                saved_notice = "Не удалось сохранить файл черновика в Nextcloud; предложения остались в /drafts."
+-            await query.message.answer_document(
+-                FSInputFile(document),
+-                caption=saved_notice + " Проверьте цитаты и уточнения; объекты ещё не созданы.",
+-            )
+-        await send_review_intro(query.message, draft_id, query.from_user.id)
+-        input_tokens = usage.get("input_tokens", 0)
+-        output_tokens = usage.get("output_tokens", 0)
+-        approximate_usd = input_tokens * 0.10 / 1_000_000 + output_tokens * 0.50 / 1_000_000
+-        logging.info(
+-            "OpenAI draft completed: model=%s input_tokens=%d output_tokens=%d approximate_usd=%.6f",
+-            usage.get("model", "unknown"),
+-            input_tokens,
+-            output_tokens,
+-            approximate_usd,
+-        )
+-        await progress.edit_text(
+-            f"Черновик готов. Использовано {usage.get('total_tokens', 0)} токенов; "
+-            f"ориентировочная стоимость ${approximate_usd:.6f}. Предложения ждут проверки через /drafts."
+-        )
+-    except Exception:
+-        logging.exception("User-approved OpenAI draft request failed")
+-        await progress.edit_text("Не получилось получить черновик GPT. Текст встречи в журнал не записан; попробуйте отправить файл ещё раз.")
+-
+-
+-@router.message(F.document | F.audio | F.voice | F.video | F.video_note)
+-async def media_handler(message: Message, bot: Bot) -> None:
+-    if not is_allowed(message):
+-        await message.answer("Доступ пока не настроен. Отправьте /start и передайте свой Telegram ID администратору.")
+-        return
+-
+-    attachment = get_attachment(message)
+-    if not attachment:
+-        await message.answer("Не распознал формат. Отправьте аудио/видео: M4A, MP3, WAV, OGG, MP4, MOV, MKV или WEBM.")
+-        return
+-
+-    file_id, filename, file_size = attachment
+-    status = await message.answer("Файл принят. Готовлю локальную русскую транскрибацию…")
+-    try:
+-        with tempfile.TemporaryDirectory(prefix="meeting-", dir="/tmp") as temp_dir:
+-            directory = Path(temp_dir)
+-            source = directory / filename
+-            telegram_file = await bot.get_file(file_id)
+-            if not telegram_file.file_path:
+-                raise RuntimeError("Telegram did not return a downloadable file path")
+-            await bot.download_file(telegram_file.file_path, destination=source)
+-
+-            if job_lock.locked():
+-                await status.edit_text("Файл принят в очередь. Обрабатываю записи по одной.")
+-            async with job_lock:
+-                job_started = time.monotonic()
+-                # Ollama's keep-alive must not overlap the next Whisper job.
+-                await unload_moderator()
+-                whisper = await get_model()
+-                try:
+-                    await status.edit_text("Распознаю русскую речь. Это может занять время для длинной записи…")
+-                    segments, info = await asyncio.to_thread(transcribe_file, whisper, source)
+-                finally:
+-                    del whisper
+-                    await unload_model()
+-
+-                transcript = directory / f"{safe_stem(filename)}.md"
+-                write_transcript(filename, segments, info.language_probability, transcript)
+-                raw_text = transcript.read_text(encoding="utf-8")
+-                stamp = datetime.now().astimezone().strftime("%Y-%m-%d_%H-%M-%S")
+-                raw_cloud_copy = directory / f"{stamp}_{transcript.name}"
+-                raw_cloud_copy.write_text(raw_text, encoding="utf-8")
+-                processed = directory / f"{safe_stem(filename)}.checked.md"
+-
+-                # Raw transcript is intentionally delivered as requested. Telegram is
+-                # a cloud service, so this is an explicit privacy boundary.
+-                await message.answer_document(
+-                    FSInputFile(transcript),
+-                    caption=(
+-                        "Исходная расшифровка Whisper с таймкодами готова. "
+-                        "Важно: отправка в этот Telegram-чат означает хранение файла на стороне Telegram. "
+-                        "Сохранение в Nextcloud и локальная проверка выполняются далее; проверенная копия придёт отдельно."
+-                    ),
+-                )
+-                raw_folder = os.getenv("NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч")
+-                try:
+-                    await upload_to_nextcloud(raw_cloud_copy, raw_folder)
+-                    raw_saved = True
+-                except Exception:
+-                    logging.exception("Raw transcript is ready, but Nextcloud upload failed")
+-                    raw_saved = False
+-
+-                await status.edit_text("Транскрипция готова. Проверяю её локально по политике Nextcloud…")
+-                try:
+-                    policy = await fetch_policy()
+-                    result = await moderate_transcript(raw_text, policy)
+-                except Exception:
+-                    logging.exception("Local moderation failed; keeping the result blocked for external processing")
+-                    result = ModerationResult(
+-                        status="review",
+-                        findings=(),
+-                        policy_hash=hashlib.sha256(b"policy unavailable").hexdigest()[:12],
+-                    )
+-                finally:
+-                    await unload_moderator()
+-
+-                try:
+-                    processed_text = render_processed_copy(raw_text, result, filename)
+-                except Exception:
+-                    logging.exception("Could not verify a redaction; downgrading checked copy to manual review")
+-                    result = ModerationResult(
+-                        status="review",
+-                        findings=(),
+-                        policy_hash=result.policy_hash,
+-                    )
+-                    processed_text = render_processed_copy(raw_text, result, filename)
+-                processed.write_text(processed_text, encoding="utf-8")
+-                processed_cloud_copy = directory / f"{stamp}_{processed.name}"
+-                processed_cloud_copy.write_bytes(processed.read_bytes())
+-                processed_folder = os.getenv("NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч")
+-                try:
+-                    await upload_to_nextcloud(processed_cloud_copy, processed_folder)
+-                    processed_saved = True
+-                except Exception:
+-                    logging.exception("Checked transcript could not be uploaded to Nextcloud")
+-                    processed_saved = False
+-
+-                result_label = {
+-                    "passed": "Проверка пройдена локально",
+-                    "flagged": "Найдены и замаскированы фрагменты",
+-                    "review": "Нужно проверить вручную; дальнейшая автоматическая обработка заблокирована",
+-                }[result.status]
+-                approval_markup = None
+-                if result.status == "passed" and message.from_user:
+-                    approval_markup = _gpt_approval_keyboard(message.from_user.id, processed_text, raw_cloud_copy.name)
+-                if result.status != "passed":
+-                    api_notice = " Внешняя GPT-обработка заблокирована результатом локальной проверки."
+-                elif not os.getenv("OPENAI_API_KEY", "").strip():
+-                    api_notice = " Для GPT сначала нужно добавить API-ключ в серверный файл .env."
+-                elif not approval_markup:
+-                    api_notice = " Текст превышает установленный предел размера запроса GPT."
+-                else:
+-                    api_notice = (
+-                        " Кнопка отправит эту копию во внешний облачный сервис OpenAI. Локальная проверка не гарантирует, "
+-                        "что нашла всё; store=false отключает сохранение ответа как API-объекта, но не исключает "
+-                        "стандартное хранение части данных в журналах безопасности до 30 дней."
+-                    )
+-
+-                await message.answer_document(
+-                    FSInputFile(processed),
+-                    caption=(
+-                        f"{result_label}. Это отдельная копия; исходная расшифровка не менялась. "
+-                        + ("Сохранена в Nextcloud." if processed_saved else "Не удалось сохранить копию в Nextcloud.")
+-                        + api_notice
+-                    ),
+-                    reply_markup=approval_markup,
+-                )
+-                await status.edit_text(
+-                    "Этапы завершены. "
+-                    + ("Исходник сохранён в Nextcloud. " if raw_saved else "Не удалось сохранить исходник в Nextcloud. ")
+-                    + "Локальный результат — "
+-                    f"«{result_label}». GPT доступна только после отдельного подтверждения; автоматического создания карточек нет."
+-                )
+-                logging.info("Meeting job completed: seconds=%.1f", time.monotonic() - job_started)
+-    except Exception:
+-        logging.exception("Audio/video transcription failed")
+-        await status.edit_text("Не удалось обработать запись. Ошибка записана в журнал без сохранения содержимого аудио.")
++register(router, sys.modules[__name__])
+ 
+ 
+ async def main() -> None:
+@@ -488,6 +193,7 @@ async def main() -> None:
+     if not allowed_user_ids():
+         logging.warning("ALLOWED_TELEGRAM_USER_IDS is empty; media transcription is disabled until access is configured")
+     initialize_review_store()
++    store.recover_interrupted_materials()
+ 
+     api_base = os.getenv("TELEGRAM_API_BASE", "http://telegram-bot-api:8081").rstrip("/")
+     api_server = TelegramAPIServer.from_base(api_base, is_local=True)
+@@ -495,6 +201,7 @@ async def main() -> None:
+     bot = Bot(token=token, session=session)
+     dispatcher = Dispatcher()
+     dispatcher.include_router(router)
++    dispatcher.include_router(material_router)
+     dispatcher.include_router(review_router)
+     try:
+         await bot.set_my_commands(
+@@ -502,6 +209,7 @@ async def main() -> None:
+                 BotCommand(command="start", description="Начать и узнать, как пользоваться"),
+                 BotCommand(command="help", description="Показать инструкцию"),
+                 BotCommand(command="status", description="Проверить доступ и настройки"),
++                BotCommand(command="materials", description="Мои встречи и карточки"),
+                 BotCommand(command="drafts", description="Мои предложения на проверку"),
+                 BotCommand(command="cancel", description="Отменить редактирование"),
+             ]
+diff --git a/tgbot/card_draft.py b/tgbot/card_draft.py
+new file mode 100644
+index 0000000..f3e0648
+--- /dev/null
++++ b/tgbot/card_draft.py
+@@ -0,0 +1,31 @@
++"""A faithful editable card from an explicit message, without external inference."""
++import re
++from datetime import date
++
++
++def draft_from_text(text: str, *, timecode: str = '') -> dict:
++    value = text.strip()
++    if not value or len(value) > 12_000:
++        raise ValueError('Поручение должно содержать от 1 до 12 000 символов.')
++    fields = {}
++    # Named fields are optional. Unlabelled people, dates and boards stay unknown.
++    for label, field in [('доска','board'),('исполнитель','assignee'),('срок','due_date'),('теги','tags')]:
++        match = re.search(r'(?:^|[;\n])\s*' + label + r'\s*:\s*([^;\n]+)', value, re.I)
++        if match:
++            fields[field] = match.group(1).strip()
++    due = fields.get('due_date')
++    if due:
++        try:
++            fields['due_date'] = date.fromisoformat(due).isoformat()
++        except ValueError:
++            fields['due_date'] = None
++    first_line = re.split(r'[;\n]', value, maxsplit=1)[0].strip()
++    title = first_line[:240] or 'Новое поручение'
++    task = {'title':title,'description':value,'board':fields.get('board'),
++            'assignee':fields.get('assignee'),'due_date':fields.get('due_date'),
++            'evidence_quote':first_line or value[:300], 'timecode':timecode,
++            'clarification':'Проверьте текст и выберите доску и колонку.'}
++    task['tags'] = list(dict.fromkeys(tag.strip().lstrip('#')[:40] for tag in fields.get('tags', '').split(',') if tag.strip().lstrip('#')))[:10]
++    if due and not fields.get('due_date'):
++        task['clarification'] += ' Уточните дату через кнопку «Срок».'
++    return {'tasks':[task],'wiki_draft':{},'calendar_events':[]}
+diff --git a/tgbot/compose.yml b/tgbot/compose.yml
+index 399e4c5..e19d9e1 100644
+--- a/tgbot/compose.yml
++++ b/tgbot/compose.yml
+@@ -26,24 +26,24 @@ services:
+         required: false
+     environment:
+       WHISPER_MODEL_DIR: /models
+-      WHISPER_CPU_THREADS: 4
+-      OMP_NUM_THREADS: 4
++      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-4}
++      OMP_NUM_THREADS: ${WHISPER_CPU_THREADS:-4}
+       HF_HOME: /models/huggingface
+       HF_HUB_CACHE: /models/huggingface/hub
+       HF_XET_CACHE: /models/huggingface/xet
+       XDG_CACHE_HOME: /models/cache
+       TELEGRAM_API_BASE: http://telegram-bot-api:8081
+-      NEXTCLOUD_POLICY_FOLDER: Настройки обработки
+-      NEXTCLOUD_POLICY_FILE: Политика проверки.md
+-      OLLAMA_BASE_URL: http://nextcloud-moderator:11434
+-      OLLAMA_MODEL: qwen3.5:4b-q4_K_M
++      NEXTCLOUD_POLICY_FOLDER: ${NEXTCLOUD_POLICY_FOLDER:-Настройки обработки}
++      NEXTCLOUD_POLICY_FILE: ${NEXTCLOUD_POLICY_FILE:-Политика проверки.md}
++      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://nextcloud-moderator:11434}
++      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b-q4_K_M}
+     depends_on:
+       telegram-bot-api:
+         condition: service_started
+     init: true
+     read_only: true
+-    cpus: 3.5
+-    mem_limit: 8g
++    cpus: ${TRANSCRIPTION_CPUS:-3.5}
++    mem_limit: ${TRANSCRIPTION_MEMORY:-8g}
+     tmpfs:
+       - /tmp
+     volumes:
+@@ -72,8 +72,8 @@ services:
+       - moderation_models:/root/.ollama
+     networks:
+       - moderation
+-    cpus: 2.5
+-    mem_limit: 5g
++    cpus: ${MODERATION_CPUS:-2.5}
++    mem_limit: ${MODERATION_MEMORY:-5g}
+     healthcheck:
+       test: ["CMD", "ollama", "list"]
+       interval: 30s
+diff --git a/tgbot/intake.py b/tgbot/intake.py
+new file mode 100644
+index 0000000..cef7970
+--- /dev/null
++++ b/tgbot/intake.py
+@@ -0,0 +1,344 @@
++"""Intake orchestration; transport and model helpers are injected by the app."""
++import asyncio
++import hashlib
++import logging
++import os
++import time
++from contextlib import asynccontextmanager
++from datetime import datetime
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++from aiogram import F
++from aiogram.dispatcher.event.bases import SkipHandler
++from aiogram.filters import Command, CommandStart
++from aiogram.types import CallbackQuery, Message
++
++import material_ui as ui
++import workflow_store as store
++from card_draft import draft_from_text
++from moderation import ModerationResult
++
++
++def register(router, backend):
++    """Register lightweight phone workflows without loading a second heavy model."""
++    queue = []
++
++    @asynccontextmanager
++    async def stage_status(status, label, keyboard=None):
++        started = time.monotonic()
++        async def heartbeat():
++            while True:
++                await asyncio.sleep(25)
++                elapsed = int(time.monotonic()-started)
++                try:
++                    await status.edit_text(f'{label}\nПрошло {elapsed} сек. Можно вернуться позже через «Мои материалы».', reply_markup=keyboard)
++                except Exception:
++                    logging.warning('Could not update progress message')
++        task = asyncio.create_task(heartbeat())
++        try:
++            await status.edit_text(label, reply_markup=keyboard)
++            yield
++        finally:
++            task.cancel()
++            try:
++                await task
++            except asyncio.CancelledError:
++                pass
++
++    async def reject_access(message):
++        await message.answer('Доступ пока не настроен. Откройте /start и передайте свой Telegram ID администратору.')
++
++    @router.message(CommandStart())
++    async def start_handler(message: Message):
++        if not backend.is_allowed(message):
++            await message.answer(f'Для доступа передайте администратору свой Telegram ID: {message.from_user.id if message.from_user else "—"}.')
++            return
++        store.clear_edit_request(message.from_user.id)
++        store.set_input_mode(message.from_user.id,None)
++        await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
++
++    @router.message(Command('help'))
++    async def help_handler(message: Message):
++        await message.answer(ui.help_text(),reply_markup=ui.menu_keyboard() if backend.is_allowed(message) else None)
++
++    @router.message(Command('status'))
++    async def status_handler(message: Message):
++        if not backend.is_allowed(message):
++            await reject_access(message)
++            return
++        await message.answer('Диагностика\nДоступ разрешён.\n'
++                             f'Ваш Telegram ID: {message.from_user.id}\n'
++                             f'Локальная модель: {os.getenv("OLLAMA_MODEL","qwen3.5:4b-q4_K_M")}\n'
++                             f'Генератор протокола: {"настроен" if os.getenv("OPENAI_API_KEY","").strip() else "не настроен"}.\n'
++                             'Это проверка конфигурации, а не доступности сервисов.')
++
++    @router.message(Command('cancel'))
++    async def cancel_handler(message: Message):
++        if not backend.is_allowed(message):
++            await reject_access(message)
++            return
++        store.clear_edit_request(message.from_user.id)
++        store.set_input_mode(message.from_user.id,None)
++        await message.answer('Ввод отменён. Сохранённые материалы остались.',reply_markup=ui.menu_keyboard())
++
++    @router.message(F.text.in_(ui.MENU_LABELS))
++    async def menu_handler(message: Message):
++        if not backend.is_allowed(message):
++            await reject_access(message)
++            return
++        user = message.from_user.id
++        store.clear_edit_request(user)
++        store.set_input_mode(user,None)
++        if message.text == ui.MATERIALS:
++            await ui.history(message,user)
++        elif message.text == ui.HELP:
++            await message.answer(ui.help_text(),reply_markup=ui.menu_keyboard())
++        elif message.text == ui.CARD:
++            store.set_input_mode(user,'card')
++            await message.answer('Новая карточка\n\nНапишите поручение или отправьте голос.\n'
++                                 'Можно указать: доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n'
++                                 'Поля можно будет изменить перед созданием.',reply_markup=ui.menu_keyboard())
++        elif message.text == ui.MEETING:
++            store.set_input_mode(user,'meeting')
++            await message.answer('Отправьте аудио или видео встречи.\n'
++                                 'Получите расшифровку с таймкодами, очищенный текст и предложения действий.\n'
++                                 'Протокол через внешний сервис готовится после отдельного согласия.',reply_markup=ui.menu_keyboard())
++        else:
++            await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
++
++    async def check_material(material_id, user_id, raw_text, source_name):
++        store.update_material(material_id,user_id,status='checking',raw_text=raw_text)
++        try:
++            policy = await backend.fetch_policy()
++            result = await backend.moderate_transcript(raw_text,policy)
++        except Exception:
++            logging.exception('Local check failed; external processing remains blocked')
++            result = ModerationResult(status='review',findings=(),policy_hash=hashlib.sha256(b'policy unavailable').hexdigest()[:12])
++        finally:
++            await backend.unload_moderator()
++        try:
++            checked = backend.render_processed_copy(raw_text,result,source_name)
++        except Exception:
++            logging.exception('Redaction failed; external processing remains blocked')
++            result = ModerationResult(status='review',findings=(),policy_hash=result.policy_hash)
++            checked = backend.render_processed_copy(raw_text,result,source_name)
++        store.update_material(material_id,user_id,status=result.status,checked_text=checked,policy_hash=result.policy_hash)
++        return checked
++
++    async def save_local_card(material_id,user_id,text,timecode=''):
++        material = store.get_material(material_id,user_id)
++        draft = draft_from_text(text,timecode=timecode)
++        raw = material['raw_text']
++        draft_id = store.save_draft(user_id,material['source_name'],raw,draft,
++                                    source_kind='text' if material['kind']=='text_card' else 'voice')
++        store.update_material(material_id,user_id,draft_id=draft_id)
++        return draft_id
++
++    @router.message(F.text)
++    async def text_handler(message: Message):
++        if (message.text or '').startswith('/'):
++            raise SkipHandler()
++        if not backend.is_allowed(message):
++            await reject_access(message)
++            return
++        if store.get_edit_request(message.from_user.id):
++            raise SkipHandler()
++        user, text = message.from_user.id, (message.text or '').strip()
++        if not text or len(text)>12_000:
++            await message.answer('Пришлите поручение длиной до 12 000 символов.')
++            return
++        if store.get_input_mode(user) == 'meeting':
++            await message.answer('Для встречи нужен аудио или видеофайл. Для текста нажмите «Создать карточку».')
++            return
++        material_id = store.create_material(user,'Поручение: '+text.splitlines()[0][:60],'text_card')
++        store.update_material(material_id,user,raw_text=text,status='draft')
++        if store.get_input_mode(user) != 'card':
++            await message.answer('Создать карточку из этого текста?',reply_markup=ui.markup([
++                [ui.button('Создать черновик',f't:card:{material_id}')],[ui.button('Меню','m:home')]]))
++            return
++        await create_text_card(message,material_id,user)
++
++    async def create_text_card(message,material_id,user):
++        item = store.get_material(material_id,user)
++        if not item or item['kind']!='text_card':
++            return
++        if not item['draft_id']:
++            draft_id = await save_local_card(material_id,user,item['raw_text'])
++        else:
++            draft_id = item['draft_id']
++        store.set_input_mode(user,None)
++        from review_ui import send_review_intro
++        await send_review_intro(message,draft_id,user)
++
++    @router.callback_query(F.data.startswith('t:card:'))
++    async def text_card_callback(query: CallbackQuery):
++        if not query.from_user or not ui.authorized(query.from_user.id) or not query.message:
++            await query.answer('Нет доступа.',show_alert=True)
++            return
++        material_id = query.data.split(':',2)[2]
++        if not store.get_material(material_id,query.from_user.id):
++            await query.answer('Материал недоступен.',show_alert=True)
++            return
++        await query.answer()
++        await create_text_card(query.message,material_id,query.from_user.id)
++
++    @router.callback_query(F.data.startswith('gpt:'))
++    async def approve_gpt_handler(query: CallbackQuery):
++        if not query.from_user or not ui.authorized(query.from_user.id) or not query.message:
++            await query.answer('Нет доступа.',show_alert=True)
++            return
++        parts = query.data.split(':')
++        if len(parts)!=3:
++            await query.answer('Откройте встречу через «Мои материалы» и подтвердите заново.',show_alert=True)
++            return
++        material = store.get_material(parts[1],query.from_user.id)
++        if (not material or material['kind']!='meeting' or not os.getenv('OPENAI_API_KEY','').strip()
++            or len(material['checked_text'])>int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
++            await query.answer('Протокол сейчас недоступен.',show_alert=True)
++            return
++        claimed = store.claim_generation(parts[1],query.from_user.id,parts[2])
++        if not claimed:
++            await query.answer('Подтверждение устарело или запрос уже выполнялся. Откройте итог встречи.',show_alert=True)
++            return
++        await query.answer('Согласие принято.')
++        progress = await query.message.answer('Готовлю протокол…')
++        try:
++            async with stage_status(progress,'Готовлю протокол. Карточки и страницы ещё не создаются…'):
++                draft,usage = await backend.create_meeting_draft(claimed['checked_text'])
++            markdown = backend.render_draft_markdown(draft,usage)
++            draft_id = store.save_draft(query.from_user.id,claimed['source_name'],claimed['checked_text'],draft)
++            store.finish_generation(claimed['id'],query.from_user.id,draft_id,markdown)
++            await progress.edit_text('Протокол готов. Проверьте предложения перед созданием.')
++            await ui.send_material(query.message,claimed['id'],query.from_user.id)
++            logging.info('Protocol completed: model=%s input_tokens=%s output_tokens=%s',usage.get('model'),usage.get('input_tokens'),usage.get('output_tokens'))
++        except Exception:
++            logging.exception('User-approved protocol request failed; automatic repeat blocked')
++            store.generation_attention(claimed['id'],query.from_user.id)
++            await progress.edit_text('Не удалось подтвердить получение протокола. Расшифровка сохранена. '
++                                     'Повторный внешний запрос заблокирован; администратор должен проверить результат.')
++
++    @router.message(F.document | F.audio | F.voice | F.video | F.video_note)
++    async def media_handler(message: Message, bot, *, owner_id=None, attachment_override=None, selected_mode=None):
++        if owner_id is None and not backend.is_allowed(message):
++            await reject_access(message)
++            return
++        attachment = attachment_override or backend.get_attachment(message)
++        if not attachment:
++            await message.answer('Формат не поддерживается. Отправьте M4A, MP3, WAV, OGG, MP4, MOV, MKV или WEBM.')
++            return
++        user = owner_id or message.from_user.id
++        if store.get_edit_request(user):
++            await message.answer('Сейчас редактируется поле карточки. Отмените ввод кнопкой «Меню» перед новой записью.')
++            return
++        file_id,filename,file_size = attachment
++        maximum = int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024)))
++        if file_size and file_size>maximum:
++            await message.answer(f'Файл слишком большой. Максимум: {maximum//(1024*1024)} МБ.')
++            return
++        mode = selected_mode or store.get_input_mode(user)
++        if mode is None:
++            token = store.save_pending_upload(user,file_id,filename,file_size)
++            await message.answer('Что сделать с этой записью?',reply_markup=ui.markup([
++                [ui.button('Создать карточку',f'u:card:{token}')],
++                [ui.button('Обработать встречу',f'u:meeting:{token}')],
++                [ui.button('Меню','m:home')]]))
++            return
++        kind = 'voice_card' if mode=='card' else 'meeting'
++        material_id = store.create_material(user,filename,kind)
++        store.set_input_mode(user,None)
++        queue.append(material_id)
++        store.update_material(material_id,user,status='queued')
++        status = await message.answer(f'Запись принята. Позиция в очереди: {len(queue)}. Результат появится в «Моих материалах».')
++        stage = 'download'
++        try:
++            # Download inside the lock: several large files must not exhaust /tmp.
++            async with backend.job_lock:
++                with backend.tempfile.TemporaryDirectory(prefix='meeting-') as temp_dir:
++                    directory, source = Path(temp_dir), Path(temp_dir)/filename
++                    async with stage_status(status,'Получаю запись…'):
++                        telegram_file = await bot.get_file(file_id)
++                        if not telegram_file.file_path:
++                            raise RuntimeError('No downloadable file')
++                        await bot.download_file(telegram_file.file_path,destination=source)
++                    if source.exists() and source.stat().st_size>maximum:
++                        stage = 'size'
++                        raise ValueError('Запись превышает настроенный предел размера.')
++                    await backend.unload_moderator()
++                    stage = 'transcription'
++                    store.update_material(material_id,user,status='transcribing')
++                    whisper = await backend.get_model()
++                    try:
++                        async with stage_status(status,'Распознаю русскую речь…'):
++                            segments,info = await asyncio.to_thread(backend.transcribe_file,whisper,source)
++                    finally:
++                        del whisper
++                        await backend.unload_model()
++                    transcript = directory/(backend.safe_stem(filename)+'.md')
++                    backend.write_transcript(filename,segments,info.language_probability,transcript)
++                    raw = transcript.read_text(encoding='utf-8')
++                    store.update_material(material_id,user,raw_text=raw,duration=getattr(info,'duration',None))
++                    await status.edit_text('Расшифровка готова. Проверяю текст…',reply_markup=ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]]))
++                    stage = 'checking'
++                    async with stage_status(status,'Проверяю текст локально…', ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]])):
++                        checked = await check_material(material_id,user,raw,filename)
++                    stamp = datetime.now(ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))).strftime('%Y-%m-%d_%H-%M-%S')
++                    saved = True
++                    for suffix,content,folder in [('.md',raw,os.getenv('NEXTCLOUD_RAW_FOLDER','Транскрибация встреч')),
++                                                  ('.checked.md',checked,os.getenv('NEXTCLOUD_PROCESSED_FOLDER','Выгрузка встреч'))]:
++                        document = directory/f'{stamp}_{material_id}{suffix}'
++                        document.write_text(content,encoding='utf-8')
++                        try:
++                            await backend.upload_to_nextcloud(document,folder)
++                        except Exception:
++                            saved = False
++                            logging.exception('Material remains available in SQLite; Nextcloud upload failed')
++                    store.update_material(material_id,user,cloud_saved=int(saved))
++                    if kind=='voice_card':
++                        stage = 'card'
++                        spoken = [segment for segment in segments if segment.text.strip()]
++                        if spoken:
++                            text = '\n'.join(segment.text.strip() for segment in spoken)
++                            draft_id = await save_local_card(material_id,user,text,backend.timestamp(spoken[0].start))
++                            # A voice card can cite the first complete segment, including multiline input.
++                            task = store.list_items(draft_id,user)[0]
++                            store.change_payload(task['id'],user,{'evidence_quote':spoken[0].text.strip()})
++                    final = store.get_material(material_id,user)
++                    await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
++                    if final['draft_id']:
++                        from review_ui import send_review_intro
++                        await send_review_intro(message,final['draft_id'],user)
++        except Exception:
++            logging.exception('Local recording pipeline failed')
++            store.update_material(material_id,user,status='failed',failure_stage=stage)
++            final = store.get_material(material_id,user)
++            await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
++        finally:
++            if material_id in queue:
++                queue.remove(material_id)
++
++    @router.callback_query(F.data.startswith('u:'))
++    async def upload_choice_callback(query: CallbackQuery, bot):
++        parts = query.data.split(':')
++        if (not query.from_user or not ui.authorized(query.from_user.id) or not query.message
++            or len(parts)!=3 or parts[1] not in {'card','meeting'}):
++            await query.answer('Нет доступа.',show_alert=True)
++            return
++        if store.get_edit_request(query.from_user.id):
++            await query.answer('Сначала завершите редактирование карточки.',show_alert=True)
++            return
++        upload = store.claim_pending_upload(parts[2],query.from_user.id)
++        if not upload:
++            await query.answer('Запись уже принята или выбор истёк. Откройте «Мои материалы».',show_alert=True)
++            return
++        await query.answer('Запись принята.')
++        await media_handler(query.message,bot,owner_id=query.from_user.id,
++                            attachment_override=(upload['file_id'],upload['filename'],upload['file_size']),selected_mode=parts[1])
++
++    # Keep helpers exposed for narrow integration tests and operational diagnostics.
++    backend.start_handler = start_handler
++    backend.media_handler = media_handler
++    backend.text_handler = text_handler
++    backend.menu_handler = menu_handler
++    backend.approve_gpt_handler = approve_gpt_handler
++    backend.upload_choice_callback = upload_choice_callback
+diff --git a/tgbot/material_ui.py b/tgbot/material_ui.py
+new file mode 100644
+index 0000000..dbe3310
+--- /dev/null
++++ b/tgbot/material_ui.py
+@@ -0,0 +1,275 @@
++"""Phone-friendly navigation and durable material views. No external writes."""
++import os
++from datetime import datetime
++from zoneinfo import ZoneInfo
++
++from aiogram import F, Router
++from aiogram.exceptions import TelegramBadRequest
++from aiogram.filters import Command
++from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
++                           InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
++
++import workflow_store as store
++
++router = Router(name='materials')
++CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Обработать встречу', 'Мои материалы', 'Помощь', 'Меню'
++MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME}
++STATUS_LABELS = {'received':'Получено','queued':'В очереди','transcribing':'Распознаю речь',
++                 'draft':'Черновик карточки',
++                 'checking':'Проверяю текст','passed':'Проверка завершена',
++                 'flagged':'Фрагменты скрыты; требуется проверка',
++                 'review':'Нужна ручная проверка','failed':'Обработка прервана',
++                 'cancelled':'Отменено'}
++
++
++def authorized(user_id: int) -> bool:
++    return str(user_id) in {part.strip() for part in os.getenv('ALLOWED_TELEGRAM_USER_IDS','').split(',')}
++
++
++def menu_keyboard() -> ReplyKeyboardMarkup:
++    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=CARD),KeyboardButton(text=MEETING)],
++                                         [KeyboardButton(text=MATERIALS),KeyboardButton(text=HELP)]],
++                               resize_keyboard=True,is_persistent=True,
++                               input_field_placeholder='Выберите действие или отправьте текст')
++
++
++def button(text: str, callback: str) -> InlineKeyboardButton:
++    return InlineKeyboardButton(text=text[:60],callback_data=callback)
++
++
++def markup(rows: list) -> InlineKeyboardMarkup:
++    return InlineKeyboardMarkup(inline_keyboard=rows)
++
++
++def home_text() -> str:
++    return ('Что хотите сделать?\n\n'
++            '«Создать карточку» — поручение текстом или голосом.\n'
++            '«Обработать встречу» — запись созвона, расшифровка и протокол.\n'
++            'Результаты останутся в «Моих материалах». Создание карточек — после вашего подтверждения.')
++
++
++def help_text() -> str:
++    return ('Как пользоваться\n\n1. Выберите «Создать карточку» или «Обработать встречу».\n'
++            '2. Отправьте текст, голос или аудио/видеофайл.\n'
++            '3. Откройте результат, исправьте поля и подтвердите нужные действия.\n\n'
++            'Пример карточки: Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n\n'
++            'Речь и проверка текста обрабатываются на сервере. Внешняя обработка протокола требует отдельного согласия.\n'
++            'Исходная расшифровка доступна по кнопке: её выдача в чат означает передачу Telegram.\n'
++            '«Меню» или /cancel отменяет текущий ввод. Сохранённые материалы остаются.')
++
++
++def pages(text: str, limit: int = 2800) -> list[str]:
++    """Lossless pagination, including a single line longer than Telegram's limit."""
++    if not text:
++        return ['Текст пока не готов.']
++    result, remaining = [], text
++    while len(remaining) > limit:
++        cut = remaining.rfind('\n',0,limit)
++        if cut <= 0:
++            cut = limit
++        else:
++            cut += 1
++        result.append(remaining[:cut])
++        remaining = remaining[cut:]
++    if remaining:
++        result.append(remaining)
++    return result
++
++
++def material_text(item: dict) -> str:
++    kind = 'Карточка' if item['kind'] != 'meeting' else 'Встреча'
++    duration = f" · {max(1,round(item['duration']/60))} мин" if item.get('duration') else ''
++    text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}{duration}"
++    if item.get('raw_text'):
++        if item['kind'] == 'text_card':
++            text += '\n\nЧерновик сохранён. Проверьте поля перед созданием в Nextcloud.'
++        else:
++            text += '\n\nОткройте текст или скачайте нужный файл.'
++            text += '\nТексты сохранены в Nextcloud.' if item['cloud_saved'] else '\nКопия доступна здесь; сохранение в Nextcloud не подтверждено.'
++    if item['status'] in {'flagged','review'}:
++        text += '\n\nВнешняя обработка заблокирована. Проверьте текст и политику с администратором.'
++    if item['status'] == 'failed':
++        reasons = {'download':'Не удалось получить запись из Telegram.',
++                   'size':'Полученный файл превышает настроенный предел размера.',
++                   'transcription':'Не удалось распознать речь. Проверьте формат и попробуйте короткую запись.',
++                   'checking':'Расшифровка сохранена, но проверку завершить не удалось.',
++                   'card':'Не удалось подготовить карточку из этой записи. Попробуйте короткое поручение или текст.',
++                   'restart':'Сервер перезапустился до завершения обработки.'}
++        text += '\n\n' + reasons.get(item.get('failure_stage'),'Обработку завершить не удалось.')
++        text += '\nОтправьте запись ещё раз.'
++        if item['raw_text']:
++            text += ' Уже готовая расшифровка доступна ниже.'
++    if item['kind'] == 'voice_card' and item['status'] in {'passed','flagged','review'} and not item['draft_id']:
++        text += '\n\nПоручение в записи не найдено. Пришлите голос заново или напишите текст.'
++    if item['generation_state'] in {'generating','attention'}:
++        text += '\n\nПодготовка протокола начата; повторный запрос заблокирован.'
++    elif item['generation_state'] == 'done':
++        text += '\n\nПротокол и предложения готовы к просмотру.'
++    elif item['kind'] == 'meeting' and item['status'] == 'passed' and not os.getenv('OPENAI_API_KEY','').strip():
++        text += '\n\nПротокол пока недоступен: администратору нужно настроить внешний генератор.'
++    if item.get('draft_id'):
++        text += f'\nПредложений к проверке: {item.get("pending_count", 0)}.'
++    return text
++
++
++def material_buttons(item: dict) -> InlineKeyboardMarkup:
++    ident, rows = item['id'], []
++    if item['raw_text']:
++        rows.append([button('Расшифровка' if item['kind'] != 'text_card' else 'Исходный текст',f'm:raw:{ident}')])
++    if item['checked_text']:
++        rows.append([button('Очищенный текст',f'm:view:{ident}:checked:0')])
++    if item['draft_id']:
++        rows.append([button('Карточки и предложения',f'r:list:{item["draft_id"]}')])
++    if item['protocol_text']:
++        rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
++    elif (item['kind'] == 'meeting' and item['status'] == 'passed'
++          and item['generation_state'] == 'ready' and os.getenv('OPENAI_API_KEY','').strip()
++          and len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
++        rows.append([button('Подготовить протокол',f'm:consent:{ident}')])
++    if item['raw_text']:
++        rows.append([button('Скачать файлы',f'm:files:{ident}')])
++    rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
++    return markup(rows)
++
++
++async def present(query: CallbackQuery, text: str, keyboard, *, preserve_progress: bool = False) -> None:
++    if not query.message:
++        return
++    if preserve_progress:
++        await query.message.answer(text, reply_markup=keyboard, parse_mode=None)
++        return
++    try:
++        await query.message.edit_text(text,reply_markup=keyboard,parse_mode=None)
++    except TelegramBadRequest as exc:
++        if 'message is not modified' not in str(exc):
++            await query.message.answer(text,reply_markup=keyboard,parse_mode=None)
++
++
++async def send_material(message: Message, material_id: str, user_id: int) -> None:
++    item = store.get_material(material_id,user_id)
++    if item:
++        await message.answer(material_text(item),reply_markup=material_buttons(item),parse_mode=None)
++
++
++async def history(message: Message, user_id: int, offset: int = 0, query=None) -> None:
++    entries = store.recent_materials(user_id,offset,9)
++    rows = []
++    summaries = []
++    tz = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
++    for number, item in enumerate(entries[:8], start=offset+1):
++        stamp = datetime.fromtimestamp(item['created_at'],tz).strftime('%d.%m')
++        state = STATUS_LABELS.get(item['status'],'Сохранено')
++        summaries.append(f"{number}. {item['source_name'][:60]} · {stamp}\n{state}" +
++                         (f" · К проверке: {item['pending_count']}" if item['draft_id'] else ''))
++        rows.append([button(f"{number}. {item['source_name'][:45]}",f'm:open:{item["id"]}')])
++    nav = []
++    if offset:
++        nav.append(button('Назад',f'm:history:{max(0,offset-8)}'))
++    if len(entries) > 8:
++        nav.append(button('Далее',f'm:history:{offset+8}'))
++    if nav:
++        rows.append(nav)
++    # Preserve access to drafts created before the materials table migration.
++    rows.append([button('Ранее сохранённые предложения','m:legacy'),button(HOME,'m:home')])
++    text = 'Мои материалы\n\n' + '\n\n'.join(summaries) + '\n\nВыберите результат:' if entries else 'Материалов пока нет. Создайте карточку или отправьте запись встречи.'
++    if query:
++        await present(query,text,markup(rows))
++    else:
++        await message.answer(text,reply_markup=markup(rows),parse_mode=None)
++
++
++@router.message(Command('materials'))
++async def materials_command(message: Message) -> None:
++    if message.from_user and authorized(message.from_user.id):
++        await history(message,message.from_user.id)
++
++
++@router.callback_query(F.data.startswith('m:'))
++async def navigation_callback(query: CallbackQuery) -> None:
++    if not query.from_user or not authorized(query.from_user.id) or not query.message:
++        await query.answer('Нет доступа.',show_alert=True)
++        return
++    parts, user_id = query.data.split(':'), query.from_user.id
++    action = parts[1]
++    if action == 'home':
++        store.set_input_mode(user_id,None)
++        store.clear_edit_request(user_id)
++        await query.answer()
++        await query.message.answer(home_text(),reply_markup=menu_keyboard())
++        return
++    if action == 'history':
++        try:
++            offset = max(0,int(parts[2]))
++        except (ValueError,IndexError):
++            await query.answer('Откройте список заново.')
++            return
++        await query.answer()
++        await history(query.message,user_id,offset,query)
++        return
++    if action == 'legacy':
++        # Callback message belongs to the bot; use the clicking user's owner ID.
++        drafts = store.recent_drafts(user_id)
++        rows = [[button(d['source_name'],f'r:list:{d["id"]}')] for d in drafts]
++        rows.append([button(MATERIALS,'m:history:0')])
++        await query.answer()
++        await present(query,'Сохранённые предложения' if drafts else 'Предложений пока нет.',markup(rows))
++        return
++    if len(parts) < 3:
++        await query.answer('Кнопка недоступна.')
++        return
++    item = store.get_material(parts[2],user_id)
++    if not item:
++        await query.answer('Материал недоступен.',show_alert=True)
++        return
++    await query.answer()
++    if action == 'open':
++        await present(query,material_text(item),material_buttons(item))
++    elif action == 'raw':
++        await present(query,'Исходный текст\n\nПоказать исходник в этом чате? Текст будет передан и сохранён на стороне Telegram.',
++                      markup([[button('Показать текст',f'm:view:{item["id"]}:raw:0')],[button('Назад',f'm:open:{item["id"]}')]]),
++                      preserve_progress=item['status'] in {'queued', 'transcribing', 'checking'})
++    elif action == 'view':
++        if len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}:
++            return
++        fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
++        content = item[fields[parts[3]]]
++        if parts[3] in {'raw','checked'} and '## Текст с таймкодами' in content:
++            content = content.split('## Текст с таймкодами',1)[1].strip()
++        chunks = pages(content)
++        try:
++            index = max(0,min(int(parts[4]),len(chunks)-1))
++        except ValueError:
++            return
++        row = []
++        if index:
++            row.append(button('Назад',f'm:view:{item["id"]}:{parts[3]}:{index-1}'))
++        if index + 1 < len(chunks):
++            row.append(button('Далее',f'm:view:{item["id"]}:{parts[3]}:{index+1}'))
++        rows = [row] if row else []
++        rows.append([button('К итогам',f'm:open:{item["id"]}')])
++        await present(query,f'{item["source_name"]}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows))
++    elif action == 'files':
++        rows = [[button('Исходный текст',f'm:download:{item["id"]}:raw')]]
++        for key, field, label in [('checked','checked_text','Очищенный текст'),('protocol','protocol_text','Протокол')]:
++            if item[field]:
++                rows.append([button(label,f'm:download:{item["id"]}:{key}')])
++        rows.append([button('К итогам',f'm:open:{item["id"]}')])
++        await present(query,'Скачать тексты\n\nВыбранный текст при выдаче попадёт в облако Telegram.',markup(rows))
++    elif action == 'download':
++        fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
++        if len(parts) != 4 or parts[3] not in fields or not item[fields[parts[3]]]:
++            return
++        document = BufferedInputFile(item[fields[parts[3]]].encode('utf-8'),filename=f'{item["id"]}.{parts[3]}.md')
++        await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
++    elif action == 'consent':
++        if item['status'] != 'passed' or item['generation_state'] != 'ready':
++            await present(query,material_text(item),material_buttons(item))
++            return
++        from workflow_store import material_version
++        await present(query,'Подготовить протокол?\n\nПроверенная копия будет отправлена во внешний сервис OpenAI. '
++                      'Исходная запись не отправляется. Локальная проверка может пропустить чувствительные данные. '
++                      'Отключение хранения ответа не исключает журналы безопасности сервиса.\n\n'
++                      'Объекты Nextcloud будут создаваться только после отдельного подтверждения.',
++                      markup([[button('Посмотреть копию',f'm:view:{item["id"]}:checked:0')],
++                              [button('Согласен, подготовить',f'gpt:{item["id"]}:{material_version(item)}')],
++                              [button('Назад',f'm:open:{item["id"]}')]]))
+diff --git a/tgbot/nextcloud_objects.py b/tgbot/nextcloud_objects.py
+index 289da7f..611b932 100644
+--- a/tgbot/nextcloud_objects.py
++++ b/tgbot/nextcloud_objects.py
+@@ -138,9 +138,10 @@ async def create_card(item: dict) -> str:
+     due = normalise_due_date(payload.get("due_date"), timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+     description = "\n\n".join(filter(None, [
+         str(payload.get("description") or "").strip(),
+-        f"Основание: «{payload.get('evidence_quote', '')}» ({payload.get('timecode', '')})",
+-        f"Источник: Nextcloud /Транскрибация встреч/{item['source_name']}",
+-        "Создано с помощью ИИ после подтверждения пользователем.",
++        'Теги: ' + ', '.join(payload['tags']) if payload.get('tags') else '',
++        f"Основание: «{payload.get('evidence_quote', '')}»" + (f" ({payload['timecode']})" if payload.get('timecode') else ''),
++        f"Источник: {item['source_name']}",
++        "Пометка: создано ИИ. Проверено и подтверждено пользователем.",
+     ]))
+     result = await _json("POST", f"{DECK_PATH}/boards/{board_id}/stacks/{stack_id}/cards", json_data={
+         "title": title,
+diff --git a/tgbot/openai_pipeline.py b/tgbot/openai_pipeline.py
+index cb33ae9..7fc7c72 100644
+--- a/tgbot/openai_pipeline.py
++++ b/tgbot/openai_pipeline.py
+@@ -167,7 +167,7 @@ def render_draft_markdown(draft: dict, usage: dict) -> str:
+     lines = [
+         "# Черновик по итогам встречи",
+         "",
+-        "> Создан GPT-6 Luna по копии, прошедшей локальную проверку и подтверждённой пользователем.",
++        "> Подготовлен по копии, прошедшей локальную проверку и подтверждённой пользователем.",
+         "> Это только черновик: ничего не создано в Deck, Calendar или Wiki.",
+         "",
+         "## Краткий итог",
+diff --git a/tgbot/review_ui.py b/tgbot/review_ui.py
+index 05631a9..6801935 100644
+--- a/tgbot/review_ui.py
++++ b/tgbot/review_ui.py
+@@ -4,6 +4,8 @@ from __future__ import annotations
+ 
+ import logging
+ import os
++from datetime import datetime, timedelta
++from zoneinfo import ZoneInfo
+ 
+ from aiogram import F, Router
+ from aiogram.filters import Command
+@@ -11,13 +13,14 @@ from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardButton, Inlin
+ 
+ import nextcloud_objects as nc
+ import workflow_store as store
++from material_ui import MATERIALS, HOME, button, markup
+ 
+ 
+ router = Router(name="review")
+ 
+ FIELDS = {
+     "task": {
+-        "title": "Название", "description": "Описание", "due_date": "Срок",
++        "title": "Название", "description": "Описание", "due_date": "Срок", "tags": "Теги",
+         "evidence_quote": "Цитата", "timecode": "Таймкод", "clarification": "Уточнение",
+     },
+     "wiki": {"title": "Заголовок", "body": "Текст статьи"},
+@@ -51,7 +54,6 @@ def _item_text(item: dict) -> str:
+     payload = item["payload"]
+     lines = [
+         f"{KIND_LABELS[item['kind']]} · {STATUS_LABELS[item['status']]}",
+-        f"ID: {item['id']}",
+         f"Источник: {item['source_name']}",
+         "",
+     ]
+@@ -59,10 +61,12 @@ def _item_text(item: dict) -> str:
+         lines += [
+             f"Название: {_short(payload.get('title'), 250)}",
+             f"Описание: {_short(payload.get('description'))}",
+-            f"Из речи — доска: {_short(payload.get('board'))}",
+-            f"Из речи — исполнитель: {_short(payload.get('assignee'))}",
+-            f"Из речи — срок: {_short(payload.get('due_date'))}",
+-            f"Выбрано в Nextcloud — доска ID {payload.get('board_id') or '—'}, колонка ID {payload.get('stack_id') or '—'}, исполнитель {payload.get('assignee_uid') or 'не назначен'}",
++            f"Доска: {_short(payload.get('board_title') or payload.get('board') or 'Выбрать')}",
++            f"Колонка: {_short(payload.get('stack_title') or 'Выбрать')}",
++            f"Исполнитель: {_short(payload.get('assignee_name') or (payload.get('assignee') if not payload.get('assignee_resolved') else None) or 'Не назначен')}",
++            f"Срок: {_display_date(payload.get('due_date'))}",
++            f"Теги: {', '.join(payload.get('tags') or []) or 'Не указаны'}",
++            "Пометка: создано ИИ",
+             f"Уточнить: {_short(payload.get('clarification'))}",
+         ]
+     elif item["kind"] == "wiki":
+@@ -80,10 +84,11 @@ def _item_text(item: dict) -> str:
+             f"Календарь: {_short(payload.get('calendar_name'))}",
+         ]
+     if item["kind"] in {"task", "event"}:
++        timecode = payload.get('timecode')
+         lines += [
+-            f"Основание: «{_short(payload.get('evidence_quote'))}» ({_short(payload.get('timecode'))})",
+-            "Цитата совпадает с расшифровкой." if store.citation_valid(item)
+-            else "⚠️ Цитата и таймкод не совпадают с проверенной расшифровкой. Исправьте перед созданием.",
++            f"Основание: «{_short(payload.get('evidence_quote'))}»" + (f" ({timecode})" if timecode else ''),
++            "Основание проверено." if store.citation_valid(item)
++            else "⚠️ Основание не совпадает с исходным текстом. Исправьте перед созданием.",
+         ]
+     if item["resource_url"]:
+         lines.append(f"Ссылка: {item['resource_url']}")
+@@ -92,9 +97,26 @@ def _item_text(item: dict) -> str:
+     return "\n".join(lines)[:3900]
+ 
+ 
++def _display_date(value) -> str:
++    if not value:
++        return 'Не указан'
++    try:
++        parsed = datetime.fromisoformat(str(value).replace('Z','+00:00'))
++        if len(str(value)) == 10:
++            zone = os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')
++            return parsed.strftime('%d.%m.%Y') + (' · Москва' if zone == 'Europe/Moscow' else f' · {zone}')
++        return parsed.strftime('%d.%m.%Y %H:%M %z')
++    except ValueError:
++        return str(value)
++
++
+ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
+     if item["status"] != "pending":
+-        return None
++        rows = []
++        if item.get('resource_url'):
++            rows.append([InlineKeyboardButton(text='Открыть результат',url=item['resource_url'])])
++        rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
++        return _markup(rows)
+     item_id = item["id"]
+     rows: list[list[InlineKeyboardButton]] = []
+     if item["kind"] == "task":
+@@ -105,10 +127,13 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
+     else:
+         rows.append([_button("Выбрать календарь", f"r:calendars:{item_id}")])
+     rows.append([_button("Изменить текст или дату", f"r:edit:{item_id}")])
++    if item['kind'] == 'task':
++        rows.append([_button('Срок',f'r:dates:{item_id}')])
+     rows.append([
+         _button("Создать в Nextcloud", f"r:publish:{item_id}"),
+         _button("Отклонить", f"r:reject:{item_id}"),
+     ])
++    rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
+     return _markup(rows)
+ 
+ 
+@@ -117,9 +142,12 @@ async def send_review_intro(message: Message, draft_id: str, user_id: int) -> No
+     if not items:
+         await message.answer("GPT-черновик сохранён. Явных задач, статьи или встреч для подтверждения нет.")
+         return
++    if len(items) == 1:
++        await message.answer(_item_text(items[0]),reply_markup=_item_buttons(items[0]),parse_mode=None)
++        return
+     await message.answer(
+-        f"Предложения по встрече сохранены: {len(items)}. Откройте каждый пункт, при необходимости исправьте и отдельно подтвердите создание. "
+-        "Повторно открыть список можно командой /drafts."
++        f"Предложения сохранены: {len(items)}. Проверьте текст, выберите место и подтвердите нужные пункты. "
++        "Вернуться можно через «Мои материалы»."
+     )
+     for start in range(0, len(items), 15):
+         chunk = items[start:start + 15]
+@@ -196,6 +224,41 @@ async def edit_callback(query: CallbackQuery) -> None:
+     await query.message.answer("Что изменить?", reply_markup=_markup(rows))
+ 
+ 
++@router.callback_query(F.data.startswith('r:dates:'))
++async def dates_callback(query: CallbackQuery) -> None:
++    item_id = query.data.split(':',2)[2]
++    item = _owned(query,item_id)
++    if not item or item['kind']!='task' or item['status']!='pending' or not query.message:
++        await query.answer('Поле недоступно.',show_alert=True)
++        return
++    await query.answer()
++    today = datetime.now(ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))).date()
++    rows = [[_button('Сегодня',f'r:date:{item_id}:{today.isoformat()}'),
++             _button('Завтра',f'r:date:{item_id}:{(today+timedelta(days=1)).isoformat()}')],
++            [_button('Без срока',f'r:date:{item_id}:none'),_button('Другая дата',f'r:field:{item_id}:due_date')],
++            [_button('Назад',f'r:item:{item_id}')]]
++    await query.message.answer('Выберите срок. В карточке будет показана полная дата.',reply_markup=_markup(rows))
++
++
++@router.callback_query(F.data.startswith('r:date:'))
++async def date_callback(query: CallbackQuery) -> None:
++    _,_,item_id,value = query.data.split(':',3)
++    item = _owned(query,item_id)
++    if not item or item['kind']!='task' or item['status']!='pending' or not query.message:
++        await query.answer('Поле недоступно.',show_alert=True)
++        return
++    try:
++        due = None if value=='none' else nc.normalise_due_date(value)[:10]
++    except (TypeError,ValueError):
++        await query.answer('Дата недоступна.',show_alert=True)
++        return
++    store.change_payload(item_id,query.from_user.id,{'due_date':due,'due_date_origin':'user'})
++    store.clear_edit_request(query.from_user.id)
++    await query.answer('Срок сохранён.')
++    changed = store.get_item(item_id,query.from_user.id)
++    await query.message.answer(_item_text(changed),reply_markup=_item_buttons(changed))
++
++
+ @router.callback_query(F.data.startswith("r:field:"))
+ async def field_callback(query: CallbackQuery) -> None:
+     _, _, item_id, field = query.data.split(":", 3)
+@@ -209,11 +272,16 @@ async def field_callback(query: CallbackQuery) -> None:
+     if field in {"start", "end"}:
+         hint = " Формат: 2026-10-15T14:00+03:00."
+     elif field == "due_date":
+-        hint = " Формат: 2026-10-15 или 2026-10-15T18:00+03:00; '-' убирает срок."
++        hint = " Например: 15.10.2026 или 2026-10-15; '-' убирает срок."
++    elif field == 'tags':
++        hint = " Теги через запятую; '-' убирает теги."
+     await query.message.answer(
+-        f"Пришлите новое значение поля «{FIELDS[item['kind']][field]}» одним сообщением.{hint} /cancel — отмена.",
++        f"Изменение поля «{FIELDS[item['kind']][field]}»\nПришлите новое значение одним сообщением.{hint} Затем нажмите «Сохранить». /cancel — отмена.",
+         reply_markup=ForceReply(selective=True),
+     )
++    await query.message.answer('Вернуться без изменений:', reply_markup=_markup([
++        [_button('Отменить', f'r:cancel:{item_id}')],
++    ]))
+ 
+ 
+ @router.message(F.text)
+@@ -229,7 +297,8 @@ async def edited_text_handler(message: Message) -> None:
+         await message.answer("Это предложение уже недоступно для изменения.")
+         return
+     value = (message.text or "").strip()
+-    if not value or len(value) > (12_000 if request["field"] in {"body", "description"} else 1_000):
++    limit = 255 if request['field'] == 'title' else (12_000 if request['field'] in {'body', 'description'} else 1_000)
++    if not value or len(value) > limit:
+         await message.answer("Значение пустое или слишком длинное. Пришлите более короткий текст.")
+         return
+     if request["field"] == "due_date":
+@@ -237,9 +306,11 @@ async def edited_text_handler(message: Message) -> None:
+             value = None
+         else:
+             try:
++                if len(value)==10 and value[2]=='.' and value[5]=='.':
++                    value = datetime.strptime(value,'%d.%m.%Y').date().isoformat()
+                 nc.normalise_due_date(value)
+             except (ValueError, TypeError):
+-                await message.answer("Укажите полный срок: 2026-10-15 или 2026-10-15T18:00+03:00.")
++                await message.answer("Укажите день, месяц и год: например, 15.10.2026.")
+                 return
+     if request["field"] in {"start", "end"}:
+         try:
+@@ -247,13 +318,50 @@ async def edited_text_handler(message: Message) -> None:
+         except (ValueError, TypeError):
+             await message.answer("Укажите дату, время и часовой пояс, например 2026-10-15T14:00+03:00.")
+             return
+-    if not store.change_payload(item["id"], message.from_user.id, {request["field"]: value}):
+-        await message.answer("Не удалось сохранить изменение; откройте /drafts.")
++    if request['field'] == 'tags':
++        value = [] if value == '-' else list(dict.fromkeys(tag.strip().lstrip('#') for tag in value.split(',') if tag.strip().lstrip('#')))
++        if len(value) > 10 or any(len(tag) > 40 for tag in value):
++            await message.answer('Укажите до 10 тегов длиной до 40 символов каждый.')
++            return
++    token = store.stage_edit_value(message.from_user.id, item['id'], value)
++    if not token:
++        await message.answer('Ввод истёк. Откройте карточку и начните изменение заново.')
++        return
++    preview = dict(item)
++    preview['payload'] = {**item['payload'], request['field']: value}
++    await message.answer('Предварительный просмотр. Изменение ещё не сохранено.\n\n' + _item_text(preview),
++        reply_markup=_markup([
++            [_button('Сохранить', f'r:save:{item["id"]}:{token}')],
++            [_button('Изменить', f'r:field:{item["id"]}:{request["field"]}'), _button('Отменить', f'r:cancel:{item["id"]}')],
++        ]), parse_mode=None)
++
++
++@router.callback_query(F.data.startswith('r:save:'))
++async def save_edit_callback(query: CallbackQuery) -> None:
++    parts = query.data.split(':')
++    if len(parts) != 4 or not _owned(query, parts[2]) or not query.message:
++        await query.answer('Правка недоступна.', show_alert=True)
++        return
++    if not store.commit_edit(query.from_user.id, parts[2], parts[3]):
++        await query.answer('Предпросмотр устарел или правка уже сохранена.', show_alert=True)
++        return
++    await query.answer('Изменение сохранено.')
++    changed = store.get_item(parts[2], query.from_user.id)
++    await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed), parse_mode=None)
++
++
++@router.callback_query(F.data.startswith('r:cancel:'))
++async def cancel_edit_callback(query: CallbackQuery) -> None:
++    item_id = query.data.split(':', 2)[2]
++    item = _owned(query, item_id)
++    if not item or not query.message:
++        await query.answer('Правка недоступна.', show_alert=True)
+         return
+-    store.clear_edit_request(message.from_user.id)
+-    changed = store.get_item(item["id"], message.from_user.id)
+-    await message.answer("Изменение сохранено. Проверьте предложение ещё раз.")
+-    await message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
++    request = store.get_edit_request(query.from_user.id)
++    if request and request['item_id'] == item_id:
++        store.clear_edit_request(query.from_user.id)
++    await query.answer('Ввод отменён.')
++    await query.message.answer(_item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
+ 
+ 
+ async def _choices(query: CallbackQuery, item_id: str, mode: str) -> None:
+@@ -265,7 +373,7 @@ async def _choices(query: CallbackQuery, item_id: str, mode: str) -> None:
+     try:
+         if mode == "boards":
+             choices = await nc.list_boards()
+-            rows = [[_button(f"{board['title']} (ID {board['id']})", f"r:board:{item_id}:{board['id']}")]
++            rows = [[_button(str(board['title']), f"r:board:{item_id}:{board['id']}")]
+                     for board in choices[:30]]
+             empty = "Боту пока не открыта ни одна доска с правом редактирования. Поделитесь нужной доской с пользователем meetingbot."
+             title = "Выберите доску Deck:"
+@@ -275,7 +383,7 @@ async def _choices(query: CallbackQuery, item_id: str, mode: str) -> None:
+                 await query.message.answer("Сначала выберите доску.")
+                 return
+             choices = await nc.list_board_users(int(board_id))
+-            rows = [[_button(f"{user.get('displayname') or user['uid']} ({user['uid']})", f"r:user:{item_id}:{index}")]
++            rows = [[_button(str(user.get('displayname') or user['uid']), f"r:user:{item_id}:{index}")]
+                     for index, user in enumerate(choices[:25])]
+             rows.append([_button("Создать без исполнителя", f"r:user:{item_id}:none")])
+             empty = ""
+@@ -328,7 +436,8 @@ async def board_callback(query: CallbackQuery) -> None:
+     await query.answer()
+     try:
+         boards = await nc.list_boards()
+-        if not any(int(board["id"]) == int(board_id) for board in boards):
++        selected_board = next((board for board in boards if int(board['id']) == int(board_id)),None)
++        if not selected_board:
+             raise nc.NextcloudError("Доска больше не доступна")
+         stacks = await nc.list_stacks(int(board_id))
+         if not stacks:
+@@ -336,6 +445,7 @@ async def board_callback(query: CallbackQuery) -> None:
+             return
+         store.change_payload(item_id, query.from_user.id, {
+             "board_id": int(board_id), "stack_id": None,
++            "board_title": selected_board['title'], "stack_title": None, "assignee_name": None,
+             "assignee_uid": None, "assignee_resolved": not bool(item["payload"].get("assignee")),
+         })
+         rows = [[_button(str(stack["title"]), f"r:stack:{item_id}:{stack['id']}")]
+@@ -360,9 +470,10 @@ async def stack_callback(query: CallbackQuery) -> None:
+         return
+     try:
+         stacks = await nc.list_stacks(int(board_id))
+-        if not any(int(stack["id"]) == int(stack_id) for stack in stacks):
++        selected_stack = next((stack for stack in stacks if int(stack['id']) == int(stack_id)),None)
++        if not selected_stack:
+             raise nc.NextcloudError("Колонка больше не доступна")
+-        store.change_payload(item_id, query.from_user.id, {"stack_id": int(stack_id)})
++        store.change_payload(item_id, query.from_user.id, {"stack_id": int(stack_id),'stack_title':selected_stack['title']})
+         await query.message.answer("Колонка выбрана. Проверьте карточку и исполнителя.")
+         await query.message.answer(_item_text(store.get_item(item_id, query.from_user.id)),
+                                    reply_markup=_item_buttons(store.get_item(item_id, query.from_user.id)))
+@@ -381,14 +492,16 @@ async def user_callback(query: CallbackQuery) -> None:
+     await query.answer()
+     if index == "none":
+         uid = None
++        name = None
+     else:
+         try:
+             users = await nc.list_board_users(int(item["payload"]["board_id"]))
+             uid = users[int(index)]["uid"]
++            name = users[int(index)].get('displayname') or uid
+         except (ValueError, IndexError, KeyError, TypeError, nc.NextcloudError):
+             await query.message.answer("Список участников изменился; откройте выбор заново.")
+             return
+-    store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_resolved": True})
++    store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_name":name, "assignee_resolved": True})
+     await query.message.answer("Исполнитель выбран." if uid else "Подтверждено создание без исполнителя.")
+     changed = store.get_item(item_id, query.from_user.id)
+     await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
+@@ -437,7 +550,7 @@ async def calendar_callback(query: CallbackQuery) -> None:
+ async def _preflight(item: dict) -> str | None:
+     payload = item["payload"]
+     if item["kind"] in {"task", "event"} and not store.citation_valid(item):
+-        return "Цитата и таймкод не совпадают с проверенной расшифровкой. Исправьте их или отклоните предложение."
++        return "Основание не совпадает с исходным текстом. Исправьте его или отклоните предложение."
+     if not str(payload.get("title") or "").strip():
+         return "Добавьте название."
+     if item["kind"] == "task":
+@@ -491,8 +604,16 @@ async def publish_callback(query: CallbackQuery) -> None:
+         await query.answer("Предложение недоступно", show_alert=True)
+         return
+     if item["status"] != "pending":
++        if item['status'] == 'done':
++            await query.answer('Уже создано.')
++            await query.message.answer(_item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
++            return
+         await query.answer("Публикация уже выполнялась; повтор не разрешён", show_alert=True)
+         return
++    request = store.get_edit_request(query.from_user.id)
++    if request and request['item_id'] == item_id:
++        await query.answer('Сначала сохраните правку или отмените ввод.', show_alert=True)
++        return
+     await query.answer()
+     try:
+         problem = await _preflight(item)
+@@ -503,8 +624,8 @@ async def publish_callback(query: CallbackQuery) -> None:
+     if problem:
+         await query.message.answer(problem)
+         return
+-    if not store.claim_publish(item_id, query.from_user.id):
+-        await query.message.answer("Это предложение уже обрабатывается или было рассмотрено.")
++    if not store.claim_publish(item_id, query.from_user.id, expected_payload=item['payload']):
++        await query.message.answer('Карточка изменилась или уже обрабатывается. Откройте её и подтвердите актуальные поля.')
+         return
+     await query.message.answer("Подтверждение принято. Создаю объект в Nextcloud…")
+     try:
+@@ -515,7 +636,8 @@ async def publish_callback(query: CallbackQuery) -> None:
+         else:
+             link = await nc.create_event(item)
+         store.complete_publish(item_id, link)
+-        await query.message.answer(f"Создано: {link}")
++        updated = store.get_item(item_id,query.from_user.id)
++        await query.message.answer(_item_text(updated),reply_markup=_item_buttons(updated),parse_mode=None)
+     except nc.PartialPublishError as exc:
+         store.mark_attention(item_id, str(exc), exc.resource_url)
+         await query.message.answer(f"{exc} Ссылка: {exc.resource_url}. Повторное создание заблокировано.")
+diff --git a/tgbot/test_materials.py b/tgbot/test_materials.py
+new file mode 100644
+index 0000000..9b341c5
+--- /dev/null
++++ b/tgbot/test_materials.py
+@@ -0,0 +1,241 @@
++import asyncio
++import os
++import sqlite3
++import tempfile
++import unittest
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, patch
++
++import bot
++import material_ui as ui
++import workflow_store as store
++from card_draft import draft_from_text
++from review_ui import _item_text
++import review_ui
++
++
++class MaterialTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.env = patch.dict(os.environ,{'REVIEW_DB_PATH':str(Path(self.temp.name)/'state.sqlite3'),
++                                         'ALLOWED_TELEGRAM_USER_IDS':'101'},clear=True)
++        self.env.start()
++        self.addCleanup(self.env.stop)
++        store.initialize()
++
++    def passed_material(self):
++        ident = store.create_material(101,'Синтетическая встреча','meeting')
++        store.update_material(ident,101,status='passed',raw_text='исходник',checked_text='проверенная копия',policy_hash='policy-v1')
++        return ident
++
++    def test_old_database_migrates_without_losing_drafts(self):
++        path = store.database_path()
++        connection = sqlite3.connect(path)
++        connection.execute('DROP TABLE materials')
++        connection.execute('ALTER TABLE drafts DROP COLUMN source_kind')
++        connection.execute('INSERT INTO drafts VALUES(?,?,?,?,?)',('old',101,'старый','текст',1))
++        connection.commit()
++        connection.close()
++        store.initialize()
++        self.assertEqual(store.recent_drafts(101)[0]['id'],'old')
++
++    def test_owner_restart_and_single_generation_claim(self):
++        ident = self.passed_material()
++        self.assertIsNone(store.get_material(ident,202))
++        store.initialize()
++        item = store.get_material(ident,101)
++        self.assertIsNone(store.claim_generation(ident,202,store.material_version(item)))
++        self.assertIsNotNone(store.claim_generation(ident,101,store.material_version(item)))
++        self.assertIsNone(store.claim_generation(ident,101,store.material_version(item)))
++        store.recover_interrupted_materials()
++        self.assertEqual(store.get_material(ident,101)['generation_state'],'attention')
++
++    def test_rechecked_version_rejects_previous_confirmation(self):
++        ident = self.passed_material()
++        old = store.material_version(store.get_material(ident,101))
++        store.update_material(ident,101,checked_text='новая проверенная копия',policy_hash='policy-v2')
++        self.assertIsNone(store.claim_generation(ident,101,old))
++
++    def test_checked_copy_cannot_change_during_an_approved_request(self):
++        ident = self.passed_material()
++        item = store.get_material(ident,101)
++        self.assertIsNotNone(store.claim_generation(ident,101,store.material_version(item)))
++        self.assertFalse(store.update_material(ident,101,checked_text='подменённый текст'))
++        self.assertEqual(store.get_material(ident,101)['checked_text'],item['checked_text'])
++
++    def test_upload_selection_survives_restart_but_expires_and_is_one_time(self):
++        ident = store.save_pending_upload(101,'synthetic','test.ogg',10)
++        store.initialize()
++        self.assertIsNone(store.claim_pending_upload(ident,202))
++        self.assertEqual(store.claim_pending_upload(ident,101)['file_id'],'synthetic')
++        self.assertIsNone(store.claim_pending_upload(ident,101))
++        expired = store.save_pending_upload(101,'synthetic','test.ogg',10)
++        with sqlite3.connect(store.database_path()) as connection:
++            connection.execute('UPDATE pending_uploads SET created_at=0 WHERE id=?',(expired,))
++        connection.close()
++        self.assertIsNone(store.claim_pending_upload(expired,101))
++
++    def test_edit_saves_only_latest_owner_preview_once(self):
++        ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        store.set_edit_request(101,item['id'],'title')
++        old = store.stage_edit_value(101,item['id'],'Первая версия')
++        latest = store.stage_edit_value(101,item['id'],'Вторая версия')
++        store.initialize()
++        self.assertFalse(store.commit_edit(202,item['id'],latest))
++        self.assertFalse(store.commit_edit(101,item['id'],old))
++        self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Баннер')
++        self.assertTrue(store.commit_edit(101,item['id'],latest))
++        self.assertFalse(store.commit_edit(101,item['id'],latest))
++        self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Вторая версия')
++
++    def test_publication_rejects_payload_changed_during_preflight(self):
++        ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        store.change_payload(item['id'],101,{'description':'Изменено'})
++        self.assertFalse(store.claim_publish(item['id'],101,expected_payload=item['payload']))
++
++    def test_flagged_and_review_never_allow_generation(self):
++        for status in ['flagged','review','failed','checking']:
++            ident = self.passed_material()
++            store.update_material(ident,101,status=status)
++            item = store.get_material(ident,101)
++            self.assertIsNone(store.claim_generation(ident,101,store.material_version(item)))
++
++    def test_no_implicit_person_date_or_board(self):
++        task = draft_from_text('Нужен баннер к следующему запуску.')['tasks'][0]
++        self.assertIsNone(task['assignee'])
++        self.assertIsNone(task['due_date'])
++        self.assertIsNone(task['board'])
++        explicit = draft_from_text('Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15')['tasks'][0]
++        self.assertEqual(explicit['board'],'Маркетинг')
++        self.assertEqual(explicit['assignee'],'Анна')
++        self.assertEqual(explicit['due_date'],'2026-10-15')
++
++    def test_text_citation_does_not_weaken_voice_or_meeting_validation(self):
++        text = 'Подготовить баннер'
++        ident = store.save_draft(101,'Сообщение',text,draft_from_text(text),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        self.assertTrue(store.citation_valid(item))
++        item['source_kind']='meeting'
++        self.assertFalse(store.citation_valid(item))
++        item['source_kind']='text'
++        item['payload']['evidence_quote']='несуществующая цитата'
++        self.assertFalse(store.citation_valid(item))
++
++    def test_lossless_pagination_handles_long_lines(self):
++        source = 'а'*5000+'\n'+'б'*4000+'\n<>&"'
++        chunks = ui.pages(source)
++        self.assertEqual(''.join(chunks),source)
++        self.assertTrue(all(len(chunk)<=2800 for chunk in chunks))
++        boundary = 'а'*2800+'\n'+'б'
++        self.assertEqual(''.join(ui.pages(boundary)),boundary)
++        self.assertTrue(all(len(chunk)<=2800 for chunk in ui.pages(boundary)))
++
++    def test_card_screen_uses_names_and_hides_internal_identifiers(self):
++        ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        item['payload'].update(board_id=987654,stack_id=456789,board_title='Маркетинг',stack_title='В работе',assignee_name='Анна')
++        shown = _item_text(item)
++        self.assertIn('Доска: Маркетинг',shown)
++        self.assertIn('Колонка: В работе',shown)
++        self.assertNotIn('987654',shown)
++        self.assertNotIn(item['id'],shown)
++
++
++class IntakeTests(unittest.IsolatedAsyncioTestCase):
++    async def asyncSetUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        env = patch.dict(os.environ,{'REVIEW_DB_PATH':str(Path(self.temp.name)/'state.sqlite3'),
++                                     'ALLOWED_TELEGRAM_USER_IDS':'101'},clear=True)
++        env.start()
++        self.addCleanup(env.stop)
++        store.initialize()
++        bot.job_lock=asyncio.Lock()
++        self.message=SimpleNamespace(from_user=SimpleNamespace(id=101),text='Подготовить баннер',answer=AsyncMock())
++
++    async def test_selected_card_is_created_locally_without_asr_or_cloud(self):
++        store.set_input_mode(101,'card')
++        with patch('bot.create_meeting_draft',new=AsyncMock()) as cloud, patch('bot.get_model',new=AsyncMock()) as model:
++            await bot.text_handler(self.message)
++        material=store.recent_materials(101)[0]
++        self.assertIsNotNone(material['draft_id'])
++        self.assertEqual(store.list_items(material['draft_id'],101)[0]['status'],'pending')
++        cloud.assert_not_awaited()
++        model.assert_not_awaited()
++
++    async def test_unselected_text_requires_action_and_does_not_publish(self):
++        await bot.text_handler(self.message)
++        material=store.recent_materials(101)[0]
++        self.assertIsNone(material['draft_id'])
++        self.assertIn('Создать карточку',self.message.answer.call_args.args[0])
++
++    async def test_menu_clears_edit_instead_of_writing_menu_text_into_card(self):
++        ident=store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item=store.list_items(ident,101)[0]
++        store.set_edit_request(101,item['id'],'title')
++        self.message.text=ui.MATERIALS
++        await bot.menu_handler(self.message)
++        self.assertIsNone(store.get_edit_request(101))
++        self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Баннер')
++
++    async def test_stale_cloud_confirmation_does_not_send_any_text(self):
++        ident=store.create_material(101,'Тест','meeting')
++        store.update_material(ident,101,status='passed',checked_text='Текст',policy_hash='p')
++        query=SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'gpt:{ident}:stale',answer=AsyncMock())
++        with patch.dict(os.environ,{'OPENAI_API_KEY':'synthetic-not-a-key'}),patch('bot.create_meeting_draft',new=AsyncMock()) as cloud:
++            await bot.approve_gpt_handler(query)
++        cloud.assert_not_awaited()
++
++    async def test_approved_generation_saves_result_and_double_click_does_not_resend(self):
++        ident = store.create_material(101,'Тест','meeting')
++        store.update_material(ident,101,status='passed',checked_text='Текст',policy_hash='p')
++        version = store.material_version(store.get_material(ident,101))
++        progress = SimpleNamespace(edit_text=AsyncMock())
++        self.message.answer.return_value = progress
++        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'gpt:{ident}:{version}',answer=AsyncMock())
++        with patch.dict(os.environ,{'OPENAI_API_KEY':'synthetic-not-a-key'}), \
++             patch('bot.create_meeting_draft',new=AsyncMock(return_value=({'tasks':[],'wiki_draft':{},'calendar_events':[]},{}))) as cloud, \
++             patch('bot.render_draft_markdown',return_value='Синтетический протокол'):
++            await asyncio.gather(bot.approve_gpt_handler(query),bot.approve_gpt_handler(query))
++        cloud.assert_awaited_once_with('Текст')
++        store.initialize()
++        material = store.get_material(ident,101)
++        self.assertEqual(material['generation_state'],'done')
++        self.assertEqual(material['protocol_text'],'Синтетический протокол')
++
++    async def test_reading_raw_text_does_not_replace_running_progress_message(self):
++        ident = store.create_material(101,'Тест','meeting')
++        store.update_material(ident,101,status='checking',raw_text='Синтетическая расшифровка')
++        self.message.edit_text = AsyncMock()
++        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'm:raw:{ident}',answer=AsyncMock())
++        await ui.navigation_callback(query)
++        self.message.edit_text.assert_not_awaited()
++        self.message.answer.assert_awaited_once()
++
++    async def test_unconfirmed_edit_blocks_publication(self):
++        ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        store.set_edit_request(101,item['id'],'title')
++        store.stage_edit_value(101,item['id'],'Новое название')
++        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'r:publish:{item["id"]}',answer=AsyncMock())
++        with patch('review_ui._preflight',new=AsyncMock()) as preflight, patch('review_ui.nc.create_card',new=AsyncMock()) as publish:
++            await review_ui.publish_callback(query)
++        preflight.assert_not_awaited()
++        publish.assert_not_awaited()
++
++    async def test_overlong_title_is_rejected_before_publication_can_be_claimed(self):
++        ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')
++        item = store.list_items(ident,101)[0]
++        store.set_edit_request(101,item['id'],'title')
++        self.message.text = 'а'*256
++        await review_ui.edited_text_handler(self.message)
++        self.assertIsNone(store.get_edit_request(101)['confirmation_token'])
++        self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Баннер')
++
++
++if __name__=='__main__':
++    unittest.main()
+diff --git a/tgbot/test_media_pipeline.py b/tgbot/test_media_pipeline.py
+index 9fd6e3b..bb1cb1f 100644
+--- a/tgbot/test_media_pipeline.py
++++ b/tgbot/test_media_pipeline.py
+@@ -7,6 +7,7 @@ from types import SimpleNamespace
+ from unittest.mock import AsyncMock, patch
+ 
+ import bot
++import workflow_store as store
+ from moderation import ModerationResult
+ 
+ 
+@@ -15,6 +16,11 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
+         self.env = patch.dict(os.environ, {}, clear=True)
+         self.env.start()
+         self.addCleanup(self.env.stop)
++        self.database_temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.database_temp.cleanup)
++        os.environ['REVIEW_DB_PATH'] = str(Path(self.database_temp.name)/'reviews.sqlite3')
++        os.environ['ALLOWED_TELEGRAM_USER_IDS'] = '101'
++        store.initialize()
+         bot.job_lock = asyncio.Lock()
+         self.events = []
+         self.status = SimpleNamespace(edit_text=AsyncMock())
+@@ -57,31 +63,67 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
+         self.events.append(("moderate", None))
+         return ModerationResult(status="review", findings=(), policy_hash="test")
+ 
+-    async def test_raw_result_arrives_before_upload_and_moderation(self):
+-        await bot.media_handler(self.message, self.telegram)
+-        self.assertEqual(self.events[0], ("send", "synthetic.md"))
+-        self.assertLess(self.events.index(("send", "synthetic.md")), self.events.index(("moderate", None)))
+-        self.assertEqual(self.events[-1], ("send", "synthetic.checked.md"))
++    async def test_results_are_persisted_without_automatic_file_spam(self):
++        await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
++        material = store.recent_materials(101)[0]
++        self.assertIn('Синтетическая тестовая встреча.',material['raw_text'])
++        self.assertEqual(material['status'],'review')
++        self.assertTrue(material['checked_text'])
++        self.assertEqual(material['cloud_saved'],1)
++        self.message.answer_document.assert_not_awaited()
+         bot.unload_model.assert_awaited_once()
+         self.assertEqual(bot.unload_moderator.await_count, 2)
+         bot.create_meeting_draft.assert_not_awaited()
+-        self.assertIsNone(self.message.answer_document.call_args.kwargs["reply_markup"])
++        self.assertNotIn('Подготовить протокол',str(self.status.edit_text.call_args.kwargs['reply_markup']))
+ 
+     async def test_inference_error_releases_model_and_does_not_moderate(self):
+         bot.transcribe_file.side_effect = RuntimeError("synthetic inference failure")
+         with self.assertLogs(level="ERROR"):
+-            await bot.media_handler(self.message, self.telegram)
++            await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
+         bot.unload_model.assert_awaited_once()
+         bot.moderate_transcript.assert_not_awaited()
+         self.message.answer_document.assert_not_awaited()
+ 
+-    async def test_unavailable_nextcloud_does_not_delay_raw_delivery(self):
++    async def test_unavailable_nextcloud_keeps_text_readable_from_history(self):
+         bot.upload_to_nextcloud.side_effect = RuntimeError("synthetic upload failure")
+         with self.assertLogs(level="ERROR"):
+-            await bot.media_handler(self.message, self.telegram)
+-        self.assertEqual(self.events[0], ("send", "synthetic.md"))
+-        self.assertEqual(self.message.answer_document.await_count, 2)
+-        self.assertIn("Не удалось сохранить исходник", self.status.edit_text.call_args.args[0])
++            await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
++        material = store.recent_materials(101)[0]
++        self.assertTrue(material['raw_text'])
++        self.assertTrue(material['checked_text'])
++        self.assertEqual(material['cloud_saved'],0)
++        self.assertIn('сохранение в Nextcloud не подтверждено',self.status.edit_text.call_args.args[0])
++
++    async def test_unselected_recording_is_not_downloaded_until_owner_chooses(self):
++        await bot.media_handler(self.message, self.telegram)
++        self.telegram.get_file.assert_not_awaited()
++        bot.get_model.assert_not_awaited()
++        self.assertEqual(store.recent_materials(101), [])
++        keyboard = self.message.answer.call_args.kwargs['reply_markup']
++        choice = keyboard.inline_keyboard[1][0].callback_data
++        query = SimpleNamespace(from_user=SimpleNamespace(id=202), message=self.message, data=choice, answer=AsyncMock())
++        await bot.upload_choice_callback(query,self.telegram)
++        self.telegram.get_file.assert_not_awaited()
++        query.from_user.id = 101
++        await bot.upload_choice_callback(query,self.telegram)
++        await bot.upload_choice_callback(query,self.telegram)
++        self.telegram.get_file.assert_awaited_once()
++        self.assertEqual(len(store.recent_materials(101)),1)
++
++    async def test_voice_card_cites_the_actual_first_segment(self):
++        await bot.media_handler(self.message,self.telegram,selected_mode='card')
++        material = store.recent_materials(101)[0]
++        item = store.list_items(material['draft_id'],101)[0]
++        self.assertTrue(store.citation_valid(item))
++        self.assertEqual(item['payload']['evidence_quote'],self.segment.text)
++        bot.create_meeting_draft.assert_not_awaited()
++
++    async def test_silence_does_not_produce_an_invented_card(self):
++        bot.transcribe_file.return_value = ([],self.info)
++        await bot.media_handler(self.message,self.telegram,selected_mode='card')
++        material = store.recent_materials(101)[0]
++        self.assertIsNone(material['draft_id'])
++        self.assertIn('Поручение в записи не найдено',self.status.edit_text.call_args.args[0])
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tgbot/test_phone_flow.py b/tgbot/test_phone_flow.py
+new file mode 100644
+index 0000000..cd01a94
+--- /dev/null
++++ b/tgbot/test_phone_flow.py
+@@ -0,0 +1,100 @@
++"""Exercise real aiogram routing with a synthetic Telegram transport."""
++import os
++import tempfile
++import unittest
++from datetime import datetime, timezone
++from pathlib import Path
++from unittest.mock import AsyncMock, patch
++
++from aiogram import Bot, Dispatcher
++from aiogram.client.session.base import BaseSession
++from aiogram.types import CallbackQuery, Chat, Message, Update, User
++
++import bot as app
++import material_ui
++import review_ui
++import workflow_store as store
++
++
++class SyntheticSession(BaseSession):
++    def __init__(self):
++        super().__init__()
++        self.calls=[]
++
++    async def close(self):
++        pass
++
++    async def make_request(self,bot,method,timeout=None):
++        self.calls.append(method)
++        if method.__api_method__=='answerCallbackQuery':
++            return True
++        return Message(message_id=len(self.calls)+100,date=datetime.now(timezone.utc),
++                       chat=Chat(id=101,type='private'),from_user=User(id=999,is_bot=True,first_name='Бот'),
++                       text=getattr(method,'text',None))
++
++    async def stream_content(self,*args,**kwargs):
++        yield b''
++
++
++class PhoneFlowTests(unittest.IsolatedAsyncioTestCase):
++    async def test_menu_card_edit_and_owner_protection_through_dispatcher(self):
++        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{
++                'REVIEW_DB_PATH':str(Path(directory)/'state.sqlite3'),'ALLOWED_TELEGRAM_USER_IDS':'101'},clear=True):
++            store.initialize()
++            session=SyntheticSession()
++            client=Bot('999:synthetic-test-token',session=session)
++            dispatcher=Dispatcher()
++            dispatcher.include_router(app.router)
++            dispatcher.include_router(material_ui.router)
++            dispatcher.include_router(review_ui.router)
++            count=0
++            async def send(text,user_id=101):
++                nonlocal count
++                count+=1
++                message=Message(message_id=count,date=datetime.now(timezone.utc),chat=Chat(id=user_id,type='private'),
++                                from_user=User(id=user_id,is_bot=False,first_name='Пользователь'),text=text)
++                await dispatcher.feed_update(client,Update(update_id=count,message=message))
++            async def click(data,user_id=101):
++                nonlocal count
++                count+=1
++                message=Message(message_id=count,date=datetime.now(timezone.utc),chat=Chat(id=user_id,type='private'),
++                                from_user=User(id=999,is_bot=True,first_name='Бот'),text='Черновик')
++                query=CallbackQuery(id=str(count),from_user=User(id=user_id,is_bot=False,first_name='Пользователь'),
++                                    chat_instance='synthetic',message=message,data=data)
++                await dispatcher.feed_update(client,Update(update_id=count,callback_query=query))
++            await send('/start')
++            self.assertIn('Что хотите сделать?',session.calls[-1].text)
++            await send('Создать карточку')
++            await send('Подготовить баннер; срок: 2026-10-15')
++            material=store.recent_materials(101)[0]
++            item=store.list_items(material['draft_id'],101)[0]
++            self.assertEqual(item['status'],'pending')
++            await click(f'r:field:{item["id"]}:title')
++            await send('Подготовить баннер для запуска')
++            self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Подготовить баннер')
++            request = store.get_edit_request(101)
++            await click(f'r:save:{item["id"]}:{request["confirmation_token"]}')
++            self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Подготовить баннер для запуска')
++            await click(f'r:field:{item["id"]}:description')
++            await send('Правка, которую решили отменить')
++            await click(f'r:cancel:{item["id"]}')
++            self.assertNotEqual(store.get_item(item['id'],101)['payload']['description'],'Правка, которую решили отменить')
++            await send('Мои материалы')
++            self.assertIn('Мои материалы',session.calls[-1].text)
++            await click(f'm:open:{material["id"]}',user_id=202)
++            self.assertEqual(session.calls[-1].text,'Нет доступа.')
++            with patch('review_ui.nc.list_boards',new=AsyncMock(return_value=[{'id':1,'title':'Маркетинг'}])), \
++                 patch('review_ui.nc.list_stacks',new=AsyncMock(return_value=[{'id':2,'title':'К выполнению'}])), \
++                 patch('review_ui.nc.create_card',new=AsyncMock(return_value='http://nextcloud.example/card/1')) as create:
++                await click(f'r:board:{item["id"]}:1')
++                await click(f'r:stack:{item["id"]}:2')
++                await click(f'r:publish:{item["id"]}')
++                await click(f'r:publish:{item["id"]}')
++                create.assert_awaited_once()
++            self.assertEqual(store.get_item(item['id'],101)['status'],'done')
++            self.assertIn('Открыть результат',str(session.calls[-1].reply_markup))
++            await client.session.close()
++
++
++if __name__=='__main__':
++    unittest.main()
+diff --git a/tgbot/workflow_store.py b/tgbot/workflow_store.py
+index 7147995..56a894c 100644
+--- a/tgbot/workflow_store.py
++++ b/tgbot/workflow_store.py
+@@ -8,6 +8,7 @@ duplicate card/page/event after a timeout or container restart.
+ from __future__ import annotations
+ 
+ import json
++import hashlib
+ import os
+ import secrets
+ import sqlite3
+@@ -67,14 +68,58 @@ def initialize() -> None:
+                 field TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
++            CREATE TABLE IF NOT EXISTS materials (
++                id TEXT PRIMARY KEY,
++                user_id INTEGER NOT NULL,
++                source_name TEXT NOT NULL,
++                kind TEXT NOT NULL CHECK(kind IN ('meeting','voice_card','text_card')),
++                status TEXT NOT NULL DEFAULT 'received',
++                raw_text TEXT NOT NULL DEFAULT '',
++                checked_text TEXT NOT NULL DEFAULT '',
++                policy_hash TEXT,
++                duration REAL,
++                failure_stage TEXT,
++                cloud_saved INTEGER NOT NULL DEFAULT 0,
++                generation_state TEXT NOT NULL DEFAULT 'ready'
++                    CHECK(generation_state IN ('ready','generating','done','attention')),
++                draft_id TEXT REFERENCES drafts(id),
++                protocol_text TEXT NOT NULL DEFAULT '',
++                created_at INTEGER NOT NULL,
++                updated_at INTEGER NOT NULL
++            );
++            CREATE INDEX IF NOT EXISTS materials_by_owner ON materials(user_id,created_at);
++            CREATE TABLE IF NOT EXISTS input_modes (
++                user_id INTEGER PRIMARY KEY,
++                mode TEXT NOT NULL,
++                created_at INTEGER NOT NULL
++            );
++            CREATE TABLE IF NOT EXISTS pending_uploads (
++                id TEXT PRIMARY KEY,
++                user_id INTEGER NOT NULL,
++                file_id TEXT NOT NULL,
++                filename TEXT NOT NULL,
++                file_size INTEGER,
++                claimed INTEGER NOT NULL DEFAULT 0,
++                created_at INTEGER NOT NULL
++            );
+         """)
++        columns = {row['name'] for row in connection.execute('PRAGMA table_info(drafts)')}
++        if 'source_kind' not in columns:
++            connection.execute("ALTER TABLE drafts ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'meeting'")
++        edit_columns = {row['name'] for row in connection.execute('PRAGMA table_info(edit_requests)')}
++        for name in ('value_json', 'confirmation_token'):
++            if name not in edit_columns:
++                connection.execute(f'ALTER TABLE edit_requests ADD COLUMN {name} TEXT')
++        material_columns = {row['name'] for row in connection.execute('PRAGMA table_info(materials)')}
++        if 'failure_stage' not in material_columns:
++            connection.execute('ALTER TABLE materials ADD COLUMN failure_stage TEXT')
+ 
+ 
+ def _id() -> str:
+     return secrets.token_urlsafe(9)
+ 
+ 
+-def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict) -> str:
++def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict, *, source_kind: str = 'meeting') -> str:
+     """Persist the reviewed copy and proposed objects, without publishing any."""
+     if not approved_text.strip():
+         raise ValueError("Пустая проверенная копия")
+@@ -100,8 +145,8 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict)
+         raise ValueError("Слишком много предложений в одном черновике")
+     with _connect() as connection:
+         connection.execute(
+-            "INSERT INTO drafts(id,user_id,source_name,approved_text,created_at) VALUES(?,?,?,?,?)",
+-            (draft_id, user_id, source_name[:255], approved_text, now),
++            "INSERT INTO drafts(id,user_id,source_name,approved_text,created_at,source_kind) VALUES(?,?,?,?,?,?)",
++            (draft_id, user_id, source_name[:255], approved_text, now, source_kind),
+         )
+         for kind, position, payload in candidates:
+             connection.execute(
+@@ -120,7 +165,7 @@ def _item(row: sqlite3.Row) -> dict:
+ def get_item(item_id: str, user_id: int) -> dict | None:
+     with _connect() as connection:
+         row = connection.execute("""
+-            SELECT i.*, d.user_id, d.source_name, d.approved_text
++            SELECT i.*, d.user_id, d.source_name, d.approved_text, d.source_kind
+             FROM items i JOIN drafts d ON d.id=i.draft_id
+             WHERE i.id=? AND d.user_id=?
+         """, (item_id, user_id)).fetchone()
+@@ -130,7 +175,7 @@ def get_item(item_id: str, user_id: int) -> dict | None:
+ def list_items(draft_id: str, user_id: int) -> list[dict]:
+     with _connect() as connection:
+         rows = connection.execute("""
+-            SELECT i.*, d.user_id, d.source_name, d.approved_text
++            SELECT i.*, d.user_id, d.source_name, d.approved_text, d.source_kind
+             FROM items i JOIN drafts d ON d.id=i.draft_id
+             WHERE d.id=? AND d.user_id=? ORDER BY i.kind, i.position
+         """, (draft_id, user_id)).fetchall()
+@@ -168,14 +213,15 @@ def set_edit_request(user_id: int, item_id: str, field: str) -> None:
+         connection.execute("""
+             INSERT INTO edit_requests(user_id,item_id,field,created_at) VALUES(?,?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET
+-                item_id=excluded.item_id, field=excluded.field, created_at=excluded.created_at
++                item_id=excluded.item_id, field=excluded.field, created_at=excluded.created_at,
++                value_json=NULL, confirmation_token=NULL
+         """, (user_id, item_id, field, int(time.time())))
+ 
+ 
+ def get_edit_request(user_id: int) -> dict | None:
+     with _connect() as connection:
+         row = connection.execute(
+-            "SELECT item_id,field,created_at FROM edit_requests WHERE user_id=?", (user_id,)
++            "SELECT item_id,field,created_at,value_json,confirmation_token FROM edit_requests WHERE user_id=?", (user_id,)
+         ).fetchone()
+     if row and int(time.time()) - row["created_at"] <= 900:
+         return dict(row)
+@@ -188,6 +234,36 @@ def clear_edit_request(user_id: int) -> None:
+         connection.execute("DELETE FROM edit_requests WHERE user_id=?", (user_id,))
+ 
+ 
++def stage_edit_value(user_id: int, item_id: str, value) -> str | None:
++    token = _id()
++    with _connect() as connection:
++        cursor = connection.execute('''UPDATE edit_requests SET value_json=?, confirmation_token=?
++            WHERE user_id=? AND item_id=? AND created_at>=?
++            AND item_id IN (SELECT i.id FROM items i JOIN drafts d ON d.id=i.draft_id
++                           WHERE d.user_id=? AND i.status='pending')''',
++            (json.dumps(value, ensure_ascii=False), token, user_id, item_id, int(time.time())-900, user_id))
++    return token if cursor.rowcount == 1 else None
++
++
++def commit_edit(user_id: int, item_id: str, token: str) -> bool:
++    """Apply only the latest preview, once, to its owner's pending item."""
++    with _connect() as connection:
++        connection.execute('BEGIN IMMEDIATE')
++        row = connection.execute('''SELECT e.field,e.value_json,i.payload_json
++            FROM edit_requests e JOIN items i ON i.id=e.item_id JOIN drafts d ON d.id=i.draft_id
++            WHERE e.user_id=? AND e.item_id=? AND e.confirmation_token=? AND e.value_json IS NOT NULL
++            AND e.created_at>=? AND d.user_id=? AND i.status='pending' ''',
++            (user_id, item_id, token, int(time.time())-900, user_id)).fetchone()
++        if not row:
++            return False
++        payload = json.loads(row['payload_json'])
++        payload[row['field']] = json.loads(row['value_json'])
++        connection.execute('UPDATE items SET payload_json=?,updated_at=? WHERE id=?',
++                           (json.dumps(payload, ensure_ascii=False), int(time.time()), item_id))
++        connection.execute('DELETE FROM edit_requests WHERE user_id=?', (user_id,))
++    return True
++
++
+ def reject_item(item_id: str, user_id: int) -> bool:
+     item = get_item(item_id, user_id)
+     if not item:
+@@ -200,9 +276,15 @@ def reject_item(item_id: str, user_id: int) -> bool:
+         return cursor.rowcount == 1
+ 
+ 
+-def claim_publish(item_id: str, user_id: int) -> bool:
++def claim_publish(item_id: str, user_id: int, *, expected_payload: dict | None = None) -> bool:
+     """Atomic one-time claim; a crash leaves 'publishing' for manual inspection."""
+     with _connect() as connection:
++        if expected_payload is not None:
++            connection.execute('BEGIN IMMEDIATE')
++            row = connection.execute('''SELECT i.payload_json FROM items i JOIN drafts d ON d.id=i.draft_id
++                WHERE i.id=? AND d.user_id=? AND i.status='pending' ''', (item_id, user_id)).fetchone()
++            if not row or json.loads(row['payload_json']) != expected_payload:
++                return False
+         cursor = connection.execute("""
+             UPDATE items SET status='publishing',updated_at=?
+             WHERE id=? AND status='pending'
+@@ -232,7 +314,125 @@ def citation_valid(item: dict) -> bool:
+         return True
+     quote = str(item["payload"].get("evidence_quote") or "").strip()
+     timecode = str(item["payload"].get("timecode") or "").strip()
++    if item.get('source_kind') == 'text':
++        return bool(quote and quote in item['approved_text'])
+     return bool(quote and timecode and any(
+         quote in line and timecode in line
+         for line in item["approved_text"].splitlines()
+     ))
++
++
++def set_input_mode(user_id: int, mode: str | None) -> None:
++    if mode not in {None, 'card', 'meeting'}:
++        raise ValueError('Unknown input mode')
++    with _connect() as connection:
++        if mode is None:
++            connection.execute('DELETE FROM input_modes WHERE user_id=?', (user_id,))
++        else:
++            connection.execute('INSERT INTO input_modes VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,created_at=excluded.created_at',
++                               (user_id, mode, int(time.time())))
++
++
++def get_input_mode(user_id: int) -> str | None:
++    with _connect() as connection:
++        row = connection.execute('SELECT mode,created_at FROM input_modes WHERE user_id=?', (user_id,)).fetchone()
++    return row['mode'] if row and time.time() - row['created_at'] < 3600 else None
++
++
++def create_material(user_id: int, source_name: str, kind: str) -> str:
++    material_id, now = _id(), int(time.time())
++    with _connect() as connection:
++        connection.execute('INSERT INTO materials(id,user_id,source_name,kind,created_at,updated_at) VALUES(?,?,?,?,?,?)',
++                           (material_id,user_id,source_name[:255],kind,now,now))
++    return material_id
++
++
++def get_material(material_id: str, user_id: int) -> dict | None:
++    with _connect() as connection:
++        row = connection.execute('''SELECT m.*,
++            (SELECT count(*) FROM items i WHERE i.draft_id=m.draft_id AND i.status='pending') AS pending_count
++            FROM materials m WHERE m.id=? AND m.user_id=?''', (material_id,user_id)).fetchone()
++    return dict(row) if row else None
++
++
++def update_material(material_id: str, user_id: int, **changes) -> bool:
++    allowed = {'status','raw_text','checked_text','policy_hash','duration','cloud_saved','draft_id','protocol_text','failure_stage'}
++    if not changes or set(changes) - allowed:
++        raise ValueError('Unsupported material update')
++    version_changes = 'checked_text' in changes or 'policy_hash' in changes
++    if version_changes:
++        # Invalidate every previous confirmation when the checked version changes.
++        changes.update(generation_state='ready',draft_id=None,protocol_text='')
++    changes['updated_at'] = int(time.time())
++    with _connect() as connection:
++        cursor = connection.execute('UPDATE materials SET ' + ','.join(f'{key}=?' for key in changes) + ' WHERE id=? AND user_id=?'
++                                    + (" AND generation_state!='generating'" if version_changes else ''),
++                                    (*changes.values(),material_id,user_id))
++    return cursor.rowcount == 1
++
++
++def recent_materials(user_id: int, offset: int = 0, limit: int = 8) -> list[dict]:
++    with _connect() as connection:
++        rows = connection.execute('''SELECT m.*,
++            (SELECT count(*) FROM items i WHERE i.draft_id=m.draft_id AND i.status='pending') AS pending_count
++            FROM materials m WHERE m.user_id=? ORDER BY m.created_at DESC,m.rowid DESC LIMIT ? OFFSET ?''',
++                                  (user_id,limit,max(0,offset))).fetchall()
++    return [dict(row) for row in rows]
++
++
++def material_version(item: dict) -> str:
++    return hashlib.sha256((item['checked_text'] + '\0' + (item['policy_hash'] or '')).encode('utf-8')).hexdigest()[:12]
++
++
++def claim_generation(material_id: str, user_id: int, version: str) -> dict | None:
++    """A durable, owner-bound consent and one-time claim for a passed copy."""
++    with _connect() as connection:
++        connection.execute('BEGIN IMMEDIATE')
++        current = connection.execute('SELECT * FROM materials WHERE id=? AND user_id=?',(material_id,user_id)).fetchone()
++        if not current or material_version(dict(current)) != version:
++            return None
++        cursor = connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?
++            WHERE id=? AND user_id=? AND status='passed' AND checked_text!='' AND policy_hash IS NOT NULL
++            AND generation_state='ready'""", (int(time.time()),material_id,user_id))
++        if cursor.rowcount != 1:
++            return None
++        row = connection.execute('SELECT * FROM materials WHERE id=?', (material_id,)).fetchone()
++    return dict(row)
++
++
++def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> None:
++    with _connect() as connection:
++        connection.execute("UPDATE materials SET generation_state='done',draft_id=?,protocol_text=?,updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
++                           (draft_id,protocol,int(time.time()),material_id,user_id))
++
++
++def generation_attention(material_id: str, user_id: int) -> None:
++    with _connect() as connection:
++        connection.execute("UPDATE materials SET generation_state='attention',updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
++                           (int(time.time()),material_id,user_id))
++
++
++def recover_interrupted_materials() -> None:
++    """Do not repeat inference or external writes after a process crash."""
++    with _connect() as connection:
++        connection.execute("UPDATE materials SET status='failed',failure_stage='restart' WHERE status IN ('received','queued','transcribing','checking')")
++        connection.execute("UPDATE materials SET generation_state='attention' WHERE generation_state='generating'")
++
++
++def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None) -> str:
++    ident = _id()
++    with _connect() as connection:
++        connection.execute('DELETE FROM pending_uploads WHERE created_at<?',(int(time.time())-3600,))
++        connection.execute('INSERT INTO pending_uploads(id,user_id,file_id,filename,file_size,created_at) VALUES(?,?,?,?,?,?)',
++                           (ident,user_id,file_id,filename,file_size,int(time.time())))
++    return ident
++
++
++def claim_pending_upload(ident: str, user_id: int) -> dict | None:
++    with _connect() as connection:
++        cursor = connection.execute('UPDATE pending_uploads SET claimed=1 WHERE id=? AND user_id=? AND claimed=0 AND created_at>=?',
++                                    (ident,user_id,int(time.time())-3600))
++        if cursor.rowcount != 1:
++            return None
++        row = connection.execute('SELECT * FROM pending_uploads WHERE id=?',(ident,)).fetchone()
++    return dict(row)
+diff --git "a/\320\236\320\237\320\230\320\241\320\220\320\235\320\230\320\225_\320\237\320\240\320\236\320\225\320\232\320\242\320\220.md" "b/\320\236\320\237\320\230\320\241\320\220\320\235\320\230\320\225_\320\237\320\240\320\236\320\225\320\232\320\242\320\220.md"
+index 6aef3db..5f560de 100644
+--- "a/\320\236\320\237\320\230\320\241\320\220\320\235\320\230\320\225_\320\237\320\240\320\236\320\225\320\232\320\242\320\220.md"
++++ "b/\320\236\320\237\320\230\320\241\320\220\320\235\320\230\320\225_\320\237\320\240\320\236\320\225\320\232\320\242\320\220.md"
+@@ -4,6 +4,8 @@
+ **Назначение документа:** объяснить другу идею, уже работающую часть, техническое устройство и путь до полноценного продукта.  
+ **Область проекта:** сервер Nextcloud и связанный с ним Telegram-бот. Этот файл не содержит паролей, токенов и содержимого встреч.
+ 
++**Дополнение от 10 октября 2026:** новая версия бота подготовлена локально в ветке `codex/telegram-redesign`. В ней есть меню карточек и встреч, черновики из текста/голоса, просмотр материалов по кнопкам, история в SQLite, правки с предварительным просмотром и индивидуальная публикация в Nextcloud. Текущий Whisper — `turbo`; модератор Qwen сохранён по результатам сравнения с K2. На сервер эта версия ещё не установлена. Актуальные требования и границы реализации — в [ТЗ](ТЗ_развития_бота.md), инструкции — в [README бота](tgbot/README.md). Разделы ниже сохраняют описание состояния от 6 октября; их статусы не являются отчётом проверки новой версии.
++
+ ## 1. Идея в двух абзацах
+ 
+ Мы строим рабочее пространство вокруг Nextcloud. В нём должны храниться записи и материалы встреч, расшифровки, статьи базы знаний, задачи на досках и календарные события. Самый простой вход для человека — отправить боту запись встречи или голосовое сообщение. Система сама подготовит текст и черновики дальнейших действий, а человек проверит и подтвердит их.
+diff --git "a/\320\242\320\227_\321\200\320\260\320\267\320\262\320\270\321\202\320\270\321\217_\320\261\320\276\321\202\320\260.md" "b/\320\242\320\227_\321\200\320\260\320\267\320\262\320\270\321\202\320\270\321\217_\320\261\320\276\321\202\320\260.md"
+index 3fab86f..c9402be 100644
+--- "a/\320\242\320\227_\321\200\320\260\320\267\320\262\320\270\321\202\320\270\321\217_\320\261\320\276\321\202\320\260.md"
++++ "b/\320\242\320\227_\321\200\320\260\320\267\320\262\320\270\321\202\320\270\321\217_\320\261\320\276\321\202\320\260.md"
+@@ -1,6 +1,6 @@
+ # Техническое задание на доработку бота для встреч и карточек
+ 
+-Дата: 10 октября 2026 года. Версия: 0.1. Статус: проект требований для реализации.
++Дата: 10 октября 2026 года. Версия: 0.2. Статус: реализация начата; первая часть подготовлена локально.
+ 
+ Цель — сделать бота понятным на телефоне, сократить ожидание и повысить качество русскоязычных результатов. Пользователь выбирает действие, отправляет текст или запись, получает читаемый результат, исправляет его и подтверждает создание объектов. Основные результаты доступны в сообщениях и Nextcloud; скачивание файлов служит дополнительным способом получения материалов.
+ 
+@@ -121,7 +121,7 @@
+ 
+ Для локальной семантической проверки сравнить действующий Qwen3.5 4B Q4, Qwen3.5 2B в сопоставимой квантизации и K2 Horizon 3.7B Q4. Qwen3.5 2B — кандидат для уменьшения затрат, его пригодность должна подтвердиться проверкой русского языка и структуры ответа. Наличие этой модели подтверждают [карточка Qwen](https://huggingface.co/Qwen/Qwen3.5-2B) и [каталог Ollama](https://ollama.com/library/qwen3.5). K2 — альтернативное семейство; [карточка автора](https://huggingface.co/IFM/K2-Horizon-3.7B) не заменяет тесты на данных данного сценария.
+ 
+-В сохранённом корректном `results/k2.json` при анализе было три безопасных примера, без завершённой серии с чувствительными данными. Первые серии в `initial-unconstrained` исключены автором эксперимента из итогового сравнения из-за неверного применения схемы. Эти результаты не позволяют назвать победителя или обещать ускорение. Результаты параллельно выполняющегося эксперимента должны включаться в решение только после завершения и проверки сопоставимости.
++Сравнение завершено на десяти синтетических примерах: медиана полного запроса Qwen — 88,339 с, K2 — 90,379 с; найдены полностью 9/9 и 8/9 чувствительных значений соответственно. У обеих моделей 9/10 примеров прошли требования конвейера; Qwen выбрала ручную проверку на попытке обхода политики, K2 не включила последний символ пароля в цитату. Опасных разрешений и технических ошибок в этом наборе нет. Первые серии в `initial-unconstrained` исключены из итогов из-за неверного применения схемы. Действующий Qwen сохраняется до испытаний меньшего кандидата: подтверждения выигрыша K2 нет. Это проверочный набор, не гарантия качества; общий llama.cpp отделяет сравнение моделей от Ollama, но не измеряет время работающего бота. Полные исходные результаты находятся в `k2-horizon-benchmark/results/` рабочего пространства.
+ 
+ Внешний генератор протокола остаётся отдельным настраиваемым компонентом. Сравниваются полнота решений, отсутствие выдуманных поручений, русский язык, структура, задержка и стоимость. Имя модели берётся из конфигурации; подписи экранов не должны быть привязаны к одной модели. При отсутствии внешнего доступа доступны локальные результаты и ручное создание карточки.
+ 
+@@ -210,6 +210,10 @@
+ 
+ ## Этапы реализации и формат изменений
+ 
++Состояние на 10 октября: в ветке `codex/telegram-redesign` подготовлены меню, карточки из текста/голоса, выбор назначения записи, единый итог встречи, страницы текста, файлы по кнопке, история в SQLite, имена досок/колонок/исполнителей, удобные даты, теги в описании, предварительный просмотр правок и защита от повторных запросов/публикаций. Проверка маршрутов выполняется настоящим Dispatcher aiogram с синтетическими транспортом и Nextcloud. Compose проверяется локально. Установка этой версии и приёмка с телефона на сервере ещё не выполнены.
++
++Свободный смысловой разбор поручений и нескольких задач, словарь правил, выбор новой модели, первоисточник и полный транскрипт в вики, возобновление медиаочереди, запись звонков и дополнительные платформы остаются последующими частями. Текущий быстрый текстовый сценарий сохраняет сообщение целиком и извлекает только явно названные поля без модели; этим не заявляется завершение всего ТЗ.
++
+ | Этап | Содержание | Проверяемый результат |
+ | --- | --- | --- |
+ | 1 | Новое меню, единая встреча, просмотр текста, история, понятные ошибки и карточка из текста | Работающие сценарии с телефона на синтетических данных; пользователь не вводит команды для основных действий |
+-- 
+2.53.0.windows.3
+

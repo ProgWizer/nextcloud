@@ -271,7 +271,9 @@ class DeckPaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, "d:c:5:7:41")
         self.assertIn("Входящие", markup.inline_keyboard[0][0].text)
         self.assertEqual(markup.inline_keyboard[1][0].callback_data, "d:p:5:0")
-        self.assertEqual(markup.inline_keyboard[-1][0].callback_data, "d:back")
+        callbacks = {b.callback_data for row in markup.inline_keyboard for b in row}
+        self.assertIn('d:back', callbacks)
+        self.assertIn('m:home', callbacks)
 
     async def test_board_picker_has_navigation_after_first_thirty(self):
         message = type("FakeMessage", (), {"answer": AsyncMock()})()

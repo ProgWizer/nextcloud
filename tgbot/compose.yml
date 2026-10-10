@@ -25,7 +25,7 @@ services:
       - path: .env
         required: false
     environment:
-      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3
+      ASR_MODEL: gigaam-v3-e2e-rnnt
       ASR_MODEL_DIR: /asr-models
       ASR_CPU_THREADS: ${ASR_CPU_THREADS:-1}
       ASR_MAX_SPEECH_SECONDS: ${ASR_MAX_SPEECH_SECONDS:-25}
@@ -39,6 +39,7 @@ services:
       NEXTCLOUD_POLICY_FILE: ${NEXTCLOUD_POLICY_FILE:-Политика проверки.md}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://nextcloud-moderator:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b-q4_K_M}
+      OLLAMA_DRAFT_NUM_PREDICT: ${OLLAMA_DRAFT_NUM_PREDICT:-0}
       NEXTCLOUD_OWNER_USER: ${NEXTCLOUD_OWNER_USER:-admin}
     healthcheck:
       test: ["CMD", "python", "/app/healthcheck.py"]
@@ -58,7 +59,7 @@ services:
     tmpfs:
       - /tmp:size=1g
     volumes:
-      - parakeet_models:/asr-models
+      - gigaam_models:/asr-models
       - telegram_bot_api_data:/var/lib/telegram-bot-api:ro
       - review_state:/state
     networks:
@@ -96,6 +97,7 @@ services:
       - no-new-privileges:true
 
 volumes:
+  gigaam_models:
   parakeet_models:
   whisper_models:
   telegram_bot_api_data:

@@ -61,7 +61,9 @@ def _check_state() -> None:
 
 def _check_asr() -> None:
     from pathlib import Path
-    from asr_models import check_models
+    from asr_models import MODEL_NAME, check_models
+    if os.getenv("ASR_MODEL", MODEL_NAME) != MODEL_NAME:
+        raise RuntimeError
     check_models(Path(os.getenv("ASR_MODEL_DIR", "/asr-models")))
 
 

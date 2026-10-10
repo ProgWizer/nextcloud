@@ -1,0 +1,71 @@
+{
+  "text_files_checked": 1117,
+  "python_files_parsed": 487,
+  "newlines_normalized": 2,
+  "findings": [],
+  "reviewed_test_fixtures": [
+    {
+      "path": "work-archive/2026-10-11/mtp-benchmark/build_candidate.py",
+      "classification": "synthetic-benchmark-secret",
+      "line": 97
+    },
+    {
+      "path": "work-archive/2026-10-11/nextcloud-server-46/main-verification-fe9d3e9/nextcloud-main/synthetic-russian-test.wav",
+      "classification": "historical-synthetic-speech-fixture",
+      "duration_seconds": 10.282947845804989,
+      "sha256": "c2d910d32a530c7e786f478f3b351a31088a3fb5cf961260b6430233227ff729"
+    }
+  ],
+  "speech_result_text_fields": [
+    {
+      "path": "work-archive/2026-10-11/gigaam-benchmark/results/gigaam-fp32.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/gigaam-benchmark/results/gigaam-int8.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/gigaam-benchmark/results/gigaam-int8.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/gigaam-benchmark/results/parakeet.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/parakeet.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/parakeet.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/summary.json",
+      "key": ".parakeet.runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/summary.json",
+      "key": ".parakeet.runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/summary.json",
+      "key": ".whisper.runs[].text_sha256",
+      "length": 64
+    },
+    {
+      "path": "work-archive/2026-10-11/parakeet-benchmark/results/whisper.json",
+      "key": ".runs[].text_sha256",
+      "length": 64
+    }
+  ]
+}

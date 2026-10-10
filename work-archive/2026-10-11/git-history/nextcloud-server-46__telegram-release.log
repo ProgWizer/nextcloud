@@ -1,0 +1,235 @@
+commit 983ede65a271e4814445373c97694706dc0629a0
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 16:53:51 2026 +0300
+Commit:     Adriana-ML-eng <faust2355678@gmail.com>
+CommitDate: Sat Oct 10 16:53:51 2026 +0300
+
+    Keep configured size limit in stored-recording download
+
+ tgbot/bot.py            | 4 ++--
+ tgbot/workflow_store.py | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+commit a41ec0fbe0379aa3c20b7c2bebcd23951f77eb1a
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 16:51:34 2026 +0300
+Commit:     Adriana-ML-eng <faust2355678@gmail.com>
+CommitDate: Sat Oct 10 16:51:34 2026 +0300
+
+    Integrate phone workflows with deployed Nextcloud bot capabilities
+
+ AGENTS.md                    |   8 +-
+ README.md                    |   4 +
+ scripts/deploy.sh            |  10 +-
+ tgbot/.env.example           |   8 +
+ tgbot/AGENTS.md              |  25 +++
+ tgbot/Dockerfile             |   2 +-
+ tgbot/README.md              |  19 +-
+ tgbot/bot.py                 | 488 +++----------------------------------------
+ tgbot/card_draft.py          |  31 +++
+ tgbot/compose.fast.yml       |   9 +
+ tgbot/compose.yml            |  19 +-
+ tgbot/intake.py              | 397 +++++++++++++++++++++++++++++++++++
+ tgbot/material_ui.py         | 284 +++++++++++++++++++++++++
+ tgbot/moderation.py          |  24 +++
+ tgbot/nextcloud_objects.py   |   7 +-
+ tgbot/review_ui.py           | 210 ++++++++++++++-----
+ tgbot/test_materials.py      | 241 +++++++++++++++++++++
+ tgbot/test_media_pipeline.py | 100 +++++++--
+ tgbot/test_phone_flow.py     | 110 ++++++++++
+ tgbot/test_transcription.py  |  58 +++++
+ tgbot/transcription.py       |  68 ++++++
+ tgbot/workflow_store.py      | 222 +++++++++++++++++++-
+ ОПИСАНИЕ_ПРОЕКТА.md          |   2 +
+ ТЗ_развития_бота.md          |  12 +-
+ 24 files changed, 1807 insertions(+), 551 deletions(-)
+
+commit c89b90f9e2c97b8e744567f2e69462acb770ec93
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 16:40:10 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 16:40:10 2026 +0300
+
+    Add requirements and media test baseline for UI integration
+
+ tgbot/test_media_pipeline.py |  88 +++++++++++++++
+ ТЗ_развития_бота.md          | 247 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 335 insertions(+)
+
+commit 3bad4682205a595e4bf06e6bd01ff3b5b144985e
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 16:39:54 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 16:39:54 2026 +0300
+
+    Snapshot currently deployed bot before UI integration
+
+ .gitattributes                       |   5 +
+ AGENTS.md                            |  47 ++++-
+ README.md                            |  30 ++-
+ docker-compose.yml                   |   3 +-
+ scripts/deploy.sh                    |  55 ++++++
+ tgbot/.dockerignore                  |  22 +++
+ tgbot/.env.example                   |   4 +-
+ tgbot/Dockerfile                     |   2 +-
+ tgbot/README.md                      |  53 +++++-
+ tgbot/bot.py                         | 267 ++++++++++++++++++++++++---
+ tgbot/compose.yml                    |  13 +-
+ tgbot/configure_access.py            | 100 ++++++++++
+ tgbot/healthcheck.py                 |  78 ++++++++
+ tgbot/nextcloud_objects.py           | 346 ++++++++++++++++++++++++++++++++---
+ tgbot/openai_pipeline.py             |  14 +-
+ tgbot/review_ui.py                   | 331 +++++++++++++++++++++++++++++++--
+ tgbot/smoke_nextcloud_integration.py | 135 ++++++++++++++
+ tgbot/test_workflow.py               | 181 +++++++++++++++++-
+ tgbot/workflow_store.py              |  70 +++++--
+ ГОТОВНОСТЬ_К_ПРОДУ.txt               |  83 +++++++++
+ ПЛАН_ПРОДУКТА.md                     |  58 +++++-
+ 21 files changed, 1794 insertions(+), 103 deletions(-)
+
+commit b0ae7bb3c65dae3bc91c611b33dd28f85f71e534
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 16:23:44 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 16:23:44 2026 +0300
+
+    Redesign Telegram intake, material history and card review
+
+ .gitattributes               |   5 +
+ AGENTS.md                    |  12 +-
+ README.md                    |   3 +-
+ tgbot/.env.example           |   8 +
+ tgbot/AGENTS.md              |  25 ++++
+ tgbot/Dockerfile             |   2 +-
+ tgbot/README.md              |  38 ++++-
+ tgbot/bot.py                 | 316 ++-------------------------------------
+ tgbot/card_draft.py          |  31 ++++
+ tgbot/compose.yml            |  20 +--
+ tgbot/intake.py              | 344 +++++++++++++++++++++++++++++++++++++++++++
+ tgbot/material_ui.py         | 275 ++++++++++++++++++++++++++++++++++
+ tgbot/nextcloud_objects.py   |   7 +-
+ tgbot/openai_pipeline.py     |   2 +-
+ tgbot/review_ui.py           | 186 +++++++++++++++++++----
+ tgbot/test_materials.py      | 241 ++++++++++++++++++++++++++++++
+ tgbot/test_media_pipeline.py |  66 +++++++--
+ tgbot/test_phone_flow.py     | 100 +++++++++++++
+ tgbot/workflow_store.py      | 216 ++++++++++++++++++++++++++-
+ ОПИСАНИЕ_ПРОЕКТА.md          |   2 +
+ ТЗ_развития_бота.md          |   8 +-
+ 21 files changed, 1522 insertions(+), 385 deletions(-)
+
+commit 0dc9a9d6f483155e08204882cdd04fc8bcef97c9
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 15:53:59 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 15:53:59 2026 +0300
+
+    Snapshot existing bot before Telegram redesign
+
+ .env.example                  |   4 +
+ .gitignore                    |  48 ++++
+ AGENTS.md                     |  95 ++++++++
+ README.md                     |  40 ++++
+ docker-compose.yml            |  81 +++++++
+ tgbot/.env.example            |  34 +++
+ tgbot/.gitignore              |   5 +
+ tgbot/Dockerfile              |  17 ++
+ tgbot/README.md               |  95 ++++++++
+ tgbot/bot.py                  | 520 ++++++++++++++++++++++++++++++++++++++++
+ tgbot/compose.fast.yml        |   9 +
+ tgbot/compose.yml             | 101 ++++++++
+ tgbot/moderation.py           | 324 +++++++++++++++++++++++++
+ tgbot/moderation_policy.md    |  24 ++
+ tgbot/nextcloud_objects.py    | 313 ++++++++++++++++++++++++
+ tgbot/openai_pipeline.py      | 240 +++++++++++++++++++
+ tgbot/requirements.txt        |   4 +
+ tgbot/review_ui.py            | 541 ++++++++++++++++++++++++++++++++++++++++++
+ tgbot/test_media_pipeline.py  |  88 +++++++
+ tgbot/test_moderation.py      |  45 ++++
+ tgbot/test_openai_pipeline.py |  37 +++
+ tgbot/test_transcription.py   |  58 +++++
+ tgbot/test_workflow.py        |  68 ++++++
+ tgbot/transcription.py        |  68 ++++++
+ tgbot/workflow_store.py       | 238 +++++++++++++++++++
+ ОПИСАНИЕ_ПРОЕКТА.md           | 285 ++++++++++++++++++++++
+ ТЗ_развития_бота.md           | 247 +++++++++++++++++++
+ 27 files changed, 3629 insertions(+)
+
+commit bfc3049241c440a124ecf8529fbb4cf5c855ebf7
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Thu Oct 8 21:05:09 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Thu Oct 8 21:05:09 2026 +0300
+
+    Improve task request and review UX
+
+ AGENTS.md                  |   6 +-
+ README.md                  |   2 +-
+ tgbot/README.md            |  14 ++--
+ tgbot/bot.py               | 170 +++++++++++++++++++++++----------------------
+ tgbot/moderation.py        |  14 ++--
+ tgbot/nextcloud_objects.py |  46 +++++++++++-
+ tgbot/openai_pipeline.py   |   7 +-
+ tgbot/review_ui.py         | 137 +++++++++++++++++++++++++++++++-----
+ tgbot/test_moderation.py   |   2 +-
+ tgbot/test_workflow.py     |  49 +++++++++++++
+ tgbot/workflow_store.py    |   3 +
+ ПЛАН_ПРОДУКТА.md           |  14 ++--
+ 12 files changed, 337 insertions(+), 127 deletions(-)
+
+commit 91b5f0342d9dae756388c15a875f33dc1e600e16
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Thu Oct 8 01:21:02 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Thu Oct 8 01:21:02 2026 +0300
+
+    Build reviewed meeting pipeline with durable approvals
+
+ .gitignore                 |   1 +
+ AGENTS.md                  |  15 ++
+ README.md                  |   3 +-
+ tgbot/.env.example         |   1 +
+ tgbot/README.md            |  36 ++---
+ tgbot/bot.py               | 336 ++++++++++++++++++++++++++-------------------
+ tgbot/compose.yml          |   2 +-
+ tgbot/moderation.py        |  18 +++
+ tgbot/nextcloud_objects.py |  11 +-
+ tgbot/openai_pipeline.py   |  22 ++-
+ tgbot/review_ui.py         |  11 +-
+ tgbot/test_moderation.py   |  13 +-
+ tgbot/test_workflow.py     |   9 ++
+ tgbot/workflow_store.py    |  44 ++++++
+ ПЛАН_ПРОДУКТА.md           |  51 +++++++
+ 15 files changed, 404 insertions(+), 169 deletions(-)
+
+commit 825c0162282cf8ff3eb4468e66b7e9304ed0e0e4
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Tue Oct 6 22:57:33 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Tue Oct 6 22:57:33 2026 +0300
+
+    Initial Nextcloud server and meeting bot project
+
+ .env.example                  |   4 +
+ .gitignore                    |  48 ++++
+ AGENTS.md                     |  86 +++++++
+ README.md                     |  40 ++++
+ docker-compose.yml            |  81 +++++++
+ tgbot/.env.example            |  31 +++
+ tgbot/.gitignore              |   5 +
+ tgbot/Dockerfile              |  17 ++
+ tgbot/README.md               |  72 ++++++
+ tgbot/bot.py                  | 518 ++++++++++++++++++++++++++++++++++++++++
+ tgbot/compose.yml             | 100 ++++++++
+ tgbot/moderation.py           | 300 +++++++++++++++++++++++
+ tgbot/moderation_policy.md    |  24 ++
+ tgbot/nextcloud_objects.py    | 313 ++++++++++++++++++++++++
+ tgbot/openai_pipeline.py      | 240 +++++++++++++++++++
+ tgbot/requirements.txt        |   4 +
+ tgbot/review_ui.py            | 541 ++++++++++++++++++++++++++++++++++++++++++
+ tgbot/test_moderation.py      |  45 ++++
+ tgbot/test_openai_pipeline.py |  37 +++
+ tgbot/test_workflow.py        |  68 ++++++
+ tgbot/workflow_store.py       | 238 +++++++++++++++++++
+ ОПИСАНИЕ_ПРОЕКТА.md           | 285 ++++++++++++++++++++++
+ 22 files changed, 3097 insertions(+)

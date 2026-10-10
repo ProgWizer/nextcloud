@@ -1,0 +1,13 @@
+{
+  "utc": "2026-10-10T16:17:22Z",
+  "case_count": 8,
+  "memory_current_bytes": 7464267776,
+  "memory_events": {
+    "low": 0,
+    "high": 0,
+    "max": 7639,
+    "oom": 0,
+    "oom_kill": 0,
+    "oom_group_kill": 0
+  }
+}

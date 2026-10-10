@@ -22,19 +22,20 @@ _deck_edit_requests: dict[int, dict] = {}
 FIELDS = {
     "task": {
         "title": "Название", "description": "Описание", "due_date": "Срок", "tags": "Теги",
-        "evidence_quote": "Цитата", "timecode": "Таймкод", "clarification": "Уточнение",
+        "evidence_quote": "Цитата", "clarification": "Уточнение",
         "keywords": "Ключевые слова",
     },
     "wiki": {"title": "Заголовок", "body": "Текст статьи"},
     "event": {
         "title": "Название", "details": "Описание", "start": "Начало",
-        "end": "Конец", "evidence_quote": "Цитата", "timecode": "Таймкод",
+        "end": "Конец", "evidence_quote": "Цитата",
     },
 }
 SPECIAL_INPUTS = {
     "_create_board": "Название новой доски",
     "_create_stack": "Название новой колонки",
     "_assignee_custom": "Имя ответственного",
+    "_create_collective": "Название нового раздела Wiki",
 }
 KIND_LABELS = {"task": "Задача Deck", "wiki": "Статья базы знаний (Collectives)", "event": "Встреча Calendar"}
 STATUS_LABELS = {
@@ -51,6 +52,8 @@ def _button(label: str, data: str) -> InlineKeyboardButton:
 
 
 def _markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    if not any(b.callback_data == 'm:home' for row in rows for b in row):
+        rows = rows + [[button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -66,6 +69,7 @@ def _updated_clarification(payload: dict, field: str) -> str | None:
     if not text:
         return None
     if field == "due_date":
+        text = re.sub(r'\s*Уточните дату через кнопку «Срок»\.?', '', text, flags=re.IGNORECASE)
         match = re.search(r"(?:и\s+)?выберите\s+доску.*$", text, flags=re.IGNORECASE)
         return match.group(0).capitalize() if match else None
     if field == "board":
@@ -74,12 +78,29 @@ def _updated_clarification(payload: dict, field: str) -> str | None:
     return text
 
 
+def _task_date_error(item: dict) -> str | None:
+    payload = item['payload']
+    if payload.get('due_date_error'):
+        return str(payload['due_date_error'])
+    # Older local drafts could have lost an explicitly supplied date. Require
+    # confirmation without overwriting a deliberate date removal or published data.
+    if not payload.get('due_date') and payload.get('due_date_origin') != 'user' and item.get('source_kind') in {'text','voice'}:
+        from card_draft import draft_from_text
+        try:
+            parsed = draft_from_text(str(payload.get('description') or ''))['tasks'][0]
+        except ValueError:
+            return None
+        if parsed.get('due_date_input') is not None:
+            return f'В исходном тексте указан срок «{parsed["due_date_input"]}». Подтвердите дату: «Изменить поля карточки» → «Срок».'
+    return None
+
+
 def _item_text(item: dict) -> str:
     payload = item["payload"]
     source_name = str(item["source_name"])
     source_label = "Письменное поручение" if source_name.startswith("Текстовая задача ") else source_name
     lines = [
-        f"{KIND_LABELS[item['kind']]} · {STATUS_LABELS[item['status']]}",
+        f"{KIND_LABELS[item['kind']]} · {'Удалено' if item.get('deleted_at') else STATUS_LABELS[item['status']]}",
         f"Источник: {source_label}",
         "",
     ]
@@ -94,8 +115,25 @@ def _item_text(item: dict) -> str:
             f"Теги: {', '.join(payload.get('tags') or []) or 'Не указаны'}",
             "Пометка: создано ИИ",
             f"Ключевые слова: {', '.join(payload.get('keywords') or []) or 'нет'}",
-            f"Уточнить: {_short(payload.get('clarification'))}",
         ]
+        if item['status'] == 'pending':
+            instructions = []
+            if not payload.get('board_id') or not payload.get('stack_id'):
+                instructions.append('Выберите доску и колонку.')
+            if not payload.get('assignee_resolved'):
+                instructions.append('Выберите аккаунт исполнителя или сохраните имя через «Другой человек».')
+            date_error = _task_date_error(item)
+            if date_error:
+                instructions.append(date_error)
+            old_local = item.get('source_kind') in {'text','voice'} and str(payload.get('clarification') or '').startswith('Проверьте текст и выберите доску и колонку.')
+            if payload.get('draft_origin') != 'local' and not old_local and payload.get('clarification'):
+                instructions.append(str(payload['clarification']))
+            if instructions:
+                lines.append('Уточнить: ' + ' '.join(instructions))
+        requested = str(payload.get('assignee') or '').strip()
+        selected = str(payload.get('assignee_custom') or payload.get('assignee_name') or '').strip()
+        if requested and selected and requested.casefold() != selected.casefold():
+            lines.append(f'Исполнитель в исходном тексте: {requested}. Выбран: {selected}.')
     elif item["kind"] == "wiki":
         lines += [
             f"Заголовок: {_short(payload.get('title'), 250)}",
@@ -115,10 +153,10 @@ def _item_text(item: dict) -> str:
         timecode = payload.get('timecode')
         lines += [
             f"Основание: «{_short(payload.get('evidence_quote'))}»" + (f" ({timecode})" if timecode else ''),
-            "Основание проверено." if store.citation_valid(item)
+            "Цитата найдена в исходном тексте." if store.citation_valid(item)
             else "⚠️ Основание не совпадает с исходным текстом. Исправьте перед созданием.",
         ]
-    if item["resource_url"]:
+    if item["resource_url"] and not item.get('deleted_at'):
         lines.append(f"Ссылка: {item['resource_url']}")
     if item["error_hint"]:
         lines.append(f"Проверка: {item['error_hint']}")
@@ -131,9 +169,10 @@ def _display_date(value) -> str:
     try:
         parsed = datetime.fromisoformat(str(value).replace('Z','+00:00'))
         if len(str(value)) == 10:
-            zone = os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')
-            return parsed.strftime('%d.%m.%Y') + (' · Москва' if zone == 'Europe/Moscow' else f' · {zone}')
-        return parsed.strftime('%d.%m.%Y %H:%M %z')
+            return parsed.strftime('%d.%m.%Y') + ' · Москва'
+        zone = ZoneInfo('Europe/Moscow')
+        parsed = parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed.astimezone(zone)
+        return parsed.strftime('%d.%m.%Y %H:%M') + ' · Москва'
     except ValueError:
         return str(value)
 
@@ -141,31 +180,63 @@ def _display_date(value) -> str:
 def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     if item["status"] != "pending":
         rows = []
-        if item.get('resource_url'):
-            rows.append([InlineKeyboardButton(text='Открыть результат',url=item['resource_url'])])
+        if item.get('resource_url') and not item.get('deleted_at'):
+            rows.append([InlineKeyboardButton(text='Открыть результат',url=item['resource_url'].split(' (UID:', 1)[0])])
+        if item['status'] == 'done' and not item.get('deleted_at'):
+            rows.append([button('Удалить созданный объект', f'o:item:{item["id"]}')])
         rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
         return _markup(rows)
     item_id = item["id"]
     rows: list[list[InlineKeyboardButton]] = []
     if item["kind"] == "task":
         rows.append([_button("Выбрать доску и колонку", f"r:boards:{item_id}")])
-        if item["payload"].get("board_id"):
-            rows.append([_button("Создать колонку на этой доске", f"r:newstack:{item_id}")])
         rows.append([_button("Выбрать исполнителя", f"r:users:{item_id}")])
     elif item["kind"] == "wiki":
         rows.append([_button("Выбрать раздел Wiki", f"r:collectives:{item_id}")])
+        rows.append([_button('Читать весь текст статьи', f'r:body:{item_id}:0')])
     else:
         rows.append([_button("Выбрать календарь", f"r:calendars:{item_id}")])
-    rows.append([_button("Изменить текст или дату", f"r:edit:{item_id}")])
+    edit_label = {'task': 'Изменить поля карточки', 'wiki': 'Изменить заголовок или текст',
+                  'event': 'Изменить текст или дату'}[item['kind']]
+    rows.append([_button(edit_label, f"r:edit:{item_id}")])
     rows.append([_button("↩ Назад к списку предложений", f"r:list:{item['draft_id']}")])
-    if item['kind'] == 'task':
-        rows.append([_button('Срок',f'r:dates:{item_id}')])
     rows.append([
         _button("Создать в Nextcloud", f"r:publish:{item_id}"),
         _button("Отклонить", f"r:reject:{item_id}"),
     ])
     rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
     return _markup(rows)
+
+
+async def _resolve_assignee(item: dict, user_id: int) -> dict:
+    payload = item['payload']
+    if (item['kind'] != 'task' or item['status'] != 'pending'
+            or payload.get('assignee_resolved') or not payload.get('board_id')):
+        return item
+    normalize = lambda value: ' '.join(str(value or '').split()).casefold()
+    requested = normalize(payload.get('assignee'))
+    if not requested:
+        return item
+    try:
+        users = await nc.list_board_users(int(payload['board_id']))
+    except nc.NextcloudError:
+        return item
+    matches = {str(u['uid']): u for u in users if u.get('uid') and normalize(u['uid']) == requested}
+    if not matches:
+        matches = {str(u['uid']): u for u in users if u.get('uid')
+                   and normalize(u.get('displayname') or u.get('displayName')) == requested}
+    if len(matches) != 1:
+        return item
+    # A response arriving after a manual edit must not replace that edit.
+    current = store.get_item(item['id'], user_id)
+    if not current or current['payload'] != payload:
+        return item
+    uid, user = next(iter(matches.items()))
+    changes = {'assignee_uid': uid, 'assignee_name': user.get('displayname') or user.get('displayName') or uid,
+               'assignee_custom': None, 'assignee_resolved': True}
+    if not store.change_payload(item['id'], user_id, changes):
+        return item
+    return store.get_item(item['id'], user_id)
 
 
 async def send_review_intro(message: Message, draft_id: str, user_id: int,
@@ -175,6 +246,7 @@ async def send_review_intro(message: Message, draft_id: str, user_id: int,
         await message.answer("Обработка завершена. Явных задач, статьи или встреч для подтверждения не найдено.")
         return
     if len(items) == 1:
+        items[0] = await _resolve_assignee(items[0], user_id)
         await message.answer(_item_text(items[0]),reply_markup=_item_buttons(items[0]),parse_mode=None)
         return
     await message.answer(
@@ -204,6 +276,7 @@ async def _show(query: CallbackQuery, item_id: str) -> None:
         await query.answer("Предложение недоступно", show_alert=True)
         return
     await query.answer()
+    item = await _resolve_assignee(item, query.from_user.id)
     await query.message.answer(_item_text(item), reply_markup=_item_buttons(item))
 
 
@@ -235,13 +308,13 @@ async def _show_deck_boards(message: Message, page: int) -> None:
     try:
         boards = await nc.list_boards()
         if not boards:
-            await message.answer("Доступных досок пока нет.")
+            await message.answer("Доступных досок пока нет. Создайте карточку и выберите новую доску либо проверьте права с администратором.", reply_markup=markup([[button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]]))
             return
         total_pages = max(1, (len(boards) + DECK_BOARDS_PER_PAGE - 1) // DECK_BOARDS_PER_PAGE)
         page = min(max(0, page), total_pages - 1)
         start = page * DECK_BOARDS_PER_PAGE
         visible = boards[start:start + DECK_BOARDS_PER_PAGE]
-        rows = [[_button(f"{str(board.get('title') or 'Без названия')} (ID {board['id']})",
+        rows = [[_button(str(board.get('title') or 'Без названия'),
                          f"d:b:{int(board['id'])}")] for board in visible]
         navigation = []
         if page:
@@ -250,6 +323,7 @@ async def _show_deck_boards(message: Message, page: int) -> None:
             navigation.append(_button("Дальше →", f"d:bp:{page + 1}"))
         if navigation:
             rows.append(navigation)
+        rows.append([button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')])
         await message.answer(
             f"Выберите доску Deck для просмотра и редактирования карточек. Страница {page + 1} из {total_pages}.",
             reply_markup=_markup(rows),
@@ -319,7 +393,9 @@ async def _show_deck_card(message: Message, board_id: int, stack_id: int, card_i
         [_button("Изменить название", f"d:e:{board_id}:{stack_id}:{card_id}:title")],
         [_button("Изменить описание", f"d:e:{board_id}:{stack_id}:{card_id}:description")],
         [_button("Изменить срок", f"d:e:{board_id}:{stack_id}:{card_id}:duedate")],
+        [_button('Удалить карточку', f'o:deck:{board_id}:{stack_id}:{card_id}')],
         [_button("↩ Назад к карточкам", f"d:l:{board_id}")],
+        [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')],
     ]
     await message.answer(body, reply_markup=_markup(rows))
 
@@ -453,6 +529,32 @@ async def item_callback(query: CallbackQuery) -> None:
     await _show(query, query.data.split(":", 2)[2])
 
 
+@router.callback_query(F.data.startswith('r:body:'))
+async def article_body_callback(query: CallbackQuery) -> None:
+    parts = query.data.split(':')
+    item = _owned(query, parts[2]) if len(parts) == 4 else None
+    if not item or item['kind'] != 'wiki' or not query.message:
+        await query.answer('Статья недоступна.', show_alert=True)
+        return
+    from material_ui import pages
+    chunks = pages(str(item['payload'].get('body') or ''))
+    try:
+        index = max(0, min(int(parts[3]), len(chunks) - 1))
+    except ValueError:
+        await query.answer('Откройте статью заново.')
+        return
+    await query.answer()
+    row = []
+    if index:
+        row.append(_button('Назад', f'r:body:{item["id"]}:{index - 1}'))
+    if index + 1 < len(chunks):
+        row.append(_button('Далее', f'r:body:{item["id"]}:{index + 1}'))
+    rows = [row] if row else []
+    rows.append([_button('К статье', f'r:item:{item["id"]}')])
+    await query.message.answer(f'Статья · страница {index + 1} из {len(chunks)}\n\n{chunks[index]}',
+                               reply_markup=_markup(rows), parse_mode=None)
+
+
 @router.callback_query(F.data.startswith("r:edit:"))
 async def edit_callback(query: CallbackQuery) -> None:
     item_id = query.data.split(":", 2)[2]
@@ -461,7 +563,7 @@ async def edit_callback(query: CallbackQuery) -> None:
         await query.answer("Это предложение нельзя редактировать", show_alert=True)
         return
     await query.answer()
-    rows = [[_button(label, f"r:field:{item_id}:{field}")]
+    rows = [[_button(label, f"r:dates:{item_id}" if field == 'due_date' else f"r:field:{item_id}:{field}")]
             for field, label in FIELDS[item["kind"]].items()]
     rows.append([_button("↩ Назад к предложению", f"r:item:{item_id}")])
     await query.message.answer("Что изменить?", reply_markup=_markup(rows))
@@ -479,7 +581,7 @@ async def dates_callback(query: CallbackQuery) -> None:
     rows = [[_button('Сегодня',f'r:date:{item_id}:{today.isoformat()}'),
              _button('Завтра',f'r:date:{item_id}:{(today+timedelta(days=1)).isoformat()}')],
             [_button('Без срока',f'r:date:{item_id}:none'),_button('Другая дата',f'r:field:{item_id}:due_date')],
-            [_button('Назад',f'r:item:{item_id}')]]
+            [_button('Назад',f'r:edit:{item_id}')]]
     await query.message.answer('Выберите срок. В карточке будет показана полная дата.',reply_markup=_markup(rows))
 
 
@@ -495,7 +597,8 @@ async def date_callback(query: CallbackQuery) -> None:
     except (TypeError,ValueError):
         await query.answer('Дата недоступна.',show_alert=True)
         return
-    store.change_payload(item_id,query.from_user.id,{'due_date':due,'due_date_origin':'user'})
+    store.change_payload(item_id,query.from_user.id,{'due_date':due,'due_date_origin':'user',
+                                                  'clarification':_updated_clarification(item['payload'],'due_date')})
     store.clear_edit_request(query.from_user.id)
     await query.answer('Срок сохранён.')
     changed = store.get_item(item_id,query.from_user.id)
@@ -513,9 +616,9 @@ async def field_callback(query: CallbackQuery) -> None:
     await query.answer()
     hint = ""
     if field in {"start", "end"}:
-        hint = " Например: 15.10.2026 в 14:00 или 2026-10-15T14:00+03:00."
+        hint = " Например: 15.10.2026 в 14:00. Время московское."
     elif field == "due_date":
-        hint = " Например: 15.10.2026, завтра в 13:00 или 2026-10-15T18:00+03:00; '-' убирает срок."
+        hint = " Например: 15.10.2026 или завтра в 13:00. Время московское; '-' убирает срок."
     elif field == "keywords":
         hint = " Укажите слова через запятую; '-' очищает список."
     elif field == "tags":
@@ -552,7 +655,9 @@ async def edited_text_handler(message: Message) -> None:
                 changes = {"title": value}
             else:
                 changes = {"description": value}
-            await nc.update_card(deck_request["board_id"], deck_request["stack_id"], card, changes)
+            from object_actions import deck_resource, stage_deck_edit
+            await stage_deck_edit(message, message.from_user.id,
+                                  deck_resource(deck_request['board_id'], deck_request['stack_id'], deck_request['card_id']), changes)
         except (ValueError, nc.NextcloudError) as exc:
             _deck_edit_requests[message.from_user.id] = deck_request
             await message.answer(f"Не удалось изменить карточку: {exc}")
@@ -562,8 +667,6 @@ async def edited_text_handler(message: Message) -> None:
             _deck_edit_requests[message.from_user.id] = deck_request
             await message.answer("Не удалось изменить карточку. Проверьте права на доске и попробуйте снова.")
             return
-        await message.answer("Карточка обновлена.")
-        await _show_deck_card(message, deck_request["board_id"], deck_request["stack_id"], deck_request["card_id"])
         return
     request = store.get_edit_request(message.from_user.id)
     if not request:
@@ -573,10 +676,35 @@ async def edited_text_handler(message: Message) -> None:
         store.clear_edit_request(message.from_user.id)
         await message.answer("Это предложение уже недоступно для изменения.")
         return
+    if request['field'] not in FIELDS[item['kind']] and request['field'] not in SPECIAL_INPUTS:
+        store.clear_edit_request(message.from_user.id)
+        await message.answer('Поле больше не редактируется. Откройте актуальный редактор.', reply_markup=_item_buttons(item))
+        return
     value = (message.text or "").strip()
     limit = 255 if request['field'] == 'title' else (12_000 if request['field'] in {'body', 'description'} else 1_000)
     if not value or len(value) > limit:
         await message.answer("Значение пустое или слишком длинное. Пришлите более короткий текст.")
+        return
+    if request['field'] == '_create_collective':
+        if len(value) > 100:
+            await message.answer('Название раздела должно быть не длиннее 100 символов.')
+            return
+        token = store.stage_edit_value(message.from_user.id, item['id'], value)
+        await message.answer(f'Создать раздел Wiki «{value}»?\nСтатья будет создана после отдельного подтверждения.',
+            reply_markup=_markup([[_button('Создать раздел', f'r:createwiki:{item["id"]}:{token}')],
+                                  [_button('Отменить', f'r:cancel:{item["id"]}')]]), parse_mode=None)
+        return
+    if request['field'] in {'_create_board', '_create_stack'}:
+        if len(value) > 100:
+            await message.answer('Используйте не более 100 символов.')
+            return
+        kind = 'board' if request['field'] == '_create_board' else 'stack'
+        preview = {'name': value, 'board_id': item['payload'].get('board_id')}
+        token = store.stage_edit_value(message.from_user.id, item['id'], preview)
+        noun = 'доску' if kind == 'board' else 'колонку'
+        await message.answer(f'Создать {noun} «{value}»?\nКарточка будет создана после отдельного подтверждения.',
+            reply_markup=_markup([[_button('Создать', f'r:createdest:{item["id"]}:{token}:{kind}')],
+                                  [_button('Отменить', f'r:cancel:{item["id"]}')]]), parse_mode=None)
         return
     if request["field"] in SPECIAL_INPUTS:
         if len(value) > 100:
@@ -628,7 +756,7 @@ async def edited_text_handler(message: Message) -> None:
             try:
                 value = nc.normalise_due_date(value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
             except (ValueError, TypeError):
-                await message.answer("Укажите срок, например 15.10.2026, завтра в 13:00 или 2026-10-15T18:00+03:00.")
+                await message.answer("Укажите срок, например 15.10.2026 или завтра в 13:00. Время московское.")
                 return
     if request["field"] == "keywords":
         value = [] if value == "-" else [part.strip() for part in value.split(",") if part.strip()]
@@ -640,7 +768,7 @@ async def edited_text_handler(message: Message) -> None:
             parsed = nc.parse_event_time(value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
             value = parsed.isoformat(timespec="minutes")
         except (ValueError, TypeError):
-            await message.answer("Укажите дату и время, например 15.10.2026 в 14:00 или 2026-10-15T14:00+03:00.")
+            await message.answer("Укажите дату и время, например 15.10.2026 в 14:00. Время московское.")
             return
     if request['field'] == 'tags':
         value = [] if value == '-' else list(dict.fromkeys(tag.strip().lstrip('#') for tag in value.split(',') if tag.strip().lstrip('#')))
@@ -667,6 +795,10 @@ async def save_edit_callback(query: CallbackQuery) -> None:
         await query.answer('Правка недоступна.', show_alert=True)
         return
     request = store.get_edit_request(query.from_user.id)
+    if request and request['item_id'] == parts[2] and request['field'] == 'timecode':
+        store.clear_edit_request(query.from_user.id)
+        await query.answer('Поле больше не редактируется. Откройте актуальный редактор.', show_alert=True)
+        return
     if not store.commit_edit(query.from_user.id, parts[2], parts[3]):
         await query.answer('Предпросмотр устарел или правка уже сохранена.', show_alert=True)
         return
@@ -692,50 +824,100 @@ async def cancel_edit_callback(query: CallbackQuery) -> None:
     await query.message.answer(_item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
 
 
-async def _choices(query: CallbackQuery, item_id: str, mode: str) -> None:
+async def _choices(query: CallbackQuery, item_id: str, mode: str, page: int = 0, *, acknowledge: bool = True) -> None:
     item = _owned(query, item_id)
     if not item or item["status"] != "pending" or not query.message:
         await query.answer("Предложение недоступно", show_alert=True)
         return
-    await query.answer()
+    expected_kind = {'boards':'task','users':'task','stacks':'task','collectives':'wiki','calendars':'event'}
+    if expected_kind.get(mode) != item['kind']:
+        await query.answer('Выбор недоступен.', show_alert=True)
+        return
+    if acknowledge:
+        await query.answer()
     try:
+        total = 1
+        def visible(values):
+            nonlocal total, page
+            total = max(1, (len(values) + 24) // 25)
+            page = max(0, min(page, total - 1))
+            return values[page*25:(page+1)*25]
         if mode == "boards":
             choices = await nc.list_boards()
             rows = [[_button(str(board['title']), f"r:board:{item_id}:{board['id']}")]
-                    for board in choices[:30]]
+                    for board in visible(choices)]
             rows.append([_button("➕ Создать новую доску", f"r:newboard:{item_id}")])
             empty = "Создайте первую доску."
             title = "Выберите доску Deck:"
         elif mode == "users":
             board_id = item["payload"].get("board_id")
             if not board_id:
-                await query.message.answer("Сначала выберите доску.")
+                await query.message.answer("Сначала выберите доску.", reply_markup=_markup([[_button('Выбрать доску', f'r:boards:{item_id}')], [button(HOME,'m:home')]]))
                 return
             choices = await nc.list_board_users(int(board_id))
-            rows = [[_button(str(user.get('displayname') or user['uid']), f"r:user:{item_id}:{index}")]
-                    for index, user in enumerate(choices[:25])]
+            rows = [[_button(str(user.get('displayname') or user['uid']),
+                            f"r:user:{item_id}:" + store.save_object_choice(item_id, query.from_user.id, 'user',
+                                {'uid': user['uid'], 'board_id': board_id}))]
+                    for user in visible(choices)]
             rows.append([_button("Создать без исполнителя", f"r:user:{item_id}:none")])
             rows.append([_button("Другой человек", f"r:usercustom:{item_id}")])
             empty = ""
             title = "Выберите аккаунт исполнителя. Имя из речи не связывается с аккаунтом автоматически:"
+        elif mode == 'stacks':
+            board_id = item['payload'].get('board_id')
+            if not board_id or not any(int(b['id']) == board_id for b in await nc.list_boards()):
+                raise nc.NextcloudError('Доска недоступна. Выберите её заново.')
+            choices = await nc.list_stacks(board_id)
+            rows = [[_button(str(stack['title']), f'r:stack:{item_id}:{stack["id"]}')] for stack in visible(choices)]
+            rows.append([_button('➕ Создать новую колонку', f'r:newstack:{item_id}')])
+            rows.append([_button('Выбрать другую доску', f'r:boards:{item_id}')])
+            empty = ''
+            title = 'В какую колонку положить карточку?' if choices else 'На доске нет колонок. Создайте новую:'
         elif mode == "collectives":
             choices = await nc.list_collectives()
             rows = [[_button(str(entry.get("name") or entry["id"]), f"r:collective:{item_id}:{entry['id']}")]
-                    for entry in choices[:30]]
-            empty = "У пользователя meetingbot нет доступного раздела Collectives. Создайте раздел и добавьте бота в его участников с правом редактирования."
-            title = "Выберите раздел Wiki:"
+                    for entry in visible(choices)]
+            rows.append([_button('➕ Создать раздел Wiki', f'r:newcollective:{item_id}')])
+            empty = ""
+            title = "Выберите раздел Wiki:" if choices else "Разделов Wiki пока нет. Создайте новый раздел:"
         else:
             choices = await nc.list_calendars()
-            rows = [[_button(entry["name"], f"r:calendar:{item_id}:{index}")]
-                    for index, entry in enumerate(choices[:30])]
+            rows = [[_button(entry["name"], f"r:calendar:{item_id}:" +
+                            store.save_object_choice(item_id, query.from_user.id, 'calendar',
+                                                     {'url_path': entry['url_path']}))]
+                    for entry in visible(choices)]
             empty = "У пользователя meetingbot нет доступного календаря с событиями. Создайте календарь или предоставьте доступ."
             title = "Выберите календарь:"
         prompt_text = title if rows else empty
+        navigation = []
+        if page:
+            navigation.append(_button('Назад', f'r:choices:{item_id}:{mode}:{page-1}'))
+        if page + 1 < total:
+            navigation.append(_button('Далее', f'r:choices:{item_id}:{mode}:{page+1}'))
+        if navigation:
+            rows.append(navigation)
+        if total > 1:
+            prompt_text += f'\nСтраница {page+1} из {total}.'
         rows.append([_button("↩ Назад к предложению", f"r:item:{item_id}")])
+        rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
         await query.message.answer(prompt_text, reply_markup=_markup(rows))
     except Exception:
         logging.exception("Could not list Nextcloud destinations")
         await query.message.answer("Не удалось получить список из Nextcloud. Проверьте доступ бота и попробуйте позже.")
+
+
+@router.callback_query(F.data.startswith('r:choices:'))
+async def choices_page_callback(query: CallbackQuery) -> None:
+    parts = query.data.split(':')
+    if len(parts) != 5:
+        await query.answer('Откройте список заново.')
+        return
+    try:
+        page = int(parts[4])
+    except ValueError:
+        await query.answer('Откройте список заново.')
+        return
+    await _choices(query, parts[2], parts[3], page)
 
 
 @router.callback_query(F.data.startswith("r:boards:"))
@@ -760,7 +942,8 @@ async def calendars_callback(query: CallbackQuery) -> None:
 
 async def _request_special_input(query: CallbackQuery, item_id: str, field: str, prompt: str) -> None:
     item = _owned(query, item_id)
-    if not item or item["kind"] != "task" or item["status"] != "pending" or not query.message:
+    expected_kind = 'wiki' if field == '_create_collective' else 'task'
+    if not item or item["kind"] != expected_kind or item["status"] != "pending" or not query.message:
         await query.answer("Предложение недоступно", show_alert=True)
         return
     store.set_edit_request(query.from_user.id, item_id, field)
@@ -777,6 +960,85 @@ async def new_board_callback(query: CallbackQuery) -> None:
         query, query.data.split(":", 2)[2], "_create_board",
         "Напишите название новой доски. Я также создам в ней колонку «Входящие».",
     )
+
+
+@router.callback_query(F.data.startswith('r:newcollective:'))
+async def new_collective_callback(query: CallbackQuery) -> None:
+    await _request_special_input(query, query.data.split(':', 2)[2], '_create_collective',
+                                 'Пришлите название нового раздела Wiki. Затем подтвердите создание кнопкой.')
+
+
+@router.callback_query(F.data.startswith('r:createwiki:'))
+async def create_collective_callback(query: CallbackQuery) -> None:
+    parts = query.data.split(':')
+    item = _owned(query, parts[2]) if len(parts) == 4 else None
+    if not item or item['kind'] != 'wiki' or item['status'] != 'pending' or not query.message:
+        await query.answer('Создание недоступно.', show_alert=True)
+        return
+    name = store.claim_special_edit(query.from_user.id, item['id'], parts[3], '_create_collective')
+    if name is None:
+        await query.answer('Подтверждение устарело или уже использовано.', show_alert=True)
+        return
+    await query.answer('Создаю раздел.')
+    try:
+        collective = await nc.create_collective(name)
+        store.change_payload(item['id'], query.from_user.id, {'collective_id': int(collective['id']),
+                                                             'collective_name': collective['name']})
+        notice = 'Раздел Wiki создан и выбран. Проверьте статью перед публикацией.'
+        if not collective.get('owner_access_confirmed', True):
+            notice += ' Доступ владельца в Nextcloud не подтверждён; администратору нужно проверить участников раздела.'
+        await query.message.answer(notice)
+        changed = store.get_item(item['id'], query.from_user.id)
+        await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed), parse_mode=None)
+    except (ValueError, nc.NextcloudError) as exc:
+        await query.message.answer(str(exc) + ' Откройте выбор раздела и проверьте список.',
+                                   reply_markup=_markup([[_button('Выбрать раздел Wiki', f'r:collectives:{item["id"]}')]]))
+    except Exception:
+        logging.exception('Wiki section creation result is unconfirmed; do not repeat automatically')
+        await query.message.answer('Результат создания раздела не подтверждён. Проверьте список разделов перед повтором.')
+
+
+@router.callback_query(F.data.startswith('r:createdest:'))
+async def create_destination_callback(query: CallbackQuery) -> None:
+    parts = query.data.split(':')
+    if len(parts) != 5 or parts[4] not in {'board','stack'}:
+        await query.answer('Откройте предложение заново.')
+        return
+    item = _owned(query, parts[2])
+    if not item or item['kind'] != 'task' or item['status'] != 'pending' or not query.message:
+        await query.answer('Предложение недоступно.', show_alert=True)
+        return
+    preview = store.claim_special_edit(query.from_user.id, item['id'], parts[3], '_create_' + parts[4])
+    if not isinstance(preview, dict):
+        await query.answer('Подтверждение истекло или уже использовано.', show_alert=True)
+        return
+    if parts[4] == 'stack' and preview['board_id'] != item['payload'].get('board_id'):
+        await query.answer('Доска изменилась. Откройте создание колонки заново.', show_alert=True)
+        return
+    await query.answer('Создаю…')
+    try:
+        if parts[4] == 'board':
+            board = await nc.create_board(preview['name'])
+            changes = {'board_id': int(board['id']), 'board_name': board.get('title') or preview['name'],
+                       'stack_id': None, 'stack_name': None, 'assignee_uid': None,
+                       'assignee_name': None, 'assignee_resolved': bool(item['payload'].get('assignee_custom')) or not bool(item['payload'].get('assignee'))}
+            store.change_payload(item['id'], query.from_user.id, changes)
+            board_id = int(board['id'])
+            notice = 'Доска создана.'
+            if not board.get('owner_access_confirmed', True):
+                notice += ' Доступ владельцу не подтвердился; проверьте его в Nextcloud.'
+            await query.message.answer(notice)
+            stack = await nc.create_stack(board_id, 'Входящие')
+        else:
+            stack = await nc.create_stack(int(preview['board_id']), preview['name'])
+        if not store.change_payload(item['id'], query.from_user.id, {'stack_id':int(stack['id']), 'stack_name':str(stack.get('title') or preview['name'])}):
+            raise RuntimeError('Draft no longer pending')
+        changed = store.get_item(item['id'], query.from_user.id)
+        changed = await _resolve_assignee(changed, query.from_user.id)
+        await query.message.answer('Колонка создана и выбрана.\n\n' + _item_text(changed), reply_markup=_item_buttons(changed))
+    except Exception:
+        logging.warning('Destination creation outcome not confirmed; confirmation consumed')
+        await query.message.answer('Создание не подтверждено. Обновите список досок и колонок и проверьте результат перед повтором.', reply_markup=_item_buttons(store.get_item(item['id'], query.from_user.id)))
 
 
 @router.callback_query(F.data.startswith("r:newstack:"))
@@ -809,23 +1071,21 @@ async def board_callback(query: CallbackQuery) -> None:
         if not selected_board:
             raise nc.NextcloudError("Доска больше не доступна")
         stacks = await nc.list_stacks(int(board_id))
-        if not stacks:
-            await query.message.answer("В этой доске нет колонок. Создайте колонку в Deck и повторите выбор.")
-            return
         selected_board = next(board for board in boards if int(board["id"]) == int(board_id))
-        store.change_payload(item_id, query.from_user.id, {
-            "board_id": int(board_id), "stack_id": None,
-            "board_name": str(selected_board.get("title") or board_id), "stack_name": None,
-            "assignee_uid": None, "assignee_custom": None,
-            "assignee_resolved": not bool(item["payload"].get("assignee")),
+        changed_board = item['payload'].get('board_id') != int(board_id)
+        changes = {
+            "board_id": int(board_id),
+            "board_name": str(selected_board.get("title") or board_id),
             "clarification": _updated_clarification(item["payload"], "board"),
-            "board_title": selected_board["title"], "stack_title": None, "assignee_name": None,
-        })
-        rows = [[_button(str(stack["title"]), f"r:stack:{item_id}:{stack['id']}")]
-                for stack in stacks[:30]]
-        rows.append([_button("➕ Создать новую колонку", f"r:newstack:{item_id}")])
-        rows.append([_button("↩ Назад к выбору доски", f"r:boards:{item_id}")])
-        await query.message.answer("Доска выбрана. В какую колонку положить карточку?", reply_markup=_markup(rows))
+            "board_title": selected_board["title"],
+        }
+        if changed_board:
+            changes.update(stack_id=None, stack_name=None, stack_title=None,
+                           assignee_uid=None, assignee_name=None,
+                           assignee_resolved=bool(item['payload'].get('assignee_custom')) or not bool(item['payload'].get('assignee')))
+        store.change_payload(item_id, query.from_user.id, changes)
+        await _resolve_assignee(store.get_item(item_id, query.from_user.id), query.from_user.id)
+        await _choices(query, item_id, 'stacks', acknowledge=False)
     except Exception:
         logging.exception("Could not choose Deck board")
         await query.message.answer("Не удалось получить колонки этой доски. Проверьте доступ бота.")
@@ -849,6 +1109,7 @@ async def stack_callback(query: CallbackQuery) -> None:
         if not selected_stack:
             raise nc.NextcloudError("Колонка больше не доступна")
         store.change_payload(item_id, query.from_user.id, {"stack_id": int(stack_id),'stack_title':selected_stack['title']})
+        await _resolve_assignee(store.get_item(item_id, query.from_user.id), query.from_user.id)
         await query.message.answer("Колонка выбрана. Проверьте карточку и исполнителя.")
         await query.message.answer(_item_text(store.get_item(item_id, query.from_user.id)),
                                    reply_markup=_item_buttons(store.get_item(item_id, query.from_user.id)))
@@ -870,10 +1131,15 @@ async def user_callback(query: CallbackQuery) -> None:
         name = None
     else:
         try:
+            choice = store.consume_object_choice(index, item_id, query.from_user.id, 'user')
+            if not choice or choice['board_id'] != item['payload'].get('board_id'):
+                await query.message.answer('Список устарел. Откройте выбор исполнителя заново.')
+                return
             users = await nc.list_board_users(int(item["payload"]["board_id"]))
-            uid = users[int(index)]["uid"]
-            name = users[int(index)].get('displayname') or uid
-        except (ValueError, IndexError, KeyError, TypeError, nc.NextcloudError):
+            selected = next(user for user in users if user['uid'] == choice['uid'])
+            uid = selected['uid']
+            name = selected.get('displayname') or uid
+        except (StopIteration, ValueError, IndexError, KeyError, TypeError, nc.NextcloudError):
             await query.message.answer("Список участников изменился; откройте выбор заново.")
             return
     store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_custom": None, "assignee_name":name, "assignee_resolved": True})
@@ -911,14 +1177,18 @@ async def calendar_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     try:
+        choice = store.consume_object_choice(index, item_id, query.from_user.id, 'calendar')
+        if not choice:
+            await query.message.answer('Список устарел. Откройте выбор календаря заново.')
+            return
         calendars = await nc.list_calendars()
-        selected = calendars[int(index)]
+        selected = next(calendar for calendar in calendars if calendar['url_path'] == choice['url_path'])
         store.change_payload(item_id, query.from_user.id, {
             "calendar_url": selected["url_path"], "calendar_name": selected["name"],
         })
         changed = store.get_item(item_id, query.from_user.id)
         await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
-    except (ValueError, IndexError, nc.NextcloudError):
+    except (StopIteration, KeyError, ValueError, IndexError, nc.NextcloudError):
         await query.message.answer("Календарь больше не доступен. Откройте выбор заново.")
 
 
@@ -933,6 +1203,9 @@ async def _preflight(item: dict) -> str | None:
     if not str(payload.get("title") or "").strip():
         return "Добавьте название."
     if item["kind"] == "task":
+        date_error = _task_date_error(item)
+        if date_error:
+            return date_error + ' Можно также явно выбрать «Без срока».'
         if not payload.get("board_id") or not payload.get("stack_id"):
             return "Выберите доску и колонку."
         if not payload.get("assignee_resolved"):
@@ -1009,6 +1282,7 @@ async def publish_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     try:
+        item = await _resolve_assignee(item, query.from_user.id)
         problem = await _preflight(item)
     except Exception:
         logging.exception("Nextcloud preflight failed")
@@ -1053,4 +1327,8 @@ async def reject_callback(query: CallbackQuery) -> None:
         await query.answer("Предложение уже рассмотрено", show_alert=True)
         return
     await query.answer("Отклонено")
-    await query.message.answer("Предложение отклонено. Другие пункты черновика доступны через /drafts.")
+    await query.message.answer("Предложение отклонено. Другие пункты доступны через «Мои материалы».", reply_markup=markup([[button('К предложениям', f'r:list:{item["draft_id"]}')], [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]]))
+
+
+from object_actions import router as object_actions_router
+router.include_router(object_actions_router)

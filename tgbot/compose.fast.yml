@@ -1,6 +1,6 @@
-# Explicitly overrides legacy WHISPER_MODEL/WHISPER_BEAM_SIZE in server .env.
+# Pins the production GigaAM model independently of legacy server .env settings.
 # Activate with: docker compose -f compose.yml -f compose.fast.yml ...
 services:
   tgbot:
     environment:
-      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3
+      ASR_MODEL: gigaam-v3-e2e-rnnt

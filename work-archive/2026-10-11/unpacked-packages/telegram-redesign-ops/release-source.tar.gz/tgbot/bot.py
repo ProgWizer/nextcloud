@@ -1,0 +1,357 @@
+"""Telegram intake and local Russian-language meeting transcription."""
+
+import asyncio
+import gc
+import logging
+import mimetypes
+import secrets
+import re
+import os
+import re
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+import aiohttp
+from aiogram import Bot, Dispatcher, Router, F
+from aiogram.filters import Command
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
+from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from faster_whisper import WhisperModel
+import nextcloud_objects as nc
+from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
+from transcription import TranscriptionSettings, transcribe_file
+from openai_pipeline import create_meeting_draft, render_draft_markdown
+from review_ui import router as review_router
+from material_ui import router as material_router
+import workflow_store as store
+from intake import register
+from workflow_store import initialize as initialize_review_store
+
+router = Router(name="main")
+SUPPORTED_EXTENSIONS = {
+    ".aac", ".flac", ".m4a", ".m4v", ".mkv", ".mov", ".mp3", ".mp4",
+    ".oga", ".ogg", ".opus", ".wav", ".webm", ".wma", ".3gp",
+}
+model: WhisperModel | None = None
+model_lock = asyncio.Lock()
+job_lock = asyncio.Lock()
+def allowed_user_ids() -> set[int]:
+    raw = os.getenv("ALLOWED_TELEGRAM_USER_IDS", "")
+    ids: set[int] = set()
+    for value in raw.split(","):
+        value = value.strip()
+        if value:
+            try:
+                ids.add(int(value))
+            except ValueError:
+                logging.warning("Ignoring invalid Telegram user ID in configuration")
+    return ids
+
+
+def is_allowed(message: Message) -> bool:
+    return bool(message.from_user and message.from_user.id in allowed_user_ids())
+
+
+def get_attachment(message: Message) -> tuple[str, str, int | None] | None:
+    if message.document:
+        item = message.document
+        filename = item.file_name or "meeting-recording"
+    elif message.audio:
+        item = message.audio
+        filename = item.file_name or "meeting-recording.mp3"
+    elif message.voice:
+        item = message.voice
+        filename = "voice-message.ogg"
+    elif message.video:
+        item = message.video
+        filename = item.file_name or "meeting-recording.mp4"
+    elif message.video_note:
+        item = message.video_note
+        filename = "video-note.mp4"
+    else:
+        return None
+
+    safe_name = Path(filename.replace("\\", "/")).name
+    suffix = Path(safe_name).suffix.lower()
+    if not suffix and message.voice:
+        suffix = ".ogg"
+        safe_name += suffix
+    if suffix not in SUPPORTED_EXTENSIONS:
+        return None
+    return item.file_id, safe_name, item.file_size
+
+
+async def get_model() -> WhisperModel:
+    global model
+    if model is None:
+        async with model_lock:
+            if model is None:
+                settings = TranscriptionSettings.from_env()
+                model_name = settings.model_name
+                model_dir = os.getenv("WHISPER_MODEL_DIR", "/models")
+                cpu_threads = settings.cpu_threads
+                started = time.monotonic()
+                logging.info("Loading local Whisper model %s (CPU int8)", model_name)
+                model = await asyncio.to_thread(
+                    WhisperModel,
+                    model_name,
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=model_dir,
+                    cpu_threads=cpu_threads,
+                    num_workers=1,
+                )
+                logging.info("Whisper model is ready: load_seconds=%.1f", time.monotonic() - started)
+    return model
+
+
+async def unload_model() -> None:
+    """Free Whisper's RAM before loading the local moderation model."""
+    global model
+    async with model_lock:
+        previous = model
+        model = None
+        if previous is not None:
+            del previous
+            await asyncio.to_thread(gc.collect)
+            logging.info("Whisper model released before local moderation")
+
+
+def timestamp(seconds: float) -> str:
+    milliseconds = max(0, round(seconds * 1000))
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    seconds_part, milliseconds_part = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}.{milliseconds_part:03d}"
+
+
+def safe_stem(filename: str) -> str:
+    stem = Path(filename).stem
+    stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
+    return (stem or "meeting")[:80]
+
+
+def safe_filename(filename: str) -> str:
+    """Turn Telegram-controlled names into a bounded basename safe for /tmp and WebDAV."""
+    basename = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    basename = re.sub(r"[\x00-\x1f\x7f]", "_", basename)
+    basename = re.sub(r"[^\w.-]+", "_", basename, flags=re.UNICODE).strip("._")
+    return (basename or "meeting-recording")[:160]
+
+
+def display_filename(filename: str) -> str:
+    """Keep Telegram status text readable for unusual or very long names."""
+    value = re.sub(r"[\x00-\x1f\x7f]+", " ", Path(filename).name).strip()
+    if len(value) > 180:
+        value = value[:177] + "…"
+    return value or "запись"
+
+
+def write_transcript(filename: str, segments: list, language_probability: float, destination: Path) -> None:
+    filename = safe_filename(filename)
+    lines = [
+        f"# Расшифровка: {filename}",
+        "",
+        f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
+        "- Язык распознавания: русский (задан принудительно)",
+        f"- Уверенность определения языка: {language_probability:.0%}",
+        f"- Модель: `faster-whisper {os.getenv('WHISPER_MODEL', 'large-v3')}`, CPU `int8`",
+        "",
+        "## Текст с таймкодами",
+        "",
+    ]
+    content_found = False
+    for segment in segments:
+        text = segment.text.strip()
+        if text:
+            content_found = True
+            lines.append(f"- **{timestamp(segment.start)}–{timestamp(segment.end)}** {text}")
+    if not content_found:
+        lines.append("_Речь не обнаружена._")
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None) -> None:
+    base_url = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+    username = os.getenv("NEXTCLOUD_USER", "").strip()
+    password = os.getenv("NEXTCLOUD_PASSWORD", "")
+    if not base_url or not username or not password:
+        raise RuntimeError("Nextcloud upload is not configured")
+
+    safe_user = quote(username, safe="")
+    safe_folder = quote(folder.strip("/"), safe="/")
+    safe_filename = quote(remote_name or source.name, safe="")
+    folder_url = f"{base_url}/remote.php/dav/files/{safe_user}/{safe_folder}"
+    file_url = f"{folder_url}/{safe_filename}"
+    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
+    auth_header = aiohttp.encode_basic_auth(username, password)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header}) as response:
+            if response.status not in {201, 405}:
+                raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
+        content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        with source.open("rb") as stream:
+            async with session.put(
+                file_url,
+                data=stream,
+                headers={"Authorization": auth_header, "Content-Type": content_type},
+            ) as response:
+                if response.status not in {200, 201, 204}:
+                    raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
+
+
+async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
+    base_url = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+    username = os.getenv("NEXTCLOUD_USER", "").strip()
+    password = os.getenv("NEXTCLOUD_PASSWORD", "")
+    folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
+    if not base_url or not username or not password:
+        raise RuntimeError("Nextcloud download is not configured")
+    if Path(remote_name.replace("\\", "/")).name != remote_name:
+        raise ValueError("Invalid source filename")
+    url = (
+        f"{base_url}/remote.php/dav/files/{quote(username, safe='')}/"
+        f"{quote(folder.strip('/'), safe='/')}/{quote(remote_name, safe='')}"
+    )
+    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
+    headers = {"Authorization": aiohttp.encode_basic_auth(username, password)}
+    written = 0
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url, headers=headers) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
+            with destination.open("wb") as stream:
+                async for chunk in response.content.iter_chunked(1024 * 1024):
+                    written += len(chunk)
+                    if written > int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024))):
+                        raise ValueError("Stored recording exceeds the configured size limit")
+                    stream.write(chunk)
+    if written == 0:
+        raise ValueError("Stored recording is empty")
+
+
+async def probe_duration(source: Path) -> float | None:
+    """Read media duration locally so status messages can include a rough ETA."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(source),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=15)
+        duration = float(stdout.decode("ascii", errors="ignore").strip())
+        return duration if process.returncode == 0 and duration > 0 else None
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return None
+
+
+def format_elapsed(seconds: float) -> str:
+    total = max(0, round(seconds))
+    minutes, secs = divmod(total, 60)
+    return f"{minutes} мин {secs} с" if minutes else f"{secs} с"
+
+
+reprocess_choices: dict[int, dict[str,str]] = {}
+
+@router.message(Command("reprocess"))
+async def reprocess_command(message: Message) -> None:
+    if not is_allowed(message):
+        await message.answer("Эта команда доступна только разрешённым пользователям.")
+        return
+    try:
+        files = await nc.list_untranscribed_recordings()
+    except Exception:
+        logging.exception("Could not list recordings available for reprocessing")
+        await message.answer("Не удалось проверить записи в Nextcloud. Попробуйте позже.")
+        return
+    if not files:
+        await message.answer("Не нашёл сохранённых записей без расшифровки.")
+        return
+    choices: dict[str, str] = {}
+    rows = []
+    for item in files:
+        token = secrets.token_urlsafe(5)
+        choices[token] = item["name"]
+        size_mb = item["size"] / (1024 * 1024)
+        label = f"{display_filename(item['name'])} · {size_mb:.1f} МБ"
+        rows.append([InlineKeyboardButton(text=label[:64], callback_data=f"repair:{token}")])
+    reprocess_choices[message.from_user.id] = choices
+    await message.answer(
+        "Нашёл сохранённые оригиналы без расшифровки. Выберите запись для повторной обработки:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+
+@router.callback_query(F.data.startswith("repair:"))
+async def reprocess_callback(query: CallbackQuery, bot: Bot) -> None:
+    if not query.from_user or query.from_user.id not in allowed_user_ids():
+        await query.answer("Нет доступа.", show_alert=True)
+        return
+    token = query.data.split(":", 1)[1]
+    remote_name = reprocess_choices.get(query.from_user.id, {}).pop(token, None)
+    if not remote_name or not query.message:
+        await query.answer("Список устарел. Выполните /reprocess ещё раз.", show_alert=True)
+        return
+    if job_lock.locked():
+        await query.answer("Сейчас обрабатывается другая запись. Попробуйте позже.", show_alert=True)
+        return
+    await query.answer("Повторную обработку начинаю.")
+    await media_handler(query.message,bot,owner_id=query.from_user.id,
+        attachment_override=('nextcloud',safe_filename(remote_name),None),selected_mode='meeting',
+        source_recording_name=remote_name)
+
+
+register(router, sys.modules[__name__])
+
+
+async def main() -> None:
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        logging.error("Не задан BOT_TOKEN. Создайте tgbot/.env по образцу .env.example.")
+        sys.exit(1)
+    if not allowed_user_ids():
+        logging.warning("ALLOWED_TELEGRAM_USER_IDS is empty; media transcription is disabled until access is configured")
+    initialize_review_store()
+    store.recover_interrupted_materials()
+
+    api_base = os.getenv("TELEGRAM_API_BASE", "http://telegram-bot-api:8081").rstrip("/")
+    api_is_local = os.getenv('TELEGRAM_API_IS_LOCAL','true').lower() not in {'0','false','no'}
+    api_server = TelegramAPIServer.from_base(api_base, is_local=api_is_local)
+    session = AiohttpSession(api=api_server)
+    bot = Bot(token=token, session=session)
+    dispatcher = Dispatcher()
+    dispatcher.include_router(router)
+    dispatcher.include_router(material_router)
+    dispatcher.include_router(review_router)
+    try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Начать и узнать, как пользоваться"),
+                BotCommand(command="help", description="Показать инструкцию"),
+                BotCommand(command="status", description="Проверить доступ и настройки"),
+                BotCommand(command="materials", description="Мои встречи и карточки"),
+                BotCommand(command="task", description="Создать черновик из текста"),
+                BotCommand(command="tasks", description="Просмотр и правка задач Deck"),
+                BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
+                BotCommand(command="drafts", description="Мои предложения на проверку"),
+                BotCommand(command="cancel", description="Отменить редактирование"),
+            ]
+        )
+        await dispatcher.start_polling(bot)
+    finally:
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    asyncio.run(main())

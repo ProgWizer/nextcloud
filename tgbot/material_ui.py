@@ -17,6 +17,8 @@ MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME}
 STATUS_LABELS = {'received':'Получено','queued':'В очереди','transcribing':'Распознаю речь',
                  'draft':'Черновик карточки',
                  'checking':'Проверяю текст','passed':'Проверка завершена',
+                 'saving':'Сохраняю результаты',
+                 'saving_recording':'Сохраняю запись',
                  'flagged':'Фрагменты скрыты; требуется проверка',
                  'review':'Нужна ручная проверка','failed':'Обработка прервана',
                  'cancelled':'Отменено'}
@@ -45,7 +47,9 @@ def home_text() -> str:
     return ('Что хотите сделать?\n\n'
             '«Создать карточку» — поручение текстом или голосом.\n'
             '«Обработать встречу» — запись созвона, расшифровка и протокол.\n'
-            'Результаты останутся в «Моих материалах». Создание карточек — после вашего подтверждения.')
+            '«Мои материалы» — результаты, предложения и задачи Deck.\n'
+            '«Помощь» — все действия, повторная обработка и диагностика.\n'
+            'Создание объектов — после вашего подтверждения.')
 
 
 def help_text() -> str:
@@ -55,7 +59,20 @@ def help_text() -> str:
             'Пример карточки: Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n\n'
             'Речь и проверка текста обрабатываются на сервере. Внешняя обработка протокола требует отдельного согласия.\n'
             'Исходная расшифровка доступна по кнопке: её выдача в чат означает передачу Telegram.\n'
+            'Во время проверки дождитесь сообщения о завершении. Затем нажмите «Подготовить протокол», '
+            'проверьте предложения и подтвердите нужные по одному.\n\n'
+            'Другие действия доступны кнопками ниже.\n'
+            '/start — меню; /help — помощь; /task — поручение; /tasks — задачи Deck; '
+            '/materials — материалы; /drafts — предложения; /reprocess — записи без расшифровки; '
+            '/status — диагностика; /cancel — отмена ввода.\n'
             '«Меню» или /cancel отменяет текущий ввод. Сохранённые материалы остаются.')
+
+
+def help_keyboard() -> InlineKeyboardMarkup:
+    return markup([[button('Задачи в Deck', 'd:back'), button('Карточки и предложения', 'm:legacy')],
+                   [button('Записи без расшифровки', 'm:repair')],
+                   [button('Диагностика', 'm:diagnostics'), button('Отменить ввод', 'm:cancel')],
+                   [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]])
 
 
 def pages(text: str, limit: int = 2800) -> list[str]:
@@ -78,14 +95,29 @@ def pages(text: str, limit: int = 2800) -> list[str]:
 
 def material_text(item: dict) -> str:
     kind = 'Карточка' if item['kind'] != 'meeting' else 'Встреча'
-    duration = f" · {max(1,round(item['duration']/60))} мин" if item.get('duration') else ''
-    text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}{duration}"
+    text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}"
+    if item.get('duration'):
+        seconds = round(item['duration'])
+        text += f'\nДлительность записи: {seconds // 60}:{seconds % 60:02d}.'
     if item.get('raw_text'):
         if item['kind'] == 'text_card':
             text += '\n\nЧерновик сохранён. Проверьте поля перед созданием в Nextcloud.'
         else:
             text += '\n\nОткройте текст или скачайте нужный файл.'
-            text += '\nТексты сохранены в Nextcloud.' if item['cloud_saved'] else '\nКопия доступна здесь; сохранение в Nextcloud не подтверждено.'
+            if item['status'] in {'checking', 'transcribing'}:
+                text += '\nПроверка ещё идёт. '
+                text += ('После её завершения появится кнопка «Подготовить протокол». '
+                         'Протокол поможет выделить задачи; их создание вы подтвердите отдельно.'
+                         if item['kind'] == 'meeting' else 'После проверки покажу черновик карточки.')
+                text += '\nСохранение текстов в Nextcloud будет следующим шагом.'
+            elif item['status'] == 'saving':
+                text += '\nСохраняю тексты в Nextcloud. '
+                text += ('Кнопка «Подготовить протокол» появится после завершения.'
+                         if item['kind'] == 'meeting' else 'Затем покажу черновик карточки.')
+            else:
+                text += '\nТексты сохранены в Nextcloud.' if item['cloud_saved'] else '\nКопия доступна здесь; сохранение в Nextcloud не подтверждено.'
+                if item['cloud_saved'] and not item.get('cloud_access'):
+                    text += '\nДоступ в Nextcloud проверьте через «Файлы и ссылки Nextcloud».'
     if item['status'] in {'flagged','review'}:
         text += '\n\nВнешняя обработка заблокирована. Проверьте текст и политику с администратором.'
     if item['status'] == 'failed':
@@ -101,12 +133,19 @@ def material_text(item: dict) -> str:
             text += ' Уже готовая расшифровка доступна ниже.'
     if item['kind'] == 'voice_card' and item['status'] in {'passed','flagged','review'} and not item['draft_id']:
         text += '\n\nПоручение в записи не найдено. Пришлите голос заново или напишите текст.'
-    if item['generation_state'] in {'generating','attention'}:
-        text += '\n\nПодготовка протокола начата; повторный запрос заблокирован.'
+    if item['generation_state'] == 'generating':
+        text += '\n\nГотовлю протокол. Дождитесь сообщения о готовности.'
+    elif item['generation_state'] == 'attention':
+        text += '\n\nПолучение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.'
     elif item['generation_state'] == 'done':
         text += '\n\nПротокол и предложения готовы к просмотру.'
     elif item['kind'] == 'meeting' and item['status'] == 'passed' and not os.getenv('OPENAI_API_KEY','').strip():
         text += '\n\nПротокол пока недоступен: администратору нужно настроить внешний генератор.'
+    elif item['kind'] == 'meeting' and item['status'] == 'passed':
+        if len(item['checked_text']) > int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000')):
+            text += '\n\nТекст превышает лимит подготовки протокола. Отправьте встречу частями.'
+        else:
+            text += '\n\nСледующий шаг: «Подготовить протокол». Затем проверьте предложенные задачи и подтвердите нужные.'
     if item.get('draft_id'):
         text += f'\nПредложений к проверке: {item.get("pending_count", 0)}.'
     return text
@@ -120,6 +159,8 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
         rows.append([button('Очищенный текст',f'm:view:{ident}:checked:0')])
     if item['draft_id']:
         rows.append([button('Карточки и предложения',f'r:list:{item["draft_id"]}')])
+    elif item['kind'] == 'text_card' and item['raw_text']:
+        rows.append([button('Создать черновик', f't:card:{ident}')])
     if item['protocol_text']:
         rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
     elif (item['kind'] == 'meeting' and item['status'] == 'passed'
@@ -128,6 +169,8 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
         rows.append([button('Подготовить протокол',f'm:consent:{ident}')])
     if item['raw_text']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
+    if item['kind'] != 'text_card':
+        rows.append([button('Файлы и ссылки Nextcloud', f'm:sources:{ident}')])
     rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
     return markup(rows)
 
@@ -192,7 +235,16 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     parts, user_id = query.data.split(':'), query.from_user.id
     action = parts[1]
+    if action in {'help', 'diagnostics', 'cancel'}:
+        await query.answer()
+        if action == 'help':
+            await present(query, help_text(), help_keyboard())
+        else:
+            owner_message = query.message.model_copy(update={'from_user': query.from_user})
+            await (diagnostics_handler if action == 'diagnostics' else cancel_handler)(owner_message)
+        return
     if action == 'home':
+        store.cancel_ready_actions(user_id)
         store.set_input_mode(user_id,None)
         store.clear_edit_request(user_id)
         from review_ui import _deck_edit_requests
@@ -232,11 +284,12 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     if action == 'open':
-        await present(query,material_text(item),material_buttons(item))
+        await present(query,material_text(item),material_buttons(item),
+                      preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
     elif action == 'raw':
         await present(query,'Исходный текст\n\nПоказать исходник в этом чате? Текст будет передан и сохранён на стороне Telegram.',
                       markup([[button('Показать текст',f'm:view:{item["id"]}:raw:0')],[button('Назад',f'm:open:{item["id"]}')]]),
-                      preserve_progress=item['status'] in {'queued', 'transcribing', 'checking'})
+                      preserve_progress=item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
     elif action == 'view':
         if len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}:
             return
@@ -263,12 +316,28 @@ async def navigation_callback(query: CallbackQuery) -> None:
             if item[field]:
                 rows.append([button(label,f'm:download:{item["id"]}:{key}')])
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
-        await present(query,'Скачать тексты\n\nВыбранный текст при выдаче попадёт в облако Telegram.',markup(rows))
+        await present(query,'Скачать тексты\n\nВыбранный текст при выдаче попадёт в облако Telegram.',markup(rows),
+                      preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
+    elif action == 'sources':
+        import nextcloud_objects as nc
+        sources = await nc.material_sources(item)
+        lines = ['Файлы встречи в Nextcloud', 'Для открытия войдите в Nextcloud под своей учётной записью.']
+        rows = []
+        for source in sources:
+            lines.append(f"\n{source['label']}\nПапка: {source['folder']}\n{source['message']}")
+            if source.get('url'):
+                rows.append([InlineKeyboardButton(text=source['label'], url=source['url'])])
+        rows.append([button('К итогам', f'm:open:{item["id"]}'), button(HOME, 'm:home')])
+        await present(query, '\n'.join(lines), markup(rows),
+                      preserve_progress=item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
     elif action == 'download':
         fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
         if len(parts) != 4 or parts[3] not in fields or not item[fields[parts[3]]]:
             return
-        document = BufferedInputFile(item[fields[parts[3]]].encode('utf-8'),filename=f'{item["id"]}.{parts[3]}.md')
+        stem = os.path.splitext(item['source_name'])[0]
+        stem = ''.join(char if char.isalnum() or char in ' ._-' else '_' for char in stem).strip(' .')[:80] or 'Встреча'
+        suffix = {'raw':'расшифровка','checked':'проверенный_текст','protocol':'протокол'}[parts[3]]
+        document = BufferedInputFile(item[fields[parts[3]]].encode('utf-8'),filename=f'{stem}_{suffix}.md')
         await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
     elif action == 'consent':
         if item['status'] != 'passed' or item['generation_state'] != 'ready':

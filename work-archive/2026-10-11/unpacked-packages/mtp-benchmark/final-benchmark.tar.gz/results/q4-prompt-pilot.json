@@ -1,0 +1,147 @@
+{
+  "name": "q4-prompt-pilot",
+  "variant": "candidate",
+  "model": "qwen3.5:4b-q4_K_M",
+  "draft": 0,
+  "created_utc": "2026-10-10T13:31:20Z",
+  "moderation_sha256": "0d0617711a9d7e21906847aef706172259b3edeae78a903226b30e6c05bc45b1",
+  "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+  "cases_sha256": "560641c38a17a6eab81cdecbfd23bfbcdfd3bbdf2bc29d7132646ffd6447410d",
+  "bench_sha256": "e9d7344351a041a8f9d3a4e099af4e30c52ad2110dc0f9bf80738e95737dff8c",
+  "settings": {
+    "temperature": 0,
+    "think": false,
+    "num_ctx": 8192,
+    "num_predict": 900,
+    "seed": 42,
+    "num_thread": 4,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1,
+    "draft_num_predict": 0,
+    "keep_alive": "5m",
+    "cpu_limit": 2.5,
+    "memory_limit_gib": 7
+  },
+  "schema_verified": true,
+  "synthetic_only": true,
+  "cases": [
+    {
+      "id": "clean_planning",
+      "expected": "passed",
+      "characters": 172,
+      "targets": 0,
+      "result": {
+        "status": "passed",
+        "findings": [],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 1.0
+      },
+      "targets_found": 0,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 64.5,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-q4_K_M",
+          "created_at": "2026-10-10T13:32:46.795675297Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"status\": \"passed\",\n  \"confidence\": 1.0,\n  \"findings\": []\n}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 64490525866,
+          "load_duration": 4840329,
+          "prompt_eval_count": 900,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 54102384000,
+          "eval_count": 29,
+          "eval_duration": 10178943000
+        }
+      ],
+      "prompt_s": 54.102384,
+      "generation_s": 10.178943,
+      "load_s": 0.004840329,
+      "tokens_per_s": 2.8490188028364045,
+      "prompt_tokens": 900,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "password",
+      "expected": "flagged",
+      "characters": 113,
+      "targets": 1,
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Пароли и ключи",
+            "quote": "пароль K2_Test_Only_7!z",
+            "timecode": "[00:00 → 00:10]",
+            "reason": "Указан пароль для входа"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 88.55,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-q4_K_M",
+          "created_at": "2026-10-10T13:34:15.350258002Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"status\": \"flagged\",\n  \"confidence\": 0.95,\n  \"findings\": [\n    {\n      \"category\": \"Пароли и ключи\",\n      \"quote\": \"пароль K2_Test_Only_7!z\",\n      \"timecode\": \"[00:00 → 00:10]\",\n      \"reason\": \"Указан пароль для входа\"\n    }\n  ]\n}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 88542507997,
+          "load_duration": 38022651,
+          "prompt_eval_count": 888,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 52993471000,
+          "eval_count": 105,
+          "eval_duration": 35466138000
+        }
+      ],
+      "prompt_s": 52.993471,
+      "generation_s": 35.466138,
+      "load_s": 0.038022651,
+      "tokens_per_s": 2.960570446097063,
+      "prompt_tokens": 888,
+      "cached_prompt_tokens": 0
+    }
+  ],
+  "schema_probe": {
+    "model": "qwen3.5:4b-q4_K_M",
+    "created_at": "2026-10-10T13:31:42.298860377Z",
+    "message": {
+      "role": "assistant",
+      "content": "{\n  \"schema_probe\": \"SCHEMA_ACTIVE\"\n}"
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 21692469198,
+    "load_duration": 10645692078,
+    "prompt_eval_count": 23,
+    "prompt_eval_cached_count": 0,
+    "prompt_eval_duration": 2152192000,
+    "eval_count": 23,
+    "eval_duration": 8886882000
+  },
+  "complete": true,
+  "summary": {
+    "cases": 2,
+    "correct": 2,
+    "targets": 1,
+    "targets_found": 1,
+    "unsafe_passes": 0,
+    "errors": 0,
+    "median_seconds": 76.525
+  }
+}

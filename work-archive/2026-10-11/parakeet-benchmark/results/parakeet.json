@@ -1,0 +1,51 @@
+{
+  "model": "parakeet",
+  "load_seconds": 5.759191076998832,
+  "warm_seconds": 0.7815800489916,
+  "settings": {
+    "model": "parakeet-tdt-0.6b-v3",
+    "runtime": "onnx-asr",
+    "precision": "int8",
+    "threads": 1,
+    "batch_size": 1,
+    "vad": "Silero",
+    "vad_max_seconds": 25,
+    "vad_min_silence_ms": 500,
+    "vad_pad_ms": 200,
+    "timestamps": "token and segment",
+    "language": "automatic, Russian supported"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "seconds": 125.21527918399079,
+      "audio_seconds": 493.6335,
+      "real_time_factor": 0.2536604164506477,
+      "speed_times_realtime": 3.9422784760528873,
+      "cpu_seconds": 123.52213200000001,
+      "peak_rss_mib": 1532.109375,
+      "segments": 45,
+      "characters": 5452,
+      "first_speech_start": 0.472,
+      "last_speech_end": 493.6335,
+      "timestamp_errors": [],
+      "text_sha256": "6be099117800024c64bb063a362fabccdcfa4e4a9178f18b74d3c9d4dfdd722d"
+    },
+    {
+      "run": 2,
+      "seconds": 125.0166967119876,
+      "audio_seconds": 493.6335,
+      "real_time_factor": 0.25325812918286056,
+      "speed_times_realtime": 3.94854057884147,
+      "cpu_seconds": 123.111072,
+      "peak_rss_mib": 1601.609375,
+      "segments": 45,
+      "characters": 5452,
+      "first_speech_start": 0.472,
+      "last_speech_end": 493.6335,
+      "timestamp_errors": [],
+      "text_sha256": "6be099117800024c64bb063a362fabccdcfa4e4a9178f18b74d3c9d4dfdd722d"
+    }
+  ],
+  "complete": true
+}

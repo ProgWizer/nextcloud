@@ -1,0 +1,215 @@
+commit 67adc9b2eb0e098195ea2849e8d7f16fb333a52f
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 20:11:05 2026 +0300
+Commit:     Adriana-ML-eng <faust2355678@gmail.com>
+CommitDate: Sat Oct 10 20:11:05 2026 +0300
+
+    Ускорить локальную проверку Qwen после сравнения Q4, Q8 и MTP
+
+ AGENTS.md                               |  11 +
+ README.md                               |  11 +
+ tgbot/.env.example                      |   2 +
+ tgbot/AGENTS.md                         |  11 +
+ tgbot/Dockerfile                        |  36 +-
+ tgbot/MODERATION_BENCHMARK_20261010.txt | 177 ++++++++
+ tgbot/README.md                         |  11 +
+ tgbot/compose.yml                       | 227 +++++------
+ tgbot/moderation.py                     | 689 ++++++++++++++++----------------
+ tgbot/test_prompt_policy.py             |  31 ++
+ 10 files changed, 736 insertions(+), 470 deletions(-)
+
+commit 57e5fd7d31b0f658639e54e1f16889084f6986cf
+Merge: 4a29a1d 72bc2e3
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 18:17:53 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Sat Oct 10 18:17:53 2026 +0300
+
+    Merge Parakeet TDT 0.6B v3 ASR integration
+    
+    Replace CPU Whisper with local Parakeet TDT 0.6B v3
+
+commit 72bc2e3262565f53fe13c04cba7911e3bfac235e
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 18:16:37 2026 +0300
+Commit:     Adriana-ML-eng <faust2355678@gmail.com>
+CommitDate: Sat Oct 10 18:16:37 2026 +0300
+
+    Replace Whisper ASR with local Parakeet TDT 0.6B v3
+
+ AGENTS.md                            |   9 ++-
+ README.md                            |   3 +
+ scripts/deploy.sh                    |   9 ++-
+ tgbot/.env.example                   |  11 +--
+ tgbot/AGENTS.md                      |   5 +-
+ tgbot/README.md                      |  21 ++++--
+ tgbot/asr_models.py                  |  28 ++++++++
+ tgbot/bot.py                         |  34 ++++-----
+ tgbot/compose.fast.yml               |   5 +-
+ tgbot/compose.yml                    |  19 +++---
+ tgbot/healthcheck.py                 |   8 ++-
+ tgbot/intake.py                      |   6 +-
+ tgbot/preload_asr.py                 |  28 ++++++++
+ tgbot/requirements.txt               |   7 +-
+ tgbot/test_media_pipeline.py         |   2 +-
+ tgbot/test_transcription.py          |  58 ----------------
+ tgbot/test_transcription_parakeet.py | 129 +++++++++++++++++++++++++++++++++++
+ tgbot/transcription.py               | 120 +++++++++++++++++++++-----------
+ 18 files changed, 348 insertions(+), 154 deletions(-)
+
+commit 4a29a1d63b51fd14c8aadf2ac7fdf6b427f36285
+Merge: fe9d3e9 b9f9785
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 17:05:43 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Sat Oct 10 17:05:43 2026 +0300
+
+    Merge pull request #2 from ProgWizer/codex/telegram-redesign
+    
+    Обновить интерфейс Telegram: меню, история и проверка карточек
+
+commit b9f9785cae955ac28ef81d6863f1a429c0b16fc3
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 17:00:18 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Sat Oct 10 17:00:18 2026 +0300
+
+    Добавить запуск обновлённого Telegram-бота
+    
+    Включить быстрый профиль распознавания при обновлении только бота. Сохранить конфигурацию работающих зависимостей и проверить готовность контейнера.
+
+ scripts/deploy.sh | 61 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+commit c1c3e69b897ccf6582f1fbde104331c1f8e27690
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 16:58:07 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Sat Oct 10 16:58:07 2026 +0300
+
+    Обновить меню и материалы Telegram-бота
+    
+    Постоянное меню, история, просмотр текста по страницам, ручные карточки и предварительный просмотр правок. Сохранены оригиналы, /tasks, /reprocess, Wiki и Calendar. Проверено 60 синтетическими тестами локально и в серверном образе.
+
+ tgbot/.dockerignore                  |   22 +
+ tgbot/.env.example                   |   24 +-
+ tgbot/AGENTS.md                      |   25 +
+ tgbot/Dockerfile                     |   34 +-
+ tgbot/README.md                      |  121 ++-
+ tgbot/bot.py                         |  877 ++++++++-----------
+ tgbot/card_draft.py                  |   31 +
+ tgbot/compose.yml                    |  211 ++---
+ tgbot/configure_access.py            |  100 +++
+ tgbot/healthcheck.py                 |   78 ++
+ tgbot/intake.py                      |  397 +++++++++
+ tgbot/material_ui.py                 |  284 ++++++
+ tgbot/moderation.py                  |  664 +++++++-------
+ tgbot/nextcloud_objects.py           |  980 ++++++++++++++-------
+ tgbot/openai_pipeline.py             |  505 ++++++-----
+ tgbot/review_ui.py                   | 1597 ++++++++++++++++++++++------------
+ tgbot/smoke_nextcloud_integration.py |  135 +++
+ tgbot/test_materials.py              |  241 +++++
+ tgbot/test_media_pipeline.py         |  100 ++-
+ tgbot/test_moderation.py             |   15 +-
+ tgbot/test_phone_flow.py             |  110 +++
+ tgbot/test_workflow.py               |  237 ++++-
+ tgbot/workflow_store.py              |  773 +++++++++++-----
+ 23 files changed, 5202 insertions(+), 2359 deletions(-)
+
+commit 2af1d058e3b7009306dd6a349829139d8507daec
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Sat Oct 10 16:53:57 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Sat Oct 10 16:53:57 2026 +0300
+
+    Согласовать документацию и серверную конфигурацию Telegram
+    
+    Сохранить действующие серверные функции Nextcloud и описать новый интерфейс Telegram. Секреты и пользовательские материалы не включены.
+
+ .gitattributes                                     |   5 +
+ .gitignore                                         |   1 +
+ AGENTS.md                                          |  83 +++++--
+ README.md                                          |  35 ++-
+ docker-compose.yml                                 |   3 +-
+ ...2_\320\237\320\240\320\236\320\224\320\243.txt" |  83 +++++++
+ ...240\320\236\320\225\320\232\320\242\320\220.md" |   2 +
+ ...236\320\224\320\243\320\232\320\242\320\220.md" | 105 +++++++++
+ ...70\321\217_\320\261\320\276\321\202\320\260.md" | 255 +++++++++++++++++++++
+ 9 files changed, 555 insertions(+), 17 deletions(-)
+
+commit fe9d3e9a8db45ca11ca7ec5c8ebf97822d89e45c
+Merge: 825c016 d2c90b5
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Fri Oct 9 13:20:24 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Fri Oct 9 13:20:24 2026 +0300
+
+    Merge pull request #1 from ProgWizer/codex/speed-up-transcription
+    
+    Codex/speed up transcription
+
+commit d2c90b5a4d1df51bb3e769133e75ed9fc50ddcbf
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Fri Oct 9 13:16:00 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Fri Oct 9 13:16:00 2026 +0300
+
+    Обновить инструкции быстрого профиля бота
+
+ AGENTS.md | 181 +++++++++++++++++++++++++++++++++-----------------------------
+ README.md |  80 +++++++++++++--------------
+ 2 files changed, 135 insertions(+), 126 deletions(-)
+
+commit 2006391969fcadd6987dc7e9120ee5ea9f1424c1
+Author:     Adriana-ML-eng <faust2355678@gmail.com>
+AuthorDate: Fri Oct 9 13:15:19 2026 +0300
+Commit:     GitHub <noreply@github.com>
+CommitDate: Fri Oct 9 13:15:19 2026 +0300
+
+    Ускорить локальную транскрибацию и отправку результата
+    
+    Добавить Whisper turbo с пакетной обработкой, быстрый Docker Compose профиль и отправку исходной расшифровки сразу после распознавания. Выгружать модели между этапами и логировать время без содержимого записи. Сохранить локальную модерацию и подтверждение OpenAI. Проверка: 16 unit-тестов и docker compose config проходят. На сервере профиль ещё не включён: SSH не завершает подключение.
+
+ tgbot/.env.example           |  11 +--
+ tgbot/Dockerfile             |   2 +-
+ tgbot/README.md              | 167 ++++++++++++++++++++++++-------------------
+ tgbot/bot.py                 |  60 ++++++++--------
+ tgbot/compose.fast.yml       |   9 +++
+ tgbot/compose.yml            |   1 +
+ tgbot/moderation.py          |  24 +++++++
+ tgbot/test_media_pipeline.py |  88 +++++++++++++++++++++++
+ tgbot/test_transcription.py  |  58 +++++++++++++++
+ tgbot/transcription.py       |  68 ++++++++++++++++++
+ 10 files changed, 382 insertions(+), 106 deletions(-)
+
+commit 825c0162282cf8ff3eb4468e66b7e9304ed0e0e4
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Tue Oct 6 22:57:33 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Tue Oct 6 22:57:33 2026 +0300
+
+    Initial Nextcloud server and meeting bot project
+
+ .env.example                                       |   4 +
+ .gitignore                                         |  48 ++
+ AGENTS.md                                          |  86 ++++
+ README.md                                          |  40 ++
+ docker-compose.yml                                 |  81 +++
+ tgbot/.env.example                                 |  31 ++
+ tgbot/.gitignore                                   |   5 +
+ tgbot/Dockerfile                                   |  17 +
+ tgbot/README.md                                    |  72 +++
+ tgbot/bot.py                                       | 518 ++++++++++++++++++++
+ tgbot/compose.yml                                  | 100 ++++
+ tgbot/moderation.py                                | 300 ++++++++++++
+ tgbot/moderation_policy.md                         |  24 +
+ tgbot/nextcloud_objects.py                         | 313 ++++++++++++
+ tgbot/openai_pipeline.py                           | 240 +++++++++
+ tgbot/requirements.txt                             |   4 +
+ tgbot/review_ui.py                                 | 541 +++++++++++++++++++++
+ tgbot/test_moderation.py                           |  45 ++
+ tgbot/test_openai_pipeline.py                      |  37 ++
+ tgbot/test_workflow.py                             |  68 +++
+ tgbot/workflow_store.py                            | 238 +++++++++
+ ...240\320\236\320\225\320\232\320\242\320\220.md" | 285 +++++++++++
+ 22 files changed, 3097 insertions(+)

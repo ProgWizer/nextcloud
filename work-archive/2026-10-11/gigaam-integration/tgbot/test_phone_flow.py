@@ -1,0 +1,115 @@
+"""Exercise real aiogram routing with a synthetic Telegram transport."""
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.session.base import BaseSession
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
+
+import bot as app
+import material_ui
+import review_ui
+import workflow_store as store
+
+
+class SyntheticSession(BaseSession):
+    def __init__(self):
+        super().__init__()
+        self.calls=[]
+
+    async def close(self):
+        pass
+
+    async def make_request(self,bot,method,timeout=None):
+        self.calls.append(method)
+        if method.__api_method__=='answerCallbackQuery':
+            return True
+        return Message(message_id=len(self.calls)+100,date=datetime.now(timezone.utc),
+                       chat=Chat(id=101,type='private'),from_user=User(id=999,is_bot=True,first_name='Бот'),
+                       text=getattr(method,'text',None))
+
+    async def stream_content(self,*args,**kwargs):
+        yield b''
+
+
+class PhoneFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_menu_card_edit_and_owner_protection_through_dispatcher(self):
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{
+                'REVIEW_DB_PATH':str(Path(directory)/'state.sqlite3'),'ALLOWED_TELEGRAM_USER_IDS':'101',
+                'NEXTCLOUD_PUBLIC_URL':'http://nextcloud.example'},clear=True):
+            store.initialize()
+            session=SyntheticSession()
+            client=Bot('999:synthetic-test-token',session=session)
+            dispatcher=Dispatcher()
+            dispatcher.include_router(app.router)
+            dispatcher.include_router(material_ui.router)
+            dispatcher.include_router(review_ui.router)
+            count=0
+            async def send(text,user_id=101):
+                nonlocal count
+                count+=1
+                message=Message(message_id=count,date=datetime.now(timezone.utc),chat=Chat(id=user_id,type='private'),
+                                from_user=User(id=user_id,is_bot=False,first_name='Пользователь'),text=text)
+                await dispatcher.feed_update(client,Update(update_id=count,message=message))
+            async def click(data,user_id=101):
+                nonlocal count
+                count+=1
+                message=Message(message_id=count,date=datetime.now(timezone.utc),chat=Chat(id=user_id,type='private'),
+                                from_user=User(id=999,is_bot=True,first_name='Бот'),text='Черновик')
+                query=CallbackQuery(id=str(count),from_user=User(id=user_id,is_bot=False,first_name='Пользователь'),
+                                    chat_instance='synthetic',message=message,data=data)
+                await dispatcher.feed_update(client,Update(update_id=count,callback_query=query))
+            await send('/start')
+            self.assertIn('Что хотите сделать?',session.calls[-1].text)
+            await send('Создать карточку')
+            await send('Подготовить баннер; срок: 2026-10-15')
+            material=store.recent_materials(101)[0]
+            item=store.list_items(material['draft_id'],101)[0]
+            self.assertEqual(item['status'],'pending')
+            await click(f'r:field:{item["id"]}:title')
+            await send('Подготовить баннер для запуска')
+            self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Подготовить баннер')
+            request = store.get_edit_request(101)
+            await click(f'r:save:{item["id"]}:{request["confirmation_token"]}')
+            self.assertEqual(store.get_item(item['id'],101)['payload']['title'],'Подготовить баннер для запуска')
+            await click(f'r:field:{item["id"]}:description')
+            await send('Правка, которую решили отменить')
+            await click(f'r:cancel:{item["id"]}')
+            self.assertNotEqual(store.get_item(item['id'],101)['payload']['description'],'Правка, которую решили отменить')
+            await send('Мои материалы')
+            self.assertIn('Мои материалы',session.calls[-1].text)
+            await click(f'm:open:{material["id"]}',user_id=202)
+            self.assertEqual(session.calls[-1].text,'Нет доступа.')
+            with patch('review_ui.nc.list_boards',new=AsyncMock(return_value=[{'id':1,'title':'Маркетинг'}])), \
+                 patch('review_ui.nc.list_stacks',new=AsyncMock(return_value=[{'id':2,'title':'К выполнению'}])), \
+                 patch('review_ui.nc.create_card',new=AsyncMock(return_value='http://nextcloud.example/card/1')) as create:
+                await click(f'r:board:{item["id"]}:1')
+                await click(f'r:stack:{item["id"]}:2')
+                await click(f'r:publish:{item["id"]}')
+                await click(f'r:publish:{item["id"]}')
+                create.assert_awaited_once()
+            self.assertEqual(store.get_item(item['id'],101)['status'],'done')
+            self.assertIn('Открыть результат',str(session.calls[-1].reply_markup))
+            review_ui._deck_edit_requests[101] = {'field':'title','board_id':1,'stack_id':2,'card_id':3}
+            with patch('review_ui.nc.get_card',new=AsyncMock(return_value={'id':3,'title':'Тест'})), \
+                 patch('review_ui.nc.list_boards',new=AsyncMock(return_value=[{'id':1}])), \
+                 patch('review_ui.nc.update_card',new=AsyncMock()) as update, \
+                 patch('review_ui._show_deck_card',new=AsyncMock()):
+                await send('Обновлённая существующая задача')
+                update.assert_not_awaited()
+                confirm = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
+                await click(confirm)
+                await click(confirm)
+                update.assert_awaited_once()
+                self.assertEqual(update.await_args.args[-1],{'title':'Обновлённая существующая задача'})
+            await send('/task Новое тестовое поручение')
+            self.assertEqual(store.recent_materials(101)[0]['raw_text'],'Новое тестовое поручение')
+            await client.session.close()
+
+
+if __name__=='__main__':
+    unittest.main()

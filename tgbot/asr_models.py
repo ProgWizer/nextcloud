@@ -3,14 +3,17 @@
 import hashlib
 from pathlib import Path
 
-PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
-PARAKEET_REVISION = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+MODEL_NAME = "gigaam-v3-e2e-rnnt"
+GIGAAM_REPO = "istupakov/gigaam-v3-onnx"
+GIGAAM_REVISION = "322c3b29492673eb7d0b434bfa9dfb8653e34d02"
 # Checksums identify the int8 conversion actually tested, including Silero VAD.
 MODEL_FILES = {
-    "parakeet/config.json": (97, "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
-    "parakeet/decoder_joint-model.int8.onnx": (18202004, "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
-    "parakeet/encoder-model.int8.onnx": (652183999, "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
-    "parakeet/vocab.txt": (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    "gigaam/config.json": (135, "0641fcf73f4af791c73f05083e38a658ff5dcbee3534a0c61396c10f4b97f0fe"),
+    "gigaam/v3_e2e_rnnt.yaml": (1041, "d23270a1f327e365ebc4554b7ceee69ac12898e21092c18085151516aa58f91b"),
+    "gigaam/v3_e2e_rnnt_encoder.int8.onnx": (224570477, "4e0e076a6076cd110277e529b8ac8f32cd5297f7fbebad5341ae8ddb7d00817b"),
+    "gigaam/v3_e2e_rnnt_decoder.int8.onnx": (1159170, "89014e134865615b91e037157e46e389b1271e6072460efc010ea08e61e23146"),
+    "gigaam/v3_e2e_rnnt_joint.int8.onnx": (687791, "ade116563dbf66e503b0994efab6b5861412743e52bf31c39fc3fffa3783d5d1"),
+    "gigaam/v3_e2e_rnnt_vocab.txt": (13354, "39abae20e692998290c574e606f11a9edef2902a1995463fcff63d1490cf22b7"),
     "vad/config.json": (30, "1094039d370c82889582ba739a3d1caac5754c8b3a17a66a534200c9f72086e2"),
     "vad/silero_vad.onnx": (2327524, "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"),
 }

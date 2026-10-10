@@ -1,0 +1,78 @@
+commit bfc3049241c440a124ecf8529fbb4cf5c855ebf7
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Thu Oct 8 21:05:09 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Thu Oct 8 21:05:09 2026 +0300
+
+    Improve task request and review UX
+
+ AGENTS.md                                          |   6 +-
+ README.md                                          |   2 +-
+ tgbot/README.md                                    |  14 +-
+ tgbot/bot.py                                       | 170 +++++++++++----------
+ tgbot/moderation.py                                |  14 +-
+ tgbot/nextcloud_objects.py                         |  46 +++++-
+ tgbot/openai_pipeline.py                           |   7 +-
+ tgbot/review_ui.py                                 | 137 +++++++++++++++--
+ tgbot/test_moderation.py                           |   2 +-
+ tgbot/test_workflow.py                             |  49 ++++++
+ tgbot/workflow_store.py                            |   3 +
+ ...236\320\224\320\243\320\232\320\242\320\220.md" |  14 +-
+ 12 files changed, 337 insertions(+), 127 deletions(-)
+
+commit 91b5f0342d9dae756388c15a875f33dc1e600e16
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Thu Oct 8 01:21:02 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Thu Oct 8 01:21:02 2026 +0300
+
+    Build reviewed meeting pipeline with durable approvals
+
+ .gitignore                                         |   1 +
+ AGENTS.md                                          |  15 +
+ README.md                                          |   3 +-
+ tgbot/.env.example                                 |   1 +
+ tgbot/README.md                                    |  36 +--
+ tgbot/bot.py                                       | 336 ++++++++++++---------
+ tgbot/compose.yml                                  |   2 +-
+ tgbot/moderation.py                                |  18 ++
+ tgbot/nextcloud_objects.py                         |  11 +-
+ tgbot/openai_pipeline.py                           |  22 +-
+ tgbot/review_ui.py                                 |  11 +-
+ tgbot/test_moderation.py                           |  13 +-
+ tgbot/test_workflow.py                             |   9 +
+ tgbot/workflow_store.py                            |  44 +++
+ ...236\320\224\320\243\320\232\320\242\320\220.md" |  51 ++++
+ 15 files changed, 404 insertions(+), 169 deletions(-)
+
+commit 825c0162282cf8ff3eb4468e66b7e9304ed0e0e4
+Author:     ProgWizer <arutyunovdr@yandex.ru>
+AuthorDate: Tue Oct 6 22:57:33 2026 +0300
+Commit:     ProgWizer <arutyunovdr@yandex.ru>
+CommitDate: Tue Oct 6 22:57:33 2026 +0300
+
+    Initial Nextcloud server and meeting bot project
+
+ .env.example                                       |   4 +
+ .gitignore                                         |  48 ++
+ AGENTS.md                                          |  86 ++++
+ README.md                                          |  40 ++
+ docker-compose.yml                                 |  81 +++
+ tgbot/.env.example                                 |  31 ++
+ tgbot/.gitignore                                   |   5 +
+ tgbot/Dockerfile                                   |  17 +
+ tgbot/README.md                                    |  72 +++
+ tgbot/bot.py                                       | 518 ++++++++++++++++++++
+ tgbot/compose.yml                                  | 100 ++++
+ tgbot/moderation.py                                | 300 ++++++++++++
+ tgbot/moderation_policy.md                         |  24 +
+ tgbot/nextcloud_objects.py                         | 313 ++++++++++++
+ tgbot/openai_pipeline.py                           | 240 +++++++++
+ tgbot/requirements.txt                             |   4 +
+ tgbot/review_ui.py                                 | 541 +++++++++++++++++++++
+ tgbot/test_moderation.py                           |  45 ++
+ tgbot/test_openai_pipeline.py                      |  37 ++
+ tgbot/test_workflow.py                             |  68 +++
+ tgbot/workflow_store.py                            | 238 +++++++++
+ ...240\320\236\320\225\320\232\320\242\320\220.md" | 285 +++++++++++
+ 22 files changed, 3097 insertions(+)

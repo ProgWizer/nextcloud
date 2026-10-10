@@ -1,0 +1,377 @@
+{
+  "created_utc": "2026-10-10T14:58:34.840156+00:00",
+  "source": {
+    "material_id": "IZEh5vJIyvvd",
+    "duration": 493.6335,
+    "audio_sha256": "79197d80489491f6c75cf8bc78404ede75f4466b1bb9535e2c13085b65b69bc7",
+    "synthetic_only": false,
+    "owner_authorized_original_recording": true
+  },
+  "conditions": {
+    "bot_image": "sha256:6530422148cca8580ff299c598ce220ef4917e26eed64564f08152adf93dc4a0",
+    "cpu_limit": 1,
+    "memory_limit_gib": 4,
+    "source_material_id": "IZEh5vJIyvvd"
+  },
+  "model_manifest": {
+    "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+    "revision_before_download": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+    "versions": {
+      "onnx-asr": "0.12.0",
+      "onnxruntime": "1.30.0",
+      "faster-whisper": "1.2.1",
+      "ctranslate2": "4.8.2",
+      "numpy": "2.5.3",
+      "huggingface-hub": "1.33.0"
+    },
+    "files": {
+      "parakeet/config.json": {
+        "bytes": 97,
+        "sha256": "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"
+      },
+      "parakeet/decoder_joint-model.int8.onnx": {
+        "bytes": 18202004,
+        "sha256": "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"
+      },
+      "parakeet/encoder-model.int8.onnx": {
+        "bytes": 652183999,
+        "sha256": "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"
+      },
+      "parakeet/vocab.txt": {
+        "bytes": 93939,
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+      },
+      "vad/config.json": {
+        "bytes": 30,
+        "sha256": "1094039d370c82889582ba739a3d1caac5754c8b3a17a66a534200c9f72086e2"
+      },
+      "vad/silero_vad.onnx": {
+        "bytes": 2327524,
+        "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+      }
+    },
+    "preparation_seconds": 15.550540289012133
+  },
+  "parakeet": {
+    "model": "parakeet",
+    "load_seconds": 5.759191076998832,
+    "warm_seconds": 0.7815800489916,
+    "settings": {
+      "model": "parakeet-tdt-0.6b-v3",
+      "runtime": "onnx-asr",
+      "precision": "int8",
+      "threads": 1,
+      "batch_size": 1,
+      "vad": "Silero",
+      "vad_max_seconds": 25,
+      "vad_min_silence_ms": 500,
+      "vad_pad_ms": 200,
+      "timestamps": "token and segment",
+      "language": "automatic, Russian supported"
+    },
+    "runs": [
+      {
+        "run": 1,
+        "seconds": 125.21527918399079,
+        "audio_seconds": 493.6335,
+        "real_time_factor": 0.2536604164506477,
+        "speed_times_realtime": 3.9422784760528873,
+        "cpu_seconds": 123.52213200000001,
+        "peak_rss_mib": 1532.109375,
+        "segments": 45,
+        "characters": 5452,
+        "first_speech_start": 0.472,
+        "last_speech_end": 493.6335,
+        "timestamp_errors": [],
+        "text_sha256": "6be099117800024c64bb063a362fabccdcfa4e4a9178f18b74d3c9d4dfdd722d"
+      },
+      {
+        "run": 2,
+        "seconds": 125.0166967119876,
+        "audio_seconds": 493.6335,
+        "real_time_factor": 0.25325812918286056,
+        "speed_times_realtime": 3.94854057884147,
+        "cpu_seconds": 123.111072,
+        "peak_rss_mib": 1601.609375,
+        "segments": 45,
+        "characters": 5452,
+        "first_speech_start": 0.472,
+        "last_speech_end": 493.6335,
+        "timestamp_errors": [],
+        "text_sha256": "6be099117800024c64bb063a362fabccdcfa4e4a9178f18b74d3c9d4dfdd722d"
+      }
+    ],
+    "complete": true,
+    "host_load_average": 4.840782752403846
+  },
+  "whisper": {
+    "model": "whisper",
+    "load_seconds": 8.571744561006199,
+    "warm_seconds": 30.601161596991005,
+    "settings": {
+      "model": "Whisper large-v3-turbo",
+      "runtime": "faster-whisper",
+      "precision": "int8",
+      "threads": 1,
+      "batch_size": 4,
+      "beam_size": 1,
+      "vad_min_silence_ms": 500,
+      "timestamps": "segment",
+      "language": "ru"
+    },
+    "runs": [
+      {
+        "run": 1,
+        "seconds": 595.7879721080099,
+        "audio_seconds": 493.6335,
+        "real_time_factor": 1.2069439616800923,
+        "speed_times_realtime": 0.8285388814638737,
+        "cpu_seconds": 590.3897270000001,
+        "peak_rss_mib": 2887.04296875,
+        "segments": 79,
+        "characters": 5253,
+        "first_speech_start": 0.53,
+        "last_speech_end": 493.16,
+        "timestamp_errors": [],
+        "text_sha256": "fa0fa35dfbb0808b502e2ba1069da9f1cd3732ce3b8e80d57a864d0c38ab3d73"
+      }
+    ],
+    "complete": true,
+    "host_load_average": 3.6609954833984375
+  },
+  "parakeet_mean_seconds": 125.1159879479892,
+  "speedup_vs_repeated_whisper": 4.761885206514768,
+  "quality_reference": "Whisper output is a comparison baseline, not a human ground truth",
+  "normalization": "lowercase, punctuation removed, ё -> е; number spellings are not normalized",
+  "text_disagreement": {
+    "reference_words": 800,
+    "hypothesis_words": 831,
+    "edit_count": 92,
+    "disagreement_rate": 0.115,
+    "substitutions": 41,
+    "deletions": 10,
+    "insertions": 41,
+    "matched": 749
+  },
+  "whisper_repeat_vs_original": {
+    "reference_words": 800,
+    "hypothesis_words": 800,
+    "edit_count": 0,
+    "disagreement_rate": 0.0,
+    "substitutions": 0,
+    "deletions": 0,
+    "insertions": 0,
+    "matched": 800
+  },
+  "parakeet_repeat_identical": true,
+  "language_check": {
+    "parakeet_cyrillic_characters": 4415,
+    "parakeet_latin_characters": 24
+  },
+  "time_windows": [
+    {
+      "start": 0,
+      "end": 30,
+      "reference_words": 42,
+      "hypothesis_words": 43,
+      "edit_count": 9,
+      "disagreement_rate": 0.21428571428571427,
+      "substitutions": 6,
+      "deletions": 1,
+      "insertions": 2,
+      "matched": 35
+    },
+    {
+      "start": 30,
+      "end": 60,
+      "reference_words": 28,
+      "hypothesis_words": 31,
+      "edit_count": 4,
+      "disagreement_rate": 0.14285714285714285,
+      "substitutions": 1,
+      "deletions": 0,
+      "insertions": 3,
+      "matched": 27
+    },
+    {
+      "start": 60,
+      "end": 90,
+      "reference_words": 46,
+      "hypothesis_words": 36,
+      "edit_count": 21,
+      "disagreement_rate": 0.45652173913043476,
+      "substitutions": 1,
+      "deletions": 15,
+      "insertions": 5,
+      "matched": 30
+    },
+    {
+      "start": 90,
+      "end": 120,
+      "reference_words": 43,
+      "hypothesis_words": 67,
+      "edit_count": 28,
+      "disagreement_rate": 0.6511627906976745,
+      "substitutions": 2,
+      "deletions": 1,
+      "insertions": 25,
+      "matched": 40
+    },
+    {
+      "start": 120,
+      "end": 150,
+      "reference_words": 57,
+      "hypothesis_words": 31,
+      "edit_count": 32,
+      "disagreement_rate": 0.5614035087719298,
+      "substitutions": 6,
+      "deletions": 26,
+      "insertions": 0,
+      "matched": 25
+    },
+    {
+      "start": 150,
+      "end": 180,
+      "reference_words": 53,
+      "hypothesis_words": 75,
+      "edit_count": 24,
+      "disagreement_rate": 0.4528301886792453,
+      "substitutions": 2,
+      "deletions": 0,
+      "insertions": 22,
+      "matched": 51
+    },
+    {
+      "start": 180,
+      "end": 210,
+      "reference_words": 42,
+      "hypothesis_words": 42,
+      "edit_count": 15,
+      "disagreement_rate": 0.35714285714285715,
+      "substitutions": 5,
+      "deletions": 5,
+      "insertions": 5,
+      "matched": 32
+    },
+    {
+      "start": 210,
+      "end": 240,
+      "reference_words": 55,
+      "hypothesis_words": 50,
+      "edit_count": 7,
+      "disagreement_rate": 0.12727272727272726,
+      "substitutions": 2,
+      "deletions": 5,
+      "insertions": 0,
+      "matched": 48
+    },
+    {
+      "start": 240,
+      "end": 270,
+      "reference_words": 29,
+      "hypothesis_words": 37,
+      "edit_count": 9,
+      "disagreement_rate": 0.3103448275862069,
+      "substitutions": 1,
+      "deletions": 0,
+      "insertions": 8,
+      "matched": 28
+    },
+    {
+      "start": 270,
+      "end": 300,
+      "reference_words": 47,
+      "hypothesis_words": 48,
+      "edit_count": 3,
+      "disagreement_rate": 0.06382978723404255,
+      "substitutions": 2,
+      "deletions": 0,
+      "insertions": 1,
+      "matched": 45
+    },
+    {
+      "start": 300,
+      "end": 330,
+      "reference_words": 61,
+      "hypothesis_words": 59,
+      "edit_count": 6,
+      "disagreement_rate": 0.09836065573770492,
+      "substitutions": 4,
+      "deletions": 2,
+      "insertions": 0,
+      "matched": 55
+    },
+    {
+      "start": 330,
+      "end": 360,
+      "reference_words": 67,
+      "hypothesis_words": 71,
+      "edit_count": 7,
+      "disagreement_rate": 0.1044776119402985,
+      "substitutions": 1,
+      "deletions": 1,
+      "insertions": 5,
+      "matched": 65
+    },
+    {
+      "start": 360,
+      "end": 390,
+      "reference_words": 35,
+      "hypothesis_words": 44,
+      "edit_count": 21,
+      "disagreement_rate": 0.6,
+      "substitutions": 4,
+      "deletions": 4,
+      "insertions": 13,
+      "matched": 27
+    },
+    {
+      "start": 390,
+      "end": 420,
+      "reference_words": 57,
+      "hypothesis_words": 60,
+      "edit_count": 24,
+      "disagreement_rate": 0.42105263157894735,
+      "substitutions": 1,
+      "deletions": 10,
+      "insertions": 13,
+      "matched": 46
+    },
+    {
+      "start": 420,
+      "end": 450,
+      "reference_words": 36,
+      "hypothesis_words": 36,
+      "edit_count": 2,
+      "disagreement_rate": 0.05555555555555555,
+      "substitutions": 2,
+      "deletions": 0,
+      "insertions": 0,
+      "matched": 34
+    },
+    {
+      "start": 450,
+      "end": 480,
+      "reference_words": 69,
+      "hypothesis_words": 58,
+      "edit_count": 15,
+      "disagreement_rate": 0.21739130434782608,
+      "substitutions": 4,
+      "deletions": 11,
+      "insertions": 0,
+      "matched": 54
+    },
+    {
+      "start": 480,
+      "end": 493.6335,
+      "reference_words": 33,
+      "hypothesis_words": 43,
+      "edit_count": 10,
+      "disagreement_rate": 0.30303030303030304,
+      "substitutions": 0,
+      "deletions": 0,
+      "insertions": 10,
+      "matched": 33
+    }
+  ]
+}

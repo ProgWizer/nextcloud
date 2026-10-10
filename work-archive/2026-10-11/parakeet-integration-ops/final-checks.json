@@ -1,0 +1,7 @@
+{
+  "installed_tests": 66,
+  "polling_started": true,
+  "nextcloud_ok": true,
+  "temporary_container_removed": true,
+  "image": "sha256:3d25e9f7c83927822e05274c20f0e9630c1c349ee3388e82b8f24434c6e06f96"
+}

@@ -95,10 +95,15 @@ class PhoneFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.get_item(item['id'],101)['status'],'done')
             self.assertIn('Открыть результат',str(session.calls[-1].reply_markup))
             review_ui._deck_edit_requests[101] = {'field':'title','board_id':1,'stack_id':2,'card_id':3}
-            with patch('review_ui.nc.get_card',new=AsyncMock(return_value={'id':3})), \
+            with patch('review_ui.nc.get_card',new=AsyncMock(return_value={'id':3,'title':'Тест'})), \
+                 patch('review_ui.nc.list_boards',new=AsyncMock(return_value=[{'id':1}])), \
                  patch('review_ui.nc.update_card',new=AsyncMock()) as update, \
                  patch('review_ui._show_deck_card',new=AsyncMock()):
                 await send('Обновлённая существующая задача')
+                update.assert_not_awaited()
+                confirm = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
+                await click(confirm)
+                await click(confirm)
                 update.assert_awaited_once()
                 self.assertEqual(update.await_args.args[-1],{'title':'Обновлённая существующая задача'})
             await send('/task Новое тестовое поручение')

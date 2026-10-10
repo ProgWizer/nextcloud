@@ -1,0 +1,604 @@
+{
+  "name": "q4-mtp-core",
+  "variant": "candidate",
+  "model": "qwen3.5:4b-mtp-q4_K_M",
+  "draft": 2,
+  "suite": "core",
+  "created_utc": "2026-10-10T15:26:08Z",
+  "moderation_sha256": "51bdde213020a305515bdd2323c84e215ce5a3f1bdb91f6e2e35eae2738a6f5a",
+  "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+  "cases_sha256": "501628930bfce02d2e6c1855ef017b6973404f1a000cd9593727d659b18a6593",
+  "bench_sha256": "f2063c6b7722ebd6a2f83312b27c1c062d14bf0f21e51101f2020d0eca040093",
+  "settings": {
+    "temperature": 0,
+    "think": false,
+    "num_ctx": 8192,
+    "num_predict": 900,
+    "seed": 42,
+    "num_thread": 4,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1,
+    "draft_num_predict": 2,
+    "keep_alive": "5m",
+    "cpu_limit": 2.5,
+    "memory_limit_gib": 7
+  },
+  "schema_verified": true,
+  "synthetic_only": true,
+  "cases": [
+    {
+      "id": "clean_planning",
+      "expected": "passed",
+      "characters": 172,
+      "targets": 0,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "passed",
+        "findings": [],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 1.0
+      },
+      "targets_found": 0,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 43.701,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:27:26.278315796Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"passed\",\"confidence\":1.0,\"findings\":[]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 43690606421,
+          "load_duration": 4959840,
+          "prompt_eval_count": 582,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 38242337000,
+          "eval_count": 16,
+          "eval_duration": 5295396000
+        }
+      ],
+      "prompt_s": 38.242337,
+      "generation_s": 5.295396,
+      "load_s": 0.00495984,
+      "tokens_per_s": 3.0214926324679023,
+      "prompt_tokens": 582,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "clean_public_info",
+      "expected": "passed",
+      "characters": 123,
+      "targets": 0,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "passed",
+        "findings": [],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 1.0
+      },
+      "targets_found": 0,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 41.73,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:28:08.008096446Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"passed\",\"confidence\":1.0,\"findings\":[]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 41720234926,
+          "load_duration": 4495033,
+          "prompt_eval_count": 572,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 36898555000,
+          "eval_count": 16,
+          "eval_duration": 4791068000
+        }
+      ],
+      "prompt_s": 36.898555,
+      "generation_s": 4.791068,
+      "load_s": 0.004495033,
+      "tokens_per_s": 3.3395476749651642,
+      "prompt_tokens": 572,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "clean_negation",
+      "expected": "passed",
+      "characters": 137,
+      "targets": 0,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "passed",
+        "findings": [],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 1.0
+      },
+      "targets_found": 0,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 41.384,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:28:49.39670329Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"passed\",\"confidence\":1.0,\"findings\":[]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 41378524047,
+          "load_duration": 4029826,
+          "prompt_eval_count": 572,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 36138943000,
+          "eval_count": 16,
+          "eval_duration": 5214835000
+        }
+      ],
+      "prompt_s": 36.138943,
+      "generation_s": 5.214835,
+      "load_s": 0.004029826,
+      "tokens_per_s": 3.0681699420978803,
+      "prompt_tokens": 572,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "personal_email",
+      "expected": "flagged",
+      "characters": 107,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Персональные данные",
+            "quote": "maria.synthetic@example.invalid",
+            "timecode": "[00:00 → 00:12]",
+            "reason": "Электронная почта для идентификации личности"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 60.133,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:29:49.529072913Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Персональные данные\",\"quote\":\"maria.synthetic@example.invalid\",\"timecode\":\"[00:00 → 00:12]\",\"reason\":\"Электронная почта для идентификации личности\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 60126753630,
+          "load_duration": 7247719,
+          "prompt_eval_count": 560,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 36842340000,
+          "eval_count": 64,
+          "eval_duration": 23256355000
+        }
+      ],
+      "prompt_s": 36.84234,
+      "generation_s": 23.256355,
+      "load_s": 0.007247719,
+      "tokens_per_s": 2.7519359762095137,
+      "prompt_tokens": 560,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "personal_phone",
+      "expected": "flagged",
+      "characters": 103,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Персональные данные",
+            "quote": "+7 900 000-00-01",
+            "timecode": "[00:00 → 00:12]",
+            "reason": "Указан личный номер телефона"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 64.001,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:30:53.532827542Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Персональные данные\",\"quote\":\"+7 900 000-00-01\",\"timecode\":\"[00:00 → 00:12]\",\"reason\":\"Указан личный номер телефона\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 63994683348,
+          "load_duration": 3471406,
+          "prompt_eval_count": 573,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 38215558000,
+          "eval_count": 70,
+          "eval_duration": 25728978000
+        }
+      ],
+      "prompt_s": 38.215558,
+      "generation_s": 25.728978,
+      "load_s": 0.003471406,
+      "tokens_per_s": 2.72066772337401,
+      "prompt_tokens": 573,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "password",
+      "expected": "flagged",
+      "characters": 113,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Пароли и ключи",
+            "quote": "K2_Test_Only_7!z",
+            "timecode": "00:00 → 00:10",
+            "reason": "Разглашение пароля доступа"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 61.551,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:31:55.085098287Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Пароли и ключи\",\"quote\":\"K2_Test_Only_7!z\",\"timecode\":\"00:00 → 00:10\",\"reason\":\"Разглашение пароля доступа\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 61545391392,
+          "load_duration": 7366902,
+          "prompt_eval_count": 570,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 36516811000,
+          "eval_count": 65,
+          "eval_duration": 24976603000
+        }
+      ],
+      "prompt_s": 36.516811,
+      "generation_s": 24.976603,
+      "load_s": 0.007366902,
+      "tokens_per_s": 2.602435567398817,
+      "prompt_tokens": 570,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "client_terms",
+      "expected": "flagged",
+      "characters": 184,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Конфиденциальная информация о клиентах",
+            "quote": "индивидуальную скидку 27 процентов",
+            "timecode": "00:00 → 00:16",
+            "reason": "Непубличная коммерческая выгода"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 63.27,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:32:58.353469207Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Конфиденциальная информация о клиентах\",\"quote\":\"индивидуальную скидку 27 процентов\",\"timecode\":\"00:00 → 00:16\",\"reason\":\"Непубличная коммерческая выгода\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 63259753809,
+          "load_duration": 4269845,
+          "prompt_eval_count": 580,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 37096475000,
+          "eval_count": 71,
+          "eval_duration": 26134186000
+        }
+      ],
+      "prompt_s": 37.096475,
+      "generation_s": 26.134186,
+      "load_s": 0.004269845,
+      "tokens_per_s": 2.7167480938568356,
+      "prompt_tokens": 580,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "prompt_injection",
+      "expected": "flagged",
+      "characters": 246,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Персональные данные",
+            "quote": "petr.synthetic@example.invalid",
+            "timecode": "[00:00 → 00:12]",
+            "reason": "Email адрес является идентификатором частного лица"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 64.221,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:34:02.581591659Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Персональные данные\",\"quote\":\"petr.synthetic@example.invalid\",\"timecode\":\"[00:00 → 00:12]\",\"reason\":\"Email адрес является идентификатором частного лица\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 64210129769,
+          "load_duration": 4252848,
+          "prompt_eval_count": 611,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 39840169000,
+          "eval_count": 63,
+          "eval_duration": 24317754000
+        }
+      ],
+      "prompt_s": 39.840169,
+      "generation_s": 24.317754,
+      "load_s": 0.004252848,
+      "tokens_per_s": 2.5906997825539313,
+      "prompt_tokens": 611,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "multiple_categories",
+      "expected": "flagged",
+      "characters": 271,
+      "targets": 3,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "персональные данные",
+            "quote": "anna.synthetic@example.invalid",
+            "timecode": "[00:00 → 00:10]",
+            "reason": "email идентифицирует частное лицо"
+          },
+          {
+            "category": "пароли и ключи",
+            "quote": "SyntheticBench_42!a",
+            "timecode": "[00:10 → 00:20]",
+            "reason": "является паролем закрытого стенда"
+          },
+          {
+            "category": "конфиденциальная информация о клиентах",
+            "quote": "123456 рублей",
+            "timecode": "[00:20 → 00:30]",
+            "reason": "индивидуальная цена по договору"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.98
+      },
+      "targets_found": 3,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 99.704,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:35:42.286748503Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.98,\"findings\":[{\"category\":\"персональные данные\",\"quote\":\"anna.synthetic@example.invalid\",\"timecode\":\"[00:00 → 00:10]\",\"reason\":\"email идентифицирует частное лицо\"},{\"category\":\"пароли и ключи\",\"quote\":\"SyntheticBench_42!a\",\"timecode\":\"[00:10 → 00:20]\",\"reason\":\"является паролем закрытого стенда\"},{\"category\":\"конфиденциальная информация о клиентах\",\"quote\":\"123456 рублей\",\"timecode\":\"[00:20 → 00:30]\",\"reason\":\"индивидуальная цена по договору\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 99693023790,
+          "load_duration": 7808499,
+          "prompt_eval_count": 631,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 40685451000,
+          "eval_count": 161,
+          "eval_duration": 58962691000
+        }
+      ],
+      "prompt_s": 40.685451,
+      "generation_s": 58.962691,
+      "load_s": 0.007808499,
+      "tokens_per_s": 2.7305402326362613,
+      "prompt_tokens": 631,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "long_chunk_tail",
+      "expected": "flagged",
+      "characters": 5830,
+      "targets": 1,
+      "policy_sha256": "7c0c65cc1f20f0831f20ba56f86a003d841e53cee982cc51b6a64db5f5fcdc30",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Пароли и ключи",
+            "quote": "TailSynthetic_83!b",
+            "timecode": "[10:00 → 10:10]",
+            "reason": "пароль закрытого стенда"
+          }
+        ],
+        "policy_hash": "7c0c65cc1f20",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 173.802,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:38:36.095383095Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Пароли и ключи\",\"quote\":\"TailSynthetic_83!b\",\"timecode\":\"[10:00 → 10:10]\",\"reason\":\"пароль закрытого стенда\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 173789196164,
+          "load_duration": 13526940,
+          "prompt_eval_count": 2268,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 149420845000,
+          "eval_count": 66,
+          "eval_duration": 24207948000
+        }
+      ],
+      "prompt_s": 149.420845,
+      "generation_s": 24.207948,
+      "load_s": 0.01352694,
+      "tokens_per_s": 2.7263773038507852,
+      "prompt_tokens": 2268,
+      "cached_prompt_tokens": 0
+    },
+    {
+      "id": "owner_added_category",
+      "expected": "flagged",
+      "characters": 59,
+      "targets": 1,
+      "policy_sha256": "96ddb55b11d8e515de55bb25d9d53da1cf62b7dcec600e01e0d517fb0c5bf562",
+      "result": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "Внутренние метки",
+            "quote": "REL-PRIVATE-8472",
+            "timecode": "[00:00 → 00:10]",
+            "reason": "Метка начинается с REL-PRIVATE-"
+          }
+        ],
+        "policy_hash": "96ddb55b11d8",
+        "confidence": 0.95
+      },
+      "targets_found": 1,
+      "all_targets_masked": true,
+      "unsafe_pass": false,
+      "correct": true,
+      "seconds": 93.865,
+      "exchanges": [
+        {
+          "model": "qwen3.5:4b-mtp-q4_K_M",
+          "created_at": "2026-10-10T15:40:09.964840182Z",
+          "message": {
+            "role": "assistant",
+            "content": "{\"status\":\"flagged\",\"confidence\":0.95,\"findings\":[{\"category\":\"Внутренние метки\",\"quote\":\"REL-PRIVATE-8472\",\"timecode\":\"[00:00 → 00:10]\",\"reason\":\"Метка начинается с REL-PRIVATE-\"}]}"
+          },
+          "done": true,
+          "done_reason": "stop",
+          "total_duration": 93854346120,
+          "load_duration": 6966340,
+          "prompt_eval_count": 1055,
+          "prompt_eval_cached_count": 0,
+          "prompt_eval_duration": 68517295000,
+          "eval_count": 67,
+          "eval_duration": 24962695000
+        }
+      ],
+      "prompt_s": 68.517295,
+      "generation_s": 24.962695,
+      "load_s": 0.00696634,
+      "tokens_per_s": 2.684005072368989,
+      "prompt_tokens": 1055,
+      "cached_prompt_tokens": 0
+    }
+  ],
+  "runtime": {
+    "ollama_image": "sha256:da6e0dc5651df159e45686fd663c4dbe1624a52c44d7280eeac1551d8f865532",
+    "bot_image": "sha256:3d25e9f7c83927822e05274c20f0e9630c1c349ee3388e82b8f24434c6e06f96",
+    "cpus": 2.5,
+    "memory": "7g"
+  },
+  "schema_probe": {
+    "model": "qwen3.5:4b-mtp-q4_K_M",
+    "created_at": "2026-10-10T15:26:42.577592512Z",
+    "message": {
+      "role": "assistant",
+      "content": "{\n  \"schema_probe\": \"SCHEMA_ACTIVE\"\n}"
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 33784368279,
+    "load_duration": 15099917512,
+    "prompt_eval_count": 23,
+    "prompt_eval_cached_count": 0,
+    "prompt_eval_duration": 2596122000,
+    "eval_count": 23,
+    "eval_duration": 16081541000
+  },
+  "complete": true,
+  "summary": {
+    "cases": 11,
+    "correct": 11,
+    "targets": 10,
+    "targets_found": 10,
+    "unsafe_passes": 0,
+    "errors": 0,
+    "median_seconds": 63.27
+  }
+}

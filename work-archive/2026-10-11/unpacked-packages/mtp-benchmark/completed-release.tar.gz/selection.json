@@ -1,0 +1,13 @@
+{
+  "state": "validated",
+  "selected": "q4-prompt",
+  "extended_summary": {
+    "cases": 20,
+    "correct": 18,
+    "targets": 14,
+    "targets_found": 14,
+    "unsafe_passes": 0,
+    "errors": 0,
+    "median_seconds": 58.239
+  }
+}
