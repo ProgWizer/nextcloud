@@ -43,6 +43,7 @@ backup/
 
 # Логи и временные файлы
 *.log
+*.bak
 *.tmp
 .DS_Store
 Thumbs.db

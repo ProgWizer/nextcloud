@@ -14,6 +14,24 @@ from urllib.parse import quote
 MAX_POLICY_BYTES = 20_000
 CHUNK_CHAR_LIMIT = 7_000
 
+# A small deterministic floor catches obvious secrets even when the local model
+# misses them. It is deliberately conservative: a hit requires manual review.
+OBVIOUS_SECRET_PATTERNS = (
+    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\b(?:пароль|password|api[_ -]?key|токен|secret)\s*[:=—-]\s*(?!\[СКРЫТО:)[^\s,;]+", re.IGNORECASE),
+    re.compile(r"(?<!\d)(?:\+7|8)[\s(.-]*\d{3}[\s).-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}(?!\d)"),
+)
+
+
+def mask_obvious_secrets(text: str) -> tuple[str, int]:
+    """Redact local pattern hits and return their count; any hit blocks cloud use."""
+    count = 0
+    for pattern in OBVIOUS_SECRET_PATTERNS:
+        text, found = pattern.subn("[СКРЫТО: требуется проверка]", text)
+        count += found
+    return text, count
+
 OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -240,30 +258,6 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
     )
 
 
-async def unload_moderator() -> None:
-    """Release Ollama weights between jobs; never include meeting text."""
-    import aiohttp
-
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://nextcloud-moderator:11434").rstrip("/")
-    payload = {
-        "model": os.getenv("OLLAMA_MODEL", "qwen3.5:4b-q4_K_M"),
-        "messages": [],
-        "stream": False,
-        "keep_alive": 0,
-    }
-    try:
-        timeout = aiohttp.ClientTimeout(total=8, connect=3)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(f"{base_url}/api/chat", json=payload) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"Ollama unload failed with HTTP {response.status}")
-                await response.read()
-        logging.info("Local moderator model unload completed")
-    except Exception as exc:
-        # An unavailable moderator must not prevent raw local transcription.
-        logging.warning("Could not unload local moderator: %s", type(exc).__name__)
-
-
 def mask_transcript(text: str, findings: tuple[Finding, ...]) -> tuple[str, int]:
     """Mask only model-provided exact quotes on matching timestamped lines.
 
@@ -298,16 +292,16 @@ def render_processed_copy(
     """Build a safe-to-review copy; never mutate the raw transcript."""
     if result.status == "passed":
         body = transcript
-        decision = "Проверка пройдена локально. Запрещённых фрагментов по текущей политике не найдено."
-        summary = "Совпадений: 0"
+        decision = "Проверка завершена. Чувствительные фрагменты не найдены."
+        summary = "Текст готов к следующему этапу."
     elif result.status == "flagged":
         body, masked_count = mask_transcript(transcript, result.findings)
         categories = sorted({finding.category for finding in result.findings})
-        decision = "Найдены фрагменты, замаскированные только в этой копии. Исходная расшифровка не изменена."
-        summary = f"Замаскировано фрагментов: {masked_count}; категории: {', '.join(categories)}"
+        decision = "Чувствительные фрагменты скрыты в этой версии."
+        summary = f"Скрыто фрагментов: {masked_count}; категории: {', '.join(categories)}"
     else:
         body, masked_count = mask_transcript(transcript, result.findings) if result.findings else (transcript, 0)
-        decision = "Нужно проверить вручную. Не передавать внешним моделям и не создавать задачи автоматически."
+        decision = "Нужна ручная проверка перед созданием материалов."
         summary = (
             f"Неподтверждённых совпадений: {len(result.findings)}; "
             f"известные точные совпадения замаскированы: {masked_count}"
@@ -315,10 +309,32 @@ def render_processed_copy(
 
     header = (
         f"# Проверенная копия: {filename}\n\n"
-        f"> **Результат локальной проверки:** {decision}\n"
+        f"> **Результат проверки:** {decision}\n"
         f"> **Итог:** {summary}\n"
-        f"> **Уверенность локальной модели:** {result.confidence:.0%}\n"
-        f"> **Политика:** `{result.policy_hash}`\n\n"
         "---\n\n"
     )
     return header + body
+
+
+async def unload_moderator() -> None:
+    """Release Ollama weights between jobs; never include meeting text."""
+    import aiohttp
+
+    base_url = os.getenv("OLLAMA_BASE_URL", "http://nextcloud-moderator:11434").rstrip("/")
+    payload = {
+        "model": os.getenv("OLLAMA_MODEL", "qwen3.5:4b-q4_K_M"),
+        "messages": [],
+        "stream": False,
+        "keep_alive": 0,
+    }
+    try:
+        timeout = aiohttp.ClientTimeout(total=8, connect=3)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(f"{base_url}/api/chat", json=payload) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Ollama unload failed with HTTP {response.status}")
+                await response.read()
+        logging.info("Local moderator model unload completed")
+    except Exception as exc:
+        # An unavailable moderator must not prevent raw local transcription.
+        logging.warning("Could not unload local moderator: %s", type(exc).__name__)

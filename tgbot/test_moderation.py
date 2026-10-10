@@ -1,6 +1,6 @@
 import unittest
 
-from moderation import Finding, ModerationResult, mask_transcript, render_processed_copy
+from moderation import Finding, ModerationResult, mask_transcript, render_processed_copy, mask_obvious_secrets
 
 
 class MaskingTests(unittest.TestCase):
@@ -36,9 +36,20 @@ class MaskingTests(unittest.TestCase):
         finding = Finding("Пароли и ключи", "TEST-ONLY-SECRET-12345", "00:00:01.000", "тест")
         result = ModerationResult("review", (finding,), "deadbeef1234")
         rendered = render_processed_copy(self.transcript, result, "demo.m4a")
-        self.assertIn("Нужно проверить вручную", rendered)
+        self.assertIn("Нужна ручная проверка перед созданием материалов.", rendered)
         self.assertIn("[СКРЫТО: Пароли и ключи]", rendered)
         self.assertNotIn("TEST-ONLY-SECRET-12345", rendered)
+
+    def test_deterministic_guard_redacts_common_secrets(self):
+        text = "Почта ivan@example.org; пароль: TEST-ONLY-SECRET-12345; телефон +7 999 123-45-67"
+        cleaned, hits = mask_obvious_secrets(text)
+        self.assertEqual(hits, 3)
+        self.assertNotIn("ivan@example.org", cleaned)
+        self.assertNotIn("TEST-ONLY-SECRET-12345", cleaned)
+        self.assertNotIn("+7 999 123-45-67", cleaned)
+        already_masked, hits = mask_obvious_secrets("пароль: [СКРЫТО: Пароли и ключи]")
+        self.assertEqual(hits, 0)
+        self.assertIn("[СКРЫТО: Пароли и ключи]", already_masked)
 
 
 if __name__ == "__main__":
