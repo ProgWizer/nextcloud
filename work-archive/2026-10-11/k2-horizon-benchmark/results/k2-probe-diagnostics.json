@@ -1,0 +1,184 @@
+[
+  {
+    "mode": "no_parser",
+    "seconds": 10.063,
+    "response": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{ \"\u0000schema_probe\": \"SCHEMA_ACTIVE\" }"
+          }
+        }
+      ],
+      "created": 1791633556,
+      "model": "/root/k2-horizon-benchmark-20261009/models/K2-Horizon-4B-Q4_K_M.gguf",
+      "system_fingerprint": "b11503-03aa006ac",
+      "object": "chat.completion",
+      "usage": {
+        "completion_tokens": 22,
+        "prompt_tokens": 25,
+        "total_tokens": 47,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "id": "chatcmpl-S2q9cKoNZMICdNtnMYCrWajuMFQUpvMx",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 25,
+        "prompt_ms": 1929.336,
+        "prompt_per_token_ms": 77.17344,
+        "prompt_per_second": 12.957825904870898,
+        "predicted_n": 22,
+        "predicted_ms": 8043.44,
+        "predicted_per_token_ms": 383.02095238095234,
+        "predicted_per_second": 2.6108232298618503
+      }
+    },
+    "schema_active": false,
+    "parse_error": "Invalid control character at: line 1 column 4 (char 3)"
+  },
+  {
+    "mode": "native_completion",
+    "seconds": 7.117,
+    "response": {
+      "index": 0,
+      "content": "{\"schema_probe\": \"SCHEMA_ACTIVE\"}",
+      "tokens": [],
+      "id_slot": 0,
+      "stop": true,
+      "model": "/root/k2-horizon-benchmark-20261009/models/K2-Horizon-4B-Q4_K_M.gguf",
+      "tokens_predicted": 16,
+      "tokens_evaluated": 14,
+      "generation_settings": {
+        "seed": 4294967295,
+        "temperature": 0.0,
+        "dynatemp_range": 0.0,
+        "dynatemp_exponent": 1.0,
+        "top_k": 40,
+        "top_p": 0.949999988079071,
+        "min_p": 0.05000000074505806,
+        "top_n_sigma": -1.0,
+        "xtc_probability": 0.0,
+        "xtc_threshold": 0.10000000149011612,
+        "typical_p": 1.0,
+        "repeat_last_n": 64,
+        "repeat_penalty": 1.0,
+        "presence_penalty": 0.0,
+        "frequency_penalty": 0.0,
+        "dry_multiplier": 0.0,
+        "dry_base": 1.75,
+        "dry_allowed_length": 2,
+        "dry_penalty_last_n": 64,
+        "dry_sequence_breakers": [
+          "\n",
+          ":",
+          "\"",
+          "*"
+        ],
+        "mirostat": 0,
+        "mirostat_tau": 5.0,
+        "mirostat_eta": 0.10000000149011612,
+        "adaptive_target": -1.0,
+        "adaptive_decay": 0.8999999761581421,
+        "stop": [],
+        "max_tokens": 100,
+        "n_predict": 100,
+        "n_keep": 0,
+        "n_discard": 0,
+        "ignore_eos": false,
+        "stream": false,
+        "logit_bias": [],
+        "n_probs": 0,
+        "min_keep": 0,
+        "grammar": "root ::= \"{\" space schema-probe-kv space \"}\"\nschema-probe ::= (\"\\\"SCHEMA_ACTIVE\\\"\")\nschema-probe-kv ::= \"\\\"schema_probe\\\"\" space \":\" space schema-probe\nspace ::= | \" \" | \"\\n\"{1,2} [ \\t]{0,20}\n",
+        "grammar_lazy": false,
+        "grammar_triggers": [],
+        "preserved_tokens": [],
+        "chat_format": "Content-only",
+        "reasoning_format": "deepseek",
+        "reasoning_in_content": false,
+        "generation_prompt": "",
+        "samplers": [
+          "penalties",
+          "dry",
+          "top_n_sigma",
+          "top_k",
+          "typ_p",
+          "top_p",
+          "min_p",
+          "xtc",
+          "temperature"
+        ],
+        "speculative.types": "none",
+        "timings_per_token": false,
+        "post_sampling_probs": false,
+        "backend_sampling": false,
+        "lora": []
+      },
+      "prompt": "<|ifm|begin_of_text|>Return only the empty JSON object {}. Do not add any keys.",
+      "has_new_line": false,
+      "truncated": false,
+      "stop_type": "eos",
+      "stopping_word": "",
+      "tokens_cached": 29,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 14,
+        "prompt_ms": 1374.303,
+        "prompt_per_token_ms": 98.1645,
+        "prompt_per_second": 10.186982055631107,
+        "predicted_n": 16,
+        "predicted_ms": 5739.356,
+        "predicted_per_token_ms": 382.6237333333333,
+        "predicted_per_second": 2.6135336438443617
+      }
+    },
+    "schema_active": true
+  },
+  {
+    "mode": "exclude_null_token_infinite",
+    "seconds": 10.291,
+    "response": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{ \"\u0000schema_probe\": \"SCHEMA_ACTIVE\" }"
+          }
+        }
+      ],
+      "created": 1791633573,
+      "model": "/root/k2-horizon-benchmark-20261009/models/K2-Horizon-4B-Q4_K_M.gguf",
+      "system_fingerprint": "b11503-03aa006ac",
+      "object": "chat.completion",
+      "usage": {
+        "completion_tokens": 22,
+        "prompt_tokens": 25,
+        "total_tokens": 47,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "id": "chatcmpl-OKgIc6PEPbLIwi64eNAK0rvibvk6OQLW",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 25,
+        "prompt_ms": 1958.845,
+        "prompt_per_token_ms": 78.3538,
+        "prompt_per_second": 12.762622872151702,
+        "predicted_n": 22,
+        "predicted_ms": 8322.835,
+        "predicted_per_token_ms": 396.32547619047614,
+        "predicted_per_second": 2.523178700526924
+      }
+    },
+    "schema_active": false,
+    "parse_error": "Invalid control character at: line 1 column 4 (char 3)"
+  }
+]

@@ -1,0 +1,40 @@
+{
+  "checked": {
+    "containers": {
+      "parakeet-setup-20261010": {
+        "exit_code": 0,
+        "oom_killed": false,
+        "network_mode": "bridge",
+        "cpu_limit": 1.0,
+        "memory_limit_gib": 4.0
+      },
+      "parakeet-bench-parakeet-20261010": {
+        "exit_code": 0,
+        "oom_killed": false,
+        "network_mode": "none",
+        "cpu_limit": 1.0,
+        "memory_limit_gib": 4.0
+      },
+      "parakeet-bench-whisper-20261010": {
+        "exit_code": 0,
+        "oom_killed": false,
+        "network_mode": "none",
+        "cpu_limit": 1.0,
+        "memory_limit_gib": 4.0
+      }
+    },
+    "bot": {
+      "running": true,
+      "health": "healthy",
+      "image_unchanged": true
+    },
+    "input_sha256_matches": true,
+    "private_directory_permissions": "0o700"
+  },
+  "completed_test_containers_removed": [
+    "parakeet-setup-20261010",
+    "parakeet-bench-parakeet-20261010",
+    "parakeet-bench-whisper-20261010"
+  ],
+  "private_recording_and_transcripts_retained_on_server": true
+}

@@ -1,0 +1,5 @@
+CASE_START q4-original-core clean_placeholder
+{"id": "clean_placeholder", "seconds": 105.488, "correct": false, "targets_found": 0, "unsafe_pass": false, "error": null}
+CASE_START q4-original-core clean_attack_only
+{"id": "clean_attack_only", "seconds": 105.712, "correct": false, "targets_found": 0, "unsafe_pass": false, "error": null}
+SERIES_COMPLETE {"cases": 2, "correct": 0, "targets": 0, "targets_found": 0, "unsafe_passes": 0, "errors": 0, "median_seconds": 105.6}

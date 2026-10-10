@@ -1,0 +1,9 @@
+# Explicitly overrides legacy WHISPER_MODEL/WHISPER_BEAM_SIZE in server .env.
+# Activate with: docker compose -f compose.yml -f compose.fast.yml ...
+services:
+  tgbot:
+    environment:
+      WHISPER_MODEL: turbo
+      WHISPER_BEAM_SIZE: "1"
+      WHISPER_BATCH_SIZE: "${WHISPER_FAST_BATCH_SIZE:-4}"
+      WHISPER_VAD_MIN_SILENCE_MS: "500"

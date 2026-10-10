@@ -45,6 +45,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.unload_moderator", new=AsyncMock()),
             patch("bot.transcribe_file", return_value=([self.segment], self.info)),
             patch("bot.upload_to_nextcloud", new=AsyncMock(side_effect=self.upload)),
+            patch('nextcloud_objects.ensure_source_access', new=AsyncMock()),
             patch("bot.fetch_policy", new=AsyncMock(return_value="Синтетическая политика")),
             patch("bot.moderate_transcript", new=AsyncMock(side_effect=self.moderate)),
             patch("bot.create_meeting_draft", new=AsyncMock()),
@@ -73,6 +74,15 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.message.answer_document.assert_not_awaited()
         bot.unload_model.assert_awaited_once()
         self.assertEqual(bot.unload_moderator.await_count, 2)
+
+    async def test_voice_without_speech_notifies_completion_and_next_step(self):
+        with patch('bot.transcribe_file', return_value=([], self.info)):
+            await bot.media_handler(self.message, self.telegram, selected_mode='card')
+        material = store.recent_materials(101)[0]
+        self.assertIsNone(material['draft_id'])
+        text = self.message.answer.await_args.args[0]
+        self.assertIn('Обработка поручения завершена.', text)
+        self.assertIn('Поручение в записи не найдено', text)
         bot.create_meeting_draft.assert_not_awaited()
         self.assertNotIn('Подготовить протокол',str(self.status.edit_text.call_args.kwargs['reply_markup']))
 

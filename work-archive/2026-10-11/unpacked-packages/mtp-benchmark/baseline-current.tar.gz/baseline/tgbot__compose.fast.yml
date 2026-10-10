@@ -1,0 +1,6 @@
+# Pins the production GigaAM model independently of legacy server .env settings.
+# Activate with: docker compose -f compose.yml -f compose.fast.yml ...
+services:
+  tgbot:
+    environment:
+      ASR_MODEL: gigaam-v3-e2e-rnnt

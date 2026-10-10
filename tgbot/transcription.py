@@ -1,4 +1,4 @@
-"""Local Parakeet TDT v3 inference with bounded VAD chunks and media decoding."""
+"""Local GigaAM v3 E2E RNNT int8 inference with bounded VAD chunks."""
 
 import logging
 import math
@@ -13,9 +13,7 @@ from pathlib import Path
 import onnx_asr
 import onnxruntime as ort
 
-from asr_models import check_models
-
-MODEL_NAME = "nemo-parakeet-tdt-0.6b-v3"
+from asr_models import MODEL_NAME, check_models
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -37,7 +35,7 @@ class TranscriptionSettings:
     def from_env(cls):
         model = os.getenv("ASR_MODEL", MODEL_NAME)
         if model != MODEL_NAME:
-            raise ValueError("ASR_MODEL must be nemo-parakeet-tdt-0.6b-v3")
+            raise ValueError(f"ASR_MODEL must be {MODEL_NAME}")
         chunk = _positive_int("ASR_MAX_SPEECH_SECONDS", 25)
         if chunk > 25:
             raise ValueError("ASR_MAX_SPEECH_SECONDS must not exceed 25")
@@ -56,7 +54,7 @@ class Segment:
 @dataclass(frozen=True)
 class TranscriptionInfo:
     duration: float
-    # Parakeet automatically handles languages but does not return this probability.
+    # GigaAM v3 recognizes Russian and does not return language confidence.
     language_probability: None = None
 
 
@@ -67,7 +65,7 @@ def load_transcription_model(settings: TranscriptionSettings):
     options.inter_op_num_threads = 1
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     manager = onnx_asr.loader.Manager(sess_options=options, providers=["CPUExecutionProvider"])
-    model = manager.create_asr(settings.model_name, settings.model_dir / "parakeet",
+    model = manager.create_asr(settings.model_name, settings.model_dir / "gigaam",
                                quantization="int8", offline=True)
     vad = manager.create_vad("silero", settings.model_dir / "vad", offline=True)
     return model.with_vad(vad, max_speech_duration_s=settings.max_speech_seconds,
@@ -80,7 +78,7 @@ def transcribe_file(model_instance, source: Path):
     started = time.monotonic()
     # ffmpeg preserves support for Telegram voice, audio and video formats. Its
     # stderr can include private filenames; errors deliberately omit that output.
-    with tempfile.TemporaryDirectory(prefix="parakeet-audio-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="gigaam-audio-") as temporary:
         wav = Path(temporary) / "audio.wav"
         result = subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",

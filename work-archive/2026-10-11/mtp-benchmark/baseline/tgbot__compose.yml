@@ -1,0 +1,114 @@
+services:
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:10.3
+    container_name: nextcloud-telegram-bot-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      TELEGRAM_LOCAL: "1"
+      TELEGRAM_HTTP_PORT: "8081"
+    volumes:
+      - telegram_bot_api_data:/var/lib/telegram-bot-api
+    expose:
+      - "8081"
+    init: true
+    security_opt:
+      - no-new-privileges:true
+
+  tgbot:
+    build: .
+    container_name: nextcloud-tgbot
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ASR_MODEL: gigaam-v3-e2e-rnnt
+      ASR_MODEL_DIR: /asr-models
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-1}
+      ASR_MAX_SPEECH_SECONDS: ${ASR_MAX_SPEECH_SECONDS:-25}
+      ASR_VAD_MIN_SILENCE_MS: ${ASR_VAD_MIN_SILENCE_MS:-500}
+      OMP_NUM_THREADS: ${ASR_CPU_THREADS:-1}
+      HF_HOME: /asr-models/cache
+      HF_HUB_OFFLINE: "1"
+      XDG_CACHE_HOME: /asr-models/cache
+      TELEGRAM_API_BASE: http://telegram-bot-api:8081
+      NEXTCLOUD_POLICY_FOLDER: ${NEXTCLOUD_POLICY_FOLDER:-Настройки обработки}
+      NEXTCLOUD_POLICY_FILE: ${NEXTCLOUD_POLICY_FILE:-Политика проверки.md}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://nextcloud-moderator:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b-q4_K_M}
+      NEXTCLOUD_OWNER_USER: ${NEXTCLOUD_OWNER_USER:-admin}
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 60s
+      timeout: 35s
+      retries: 3
+      start_period: 180s
+    depends_on:
+      telegram-bot-api:
+        condition: service_started
+      moderator:
+        condition: service_healthy
+    init: true
+    read_only: true
+    cpus: ${TRANSCRIPTION_CPUS:-3.5}
+    mem_limit: ${TRANSCRIPTION_MEMORY:-8g}
+    tmpfs:
+      - /tmp:size=1g
+    volumes:
+      - gigaam_models:/asr-models
+      - telegram_bot_api_data:/var/lib/telegram-bot-api:ro
+      - review_state:/state
+    networks:
+      - default
+      - nextcloud
+      - moderation
+
+  moderator:
+    image: ollama/ollama:0.34.2
+    container_name: nextcloud-moderator
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: 5m
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    expose:
+      - "11434"
+    volumes:
+      - moderation_models:/root/.ollama
+    networks:
+      - moderation
+    cpus: ${MODERATION_CPUS:-2.5}
+    mem_limit: ${MODERATION_MEMORY:-5g}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    init: true
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  gigaam_models:
+  parakeet_models:
+  whisper_models:
+  telegram_bot_api_data:
+  review_state:
+  moderation_models:
+    name: nextcloud_moderation_models
+    external: true
+
+networks:
+  nextcloud:
+    external: true
+    name: nextcloud_default
+  moderation:
+    name: meeting_moderation
+    internal: true

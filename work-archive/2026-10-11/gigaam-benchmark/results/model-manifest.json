@@ -1,0 +1,50 @@
+{
+  "repository": "istupakov/gigaam-v3-onnx",
+  "revision": "322c3b29492673eb7d0b434bfa9dfb8653e34d02",
+  "voice_repository": "rhasspy/piper-voices",
+  "voice_revision": "c10ece1aade47bb51c153c893d14e5bf8e5b7117",
+  "seconds": 4.386480565008242,
+  "versions": {
+    "onnx-asr": "0.12.0",
+    "onnxruntime": "1.30.0",
+    "numpy": "2.5.3"
+  },
+  "files": {
+    "v3_e2e_rnnt_joint.int8.onnx": {
+      "bytes": 687791,
+      "sha256": "ade116563dbf66e503b0994efab6b5861412743e52bf31c39fc3fffa3783d5d1"
+    },
+    "v3_e2e_rnnt_decoder.onnx": {
+      "bytes": 4599910,
+      "sha256": "7b0a16d67fd2cb37061decc93c69e364a9ab27afee3c57495d55b1c974cf7231"
+    },
+    "v3_e2e_rnnt.yaml": {
+      "bytes": 1041,
+      "sha256": "d23270a1f327e365ebc4554b7ceee69ac12898e21092c18085151516aa58f91b"
+    },
+    "config.json": {
+      "bytes": 135,
+      "sha256": "0641fcf73f4af791c73f05083e38a658ff5dcbee3534a0c61396c10f4b97f0fe"
+    },
+    "v3_e2e_rnnt_encoder.onnx": {
+      "bytes": 885084534,
+      "sha256": "cd60b3764a832e8560ae6d3ad0b10adc1a42ffae412b9476f25620aae4f4a508"
+    },
+    "v3_e2e_rnnt_joint.onnx": {
+      "bytes": 2712896,
+      "sha256": "602ff7017a93311aad34df1437c8d7f49911353c13d6eae7a6ee7b041339465c"
+    },
+    "v3_e2e_rnnt_vocab.txt": {
+      "bytes": 13354,
+      "sha256": "39abae20e692998290c574e606f11a9edef2902a1995463fcff63d1490cf22b7"
+    },
+    "v3_e2e_rnnt_decoder.int8.onnx": {
+      "bytes": 1159170,
+      "sha256": "89014e134865615b91e037157e46e389b1271e6072460efc010ea08e61e23146"
+    },
+    "v3_e2e_rnnt_encoder.int8.onnx": {
+      "bytes": 224570477,
+      "sha256": "4e0e076a6076cd110277e529b8ac8f32cd5297f7fbebad5341ae8ddb7d00817b"
+    }
+  }
+}

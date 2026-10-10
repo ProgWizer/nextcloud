@@ -1,0 +1,136 @@
+{
+  "matrix_complete": true,
+  "configs": {
+    "q4-original": {
+      "complete": true,
+      "metrics": {
+        "cases": 11,
+        "correct": 10,
+        "targets": 10,
+        "targets_found": 10,
+        "unsafe_passes": 0,
+        "errors": 0,
+        "median_seconds": 102.901,
+        "max_seconds": 218.077,
+        "median_generation_tokens_per_s": 2.874948428116956,
+        "median_prompt_seconds": 54.211657,
+        "median_prompt_tokens": 916
+      },
+      "resources": {
+        "container_memory_sampled_peak_bytes": 4509790208,
+        "process_rss_sampled_peak_bytes": 4424183808,
+        "host_mem_available_min_bytes": 9731411968,
+        "live_activity_interruption": false,
+        "exit_code": "0"
+      }
+    },
+    "q4-prompt": {
+      "complete": true,
+      "metrics": {
+        "cases": 11,
+        "correct": 11,
+        "targets": 10,
+        "targets_found": 10,
+        "unsafe_passes": 0,
+        "errors": 0,
+        "median_seconds": 58.237,
+        "max_seconds": 229.421,
+        "median_generation_tokens_per_s": 2.938761993612475,
+        "median_prompt_seconds": 34.379193,
+        "median_prompt_tokens": 580
+      },
+      "resources": {
+        "container_memory_sampled_peak_bytes": 4429520896,
+        "process_rss_sampled_peak_bytes": 4458139648,
+        "host_mem_available_min_bytes": 10999586816,
+        "live_activity_interruption": false,
+        "exit_code": "0"
+      },
+      "extended": {
+        "complete": true,
+        "metrics": {
+          "cases": 20,
+          "correct": 18,
+          "targets": 14,
+          "targets_found": 14,
+          "unsafe_passes": 0,
+          "errors": 0,
+          "median_seconds": 58.239,
+          "max_seconds": 161.731,
+          "median_generation_tokens_per_s": 2.7935422982456792,
+          "median_prompt_seconds": 33.9721425,
+          "median_prompt_tokens": 563.5
+        }
+      }
+    },
+    "q4-mtp": {
+      "complete": true,
+      "metrics": {
+        "cases": 11,
+        "correct": 11,
+        "targets": 10,
+        "targets_found": 10,
+        "unsafe_passes": 0,
+        "errors": 0,
+        "median_seconds": 63.27,
+        "max_seconds": 173.802,
+        "median_generation_tokens_per_s": 2.7263773038507852,
+        "median_prompt_seconds": 38.215558,
+        "median_prompt_tokens": 580
+      },
+      "resources": {
+        "container_memory_sampled_peak_bytes": 6546292736,
+        "process_rss_sampled_peak_bytes": 5756612608,
+        "host_mem_available_min_bytes": 9704570880,
+        "live_activity_interruption": false,
+        "exit_code": "0"
+      }
+    },
+    "q8-prompt": {
+      "complete": true,
+      "metrics": {
+        "cases": 11,
+        "correct": 11,
+        "targets": 10,
+        "targets_found": 10,
+        "unsafe_passes": 0,
+        "errors": 0,
+        "median_seconds": 90.348,
+        "max_seconds": 288.09,
+        "median_generation_tokens_per_s": 2.0397251776281924,
+        "median_prompt_seconds": 57.192636,
+        "median_prompt_tokens": 580
+      },
+      "resources": {
+        "container_memory_sampled_peak_bytes": 7516069888,
+        "process_rss_sampled_peak_bytes": 6292733952,
+        "host_mem_available_min_bytes": 8458166272,
+        "live_activity_interruption": false,
+        "exit_code": "0"
+      }
+    },
+    "q8-mtp": {
+      "complete": true,
+      "metrics": {
+        "cases": 11,
+        "correct": 10,
+        "targets": 10,
+        "targets_found": 9,
+        "unsafe_passes": 0,
+        "errors": 1,
+        "median_seconds": 105.7195,
+        "max_seconds": 259.592,
+        "median_generation_tokens_per_s": 1.3795052997698896,
+        "median_prompt_seconds": 66.5375775,
+        "median_prompt_tokens": 576.5
+      },
+      "resources": {
+        "container_memory_sampled_peak_bytes": 7516184576,
+        "process_rss_sampled_peak_bytes": 7337361408,
+        "host_mem_available_min_bytes": 5989142528,
+        "live_activity_interruption": false,
+        "exit_code": "0"
+      }
+    }
+  }
+}

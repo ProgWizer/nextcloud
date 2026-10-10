@@ -1,0 +1,58 @@
+{
+  "AGENTS.md": {
+    "before": "df09ce8f6a3c37563a78e3b8be5fcf996095de78b348b0acebb7058f3517c137",
+    "after": "7e88d2323951220096484ccfe428bd73eb1d150d0571026231b93af98a92fb3e"
+  },
+  "README.md": {
+    "before": "ee025c6380d5f96f3342f868b527f9a5c6a00b519d5a384d58db334a2e25984a",
+    "after": "a567ea4c7a3e0e33a415fa496cc3298b02ee310ff1446c36ca34b49260aa4f41"
+  },
+  "tgbot/.env.example": {
+    "before": "48df0be2ef151f11bd2026804a22a057085411df2c0383cd37f1acbd1c2dfd35",
+    "after": "19e6d17a2554c4aeabe7b108c4f1f6b810e1011477bf1fc3d8aec8862f203c8f"
+  },
+  "tgbot/AGENTS.md": {
+    "before": "ca09064fc9dd77a3dfffb0886cad3a7f037c4a886311067d67546d5de07cd6ad",
+    "after": "c80d7393b7ffca3e3dc2315ea60fec90b83207c8e1d62fc30905f7ef90c1b0a0"
+  },
+  "tgbot/README.md": {
+    "before": "eec6abafb2d430c35d87357fcaffb73f3d2a0fe5498beebed9dada3dddcbd0ea",
+    "after": "60c9228d2964cb5b8cfc23220d7ce6abf47c45d551d5bb0dabc7be22ab755179"
+  },
+  "tgbot/asr_models.py": {
+    "before": "62296791bfa95ddac67c04a570c99dc63e1b73a60cd29e84f7974d67f60e66e4",
+    "after": "c3b9208350719ffac402446b61b206e5fca1e4aea0ac9bba71c356cc4bf380cb"
+  },
+  "tgbot/bot.py": {
+    "before": "0d2224a1d846e337321d53500873266f9abb8e3c068fc36838fd6219f4c3c2b9",
+    "after": "0dac0a44a3cf8bf500c688b51ce56d7197d62bee7c60afcb9f8f69606ca0368d"
+  },
+  "tgbot/compose.fast.yml": {
+    "before": "e8918a788910095f82da94d560ecb96a02aca7a9a5ed1a44e6f5bec600be29b3",
+    "after": "c88080f3451f51621d039d77d9cb72d2dc8c337c8142f1ce1144550d985f55a3"
+  },
+  "tgbot/compose.yml": {
+    "before": "1852015e2d968f9deb528d177c7059d82474189aa6e33f02d81a5a379e3c85f4",
+    "after": "4c05de71efa74a832b3d6774da136cc4adf70a3e1cbb2d01cab5b91628a0aee0"
+  },
+  "tgbot/healthcheck.py": {
+    "before": "cfe19090a7d70db115e5b19b2f24ad7f7d925e94c21e7fee67dd3e3ec437576e",
+    "after": "0193ed744ef9d6f2533f97c10e9153140844df3b136ca27b4dce398ba566ce9f"
+  },
+  "tgbot/preload_asr.py": {
+    "before": "1c14037eb427bcedc4b672d0cb1f80dce98455dc3f5f8eacc0733574532da822",
+    "after": "668148b7e76e240446f50d7e74d5af159b5a9c3701c97431577852811d8e0d6c"
+  },
+  "tgbot/test_transcription_gigaam.py": {
+    "before": null,
+    "after": "ced6cb84dae3d370c2f5b7d4f5084206edc1b430135b01018cfb837928a75746"
+  },
+  "tgbot/test_transcription_parakeet.py": {
+    "before": "d8d56e0f4933d42b9863e5cebb911a04e83fc48ab8ea1d103678fc8bd5c1797b",
+    "after": null
+  },
+  "tgbot/transcription.py": {
+    "before": "668cb8ea21a3abf534b4dc70309e41c9af0a8756c8fc29533e916dfeb22135d0",
+    "after": "b852a13f5b1537a09c3df565eddfb01330fb59e072bf2e08be24904dc32dcdd4"
+  }
+}

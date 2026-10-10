@@ -1,0 +1,18 @@
+{
+  "completed": true,
+  "pull_request": "https://github.com/ProgWizer/nextcloud/pull/4",
+  "pr_state": "draft",
+  "branch": "codex/llm-moderation-benchmark",
+  "remote_head": "711e4e3e0037e696af9e7ffd2fac3fcf3e99683b",
+  "local_commit": "67adc9b",
+  "deployed_image": "sha256:073b9c8df65dfcc66fbb79934c92dedab4e955ad5a4107afe9266bddbcd8e1e6",
+  "deployed_model": "qwen3.5:4b-q4_K_M",
+  "draft_num_predict": 0,
+  "unit_tests": 69,
+  "cases": 31,
+  "correct_cases": 29,
+  "full_sensitive_targets_found_and_masked": 24,
+  "unsafe_passes": 0,
+  "known_false_positives": 2,
+  "cold_check_success": true
+}

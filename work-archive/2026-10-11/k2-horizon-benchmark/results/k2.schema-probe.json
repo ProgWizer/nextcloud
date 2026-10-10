@@ -1,0 +1,36 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{ \"schema_probe\": \"SCHEMA_ACTIVE\" }"
+      }
+    }
+  ],
+  "created": 1791634183,
+  "model": "/root/k2-horizon-benchmark-20261009/models/K2-Horizon-4B-Q4_K_M.gguf",
+  "system_fingerprint": "b11503-03aa006ac",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 21,
+    "prompt_tokens": 25,
+    "total_tokens": 46,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "id": "chatcmpl-1YwvJ8qjROOJ2BFWvf51yTXzr2UdcNQ2",
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 25,
+    "prompt_ms": 2053.187,
+    "prompt_per_token_ms": 82.12747999999999,
+    "prompt_per_second": 12.17619242670054,
+    "predicted_n": 21,
+    "predicted_ms": 8137.18,
+    "predicted_per_token_ms": 406.85900000000004,
+    "predicted_per_second": 2.457853949402619
+  }
+}

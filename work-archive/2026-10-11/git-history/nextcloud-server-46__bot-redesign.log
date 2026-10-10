@@ -1,0 +1,67 @@
+commit b0ae7bb3c65dae3bc91c611b33dd28f85f71e534
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 16:23:44 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 16:23:44 2026 +0300
+
+    Redesign Telegram intake, material history and card review
+
+ .gitattributes                                     |   5 +
+ AGENTS.md                                          |  12 +-
+ README.md                                          |   3 +-
+ tgbot/.env.example                                 |   8 +
+ tgbot/AGENTS.md                                    |  25 ++
+ tgbot/Dockerfile                                   |   2 +-
+ tgbot/README.md                                    |  38 ++-
+ tgbot/bot.py                                       | 316 +------------------
+ tgbot/card_draft.py                                |  31 ++
+ tgbot/compose.yml                                  |  20 +-
+ tgbot/intake.py                                    | 344 +++++++++++++++++++++
+ tgbot/material_ui.py                               | 275 ++++++++++++++++
+ tgbot/nextcloud_objects.py                         |   7 +-
+ tgbot/openai_pipeline.py                           |   2 +-
+ tgbot/review_ui.py                                 | 186 +++++++++--
+ tgbot/test_materials.py                            | 241 +++++++++++++++
+ tgbot/test_media_pipeline.py                       |  66 +++-
+ tgbot/test_phone_flow.py                           | 100 ++++++
+ tgbot/workflow_store.py                            | 216 ++++++++++++-
+ ...240\320\236\320\225\320\232\320\242\320\220.md" |   2 +
+ ...70\321\217_\320\261\320\276\321\202\320\260.md" |   8 +-
+ 21 files changed, 1522 insertions(+), 385 deletions(-)
+
+commit 0dc9a9d6f483155e08204882cdd04fc8bcef97c9
+Author:     Codex <codex@localhost>
+AuthorDate: Sat Oct 10 15:53:59 2026 +0300
+Commit:     Codex <codex@localhost>
+CommitDate: Sat Oct 10 15:53:59 2026 +0300
+
+    Snapshot existing bot before Telegram redesign
+
+ .env.example                                       |   4 +
+ .gitignore                                         |  48 ++
+ AGENTS.md                                          |  95 ++++
+ README.md                                          |  40 ++
+ docker-compose.yml                                 |  81 +++
+ tgbot/.env.example                                 |  34 ++
+ tgbot/.gitignore                                   |   5 +
+ tgbot/Dockerfile                                   |  17 +
+ tgbot/README.md                                    |  95 ++++
+ tgbot/bot.py                                       | 520 ++++++++++++++++++++
+ tgbot/compose.fast.yml                             |   9 +
+ tgbot/compose.yml                                  | 101 ++++
+ tgbot/moderation.py                                | 324 ++++++++++++
+ tgbot/moderation_policy.md                         |  24 +
+ tgbot/nextcloud_objects.py                         | 313 ++++++++++++
+ tgbot/openai_pipeline.py                           | 240 +++++++++
+ tgbot/requirements.txt                             |   4 +
+ tgbot/review_ui.py                                 | 541 +++++++++++++++++++++
+ tgbot/test_media_pipeline.py                       |  88 ++++
+ tgbot/test_moderation.py                           |  45 ++
+ tgbot/test_openai_pipeline.py                      |  37 ++
+ tgbot/test_transcription.py                        |  58 +++
+ tgbot/test_workflow.py                             |  68 +++
+ tgbot/transcription.py                             |  68 +++
+ tgbot/workflow_store.py                            | 238 +++++++++
+ ...240\320\236\320\225\320\232\320\242\320\220.md" | 285 +++++++++++
+ ...70\321\217_\320\261\320\276\321\202\320\260.md" | 247 ++++++++++
+ 27 files changed, 3629 insertions(+)

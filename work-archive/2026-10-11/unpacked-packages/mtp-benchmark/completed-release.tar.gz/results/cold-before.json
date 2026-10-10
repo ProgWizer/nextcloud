@@ -1,0 +1,35 @@
+{
+  "model": "qwen3.5:4b-q4_K_M",
+  "draft": "0",
+  "moderation_sha256": "8b76ab524174d41863b2eefcdbe20b1657d436822e4bf6ee2610671ba2655f3c",
+  "policy_sha256": "2cb58f88993a43db7a8b24152727c1f8bda87d1120c84f50fb63d02f2d0f397b",
+  "synthetic_only": true,
+  "cold": true,
+  "cases": [
+    {
+      "id": "clean",
+      "status": "passed",
+      "confidence": 1.0,
+      "findings": 0,
+      "correct": true,
+      "seconds": 75.447
+    },
+    {
+      "id": "password",
+      "status": "flagged",
+      "confidence": 1.0,
+      "findings": 1,
+      "correct": true,
+      "seconds": 107.595
+    }
+  ],
+  "success": true,
+  "container_exit_code": 0,
+  "backend": {
+    "isolation": true,
+    "image": "sha256:da6e0dc5651df159e45686fd663c4dbe1624a52c44d7280eeac1551d8f865532",
+    "cpu_limit": 2.5,
+    "memory_limit_bytes": 5368709120,
+    "source_module": "deployed_bot"
+  }
+}

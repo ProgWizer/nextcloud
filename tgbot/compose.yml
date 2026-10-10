@@ -25,7 +25,7 @@ services:
       - path: .env
         required: false
     environment:
-      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3
+      ASR_MODEL: gigaam-v3-e2e-rnnt
       ASR_MODEL_DIR: /asr-models
       ASR_CPU_THREADS: ${ASR_CPU_THREADS:-1}
       ASR_MAX_SPEECH_SECONDS: ${ASR_MAX_SPEECH_SECONDS:-25}
@@ -59,7 +59,7 @@ services:
     tmpfs:
       - /tmp:size=1g
     volumes:
-      - parakeet_models:/asr-models
+      - gigaam_models:/asr-models
       - telegram_bot_api_data:/var/lib/telegram-bot-api:ro
       - review_state:/state
     networks:
@@ -97,6 +97,7 @@ services:
       - no-new-privileges:true
 
 volumes:
+  gigaam_models:
   parakeet_models:
   whisper_models:
   telegram_bot_api_data:

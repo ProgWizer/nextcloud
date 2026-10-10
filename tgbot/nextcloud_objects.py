@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -119,6 +120,16 @@ async def create_board(title: str) -> dict:
     })
     if not isinstance(result, dict) or not result.get("id"):
         raise NextcloudError("Deck не вернул созданную доску")
+    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    result['owner_access_confirmed'] = True
+    if owner and owner != os.getenv('NEXTCLOUD_USER', '').strip():
+        try:
+            await _json('POST', f"{DECK_PATH}/boards/{int(result['id'])}/acl", json_data={
+                'type': 0, 'participant': owner, 'permissionEdit': True,
+                'permissionShare': False, 'permissionManage': False})
+        except Exception:
+            logging.warning('Board created; owner access not confirmed')
+            result['owner_access_confirmed'] = False
     return result
 
 
@@ -132,13 +143,16 @@ async def list_stacks(board_id: int) -> list[dict]:
 async def update_card(board_id: int, stack_id: int, card: dict, changes: dict) -> dict:
     """Update a Deck card while resending its full state (Deck PUT is not partial)."""
     card_id = int(card["id"])
+    owner = card.get('owner')
+    if isinstance(owner, dict):
+        owner = owner.get('uid') or owner.get('primaryKey')
     fields = {
         "title": str(changes.get("title", card.get("title") or "")).strip(),
         "description": str(changes.get("description", card.get("description") or "")),
         "duedate": changes.get("duedate", card.get("duedate")),
         "type": str(card.get("type") or "plain"),
         "order": int(card.get("order", 999)),
-        "owner": str(card.get("owner") or os.getenv("NEXTCLOUD_USER", "")),
+        "owner": str(owner or os.getenv("NEXTCLOUD_USER", "")),
         "archived": bool(card.get("archived", False)),
         "done": card.get("done"),
     }
@@ -441,7 +455,33 @@ async def list_collectives() -> list[dict]:
     result = await _json("GET", COLLECTIVES_PATH + "/collectives")
     if not isinstance(result, dict) or not isinstance(result.get("collectives"), list):
         raise NextcloudError("Не удалось получить разделы Collectives")
-    return [item for item in result["collectives"] if isinstance(item, dict)]
+    return [item for item in result["collectives"] if isinstance(item, dict)
+            and item.get('canEdit', True) and not item.get('trashTimestamp')]
+
+
+async def create_collective(name: str) -> dict:
+    """Create a Wiki section and give the configured owner access to its team."""
+    name = str(name).strip()
+    if not name or len(name) > 100:
+        raise ValueError('Название раздела должно содержать от 1 до 100 символов.')
+    existing = await list_collectives()
+    if any(str(entry.get('name', '')).casefold() == name.casefold() for entry in existing):
+        raise ValueError('Раздел с таким названием уже существует. Выберите его из списка.')
+    result = await _json('POST', COLLECTIVES_PATH + '/collectives', json_data={'name': name})
+    created = result.get('collective') if isinstance(result, dict) else None
+    if not isinstance(created, dict) or not created.get('id'):
+        raise NextcloudError('Создание раздела не подтверждено. Проверьте список разделов перед повтором.')
+    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    created = dict(created)
+    created['owner_access_confirmed'] = not owner or owner == os.getenv('NEXTCLOUD_USER', '').strip()
+    if owner and not created['owner_access_confirmed'] and created.get('circleId'):
+        try:
+            await _json('POST', '/ocs/v2.php/apps/circles/circles/' + quote(str(created['circleId']), safe='') + '/members',
+                        json_data={'userId': owner, 'type': 1})
+            created['owner_access_confirmed'] = True
+        except Exception:
+            logging.exception('Wiki section created but configured owner membership is unconfirmed')
+    return created
 
 
 def _safe_path(*parts: str) -> str:
@@ -478,7 +518,68 @@ async def _file_browser_link(folder: str, filename: str) -> str | None:
     file_id = root.findtext(".//{http://owncloud.org/ns}fileid")
     if not file_id or not file_id.isdigit():
         return None
+    if not await source_folder_access(folder):
+        raise NextcloudError('Файл сохранён, но доступ владельцу Nextcloud не подтверждён. Обратитесь к администратору.')
     return _public_url(f"/apps/files/files/{file_id}?openfile=true")
+
+
+async def source_folder_access(folder: str) -> bool:
+    """Check an explicit private share with the configured Nextcloud owner."""
+    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    _, user, _ = _configuration()
+    if owner == user:
+        return True
+    if not owner:
+        return False
+    shares = await _json('GET', '/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json')
+    target = '/' + folder.strip('/')
+    return isinstance(shares, list) and any(
+        int(share.get('share_type', share.get('shareType', -1))) == 0
+        and share.get('share_with', share.get('shareWith')) == owner
+        and int(share.get('permissions', 0)) & 1
+        and (target == str(share.get('path', '')).rstrip('/')
+             or target.startswith(str(share.get('path', '')).rstrip('/') + '/'))
+        for share in shares if isinstance(share, dict) and share.get('path'))
+
+
+async def ensure_source_access(folder: str) -> None:
+    """Share only the configured source folder privately with its existing owner."""
+    if await source_folder_access(folder):
+        return
+    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    if not owner:
+        raise NextcloudError('Не настроен владелец Nextcloud для доступа к исходникам.')
+    result = await _json('POST', '/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json',
+                         json_data={'path': '/' + folder.strip('/'), 'shareType': 0,
+                                    'shareWith': owner, 'permissions': 1})
+    if not isinstance(result, dict) or not result.get('id') or not await source_folder_access(folder):
+        raise NextcloudError('Файлы сохранены, но доступ владельцу не подтвердился.')
+
+
+async def material_sources(material: dict) -> list[dict]:
+    raw_name = material.get('transcript_name') or ''
+    checked_name = material.get('checked_name') or (raw_name[:-3] + '.checked.md' if raw_name.endswith('.md') else '')
+    rows = []
+    for label, key, default, name in [
+        ('Оригинальная запись', 'NEXTCLOUD_RECORDINGS_FOLDER', 'Записи встреч', material.get('recording_name')),
+        ('Исходная расшифровка', 'NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч', raw_name),
+        ('Проверенная расшифровка', 'NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч', checked_name),
+    ]:
+        folder = os.getenv(key, default)
+        result = {'label': label, 'folder': folder, 'url': None}
+        if not name:
+            result['message'] = 'Сохранение пока не подтверждено.'
+        else:
+            try:
+                result['url'] = await _file_browser_link(folder, str(name))
+                result['message'] = ('Сохранено. Откройте кнопкой ниже.' if result['url']
+                                     else 'Файл недоступен. Проверьте его сохранение и доступы.')
+            except NextcloudError as exc:
+                result['message'] = str(exc)
+            except Exception:
+                result['message'] = 'Не удалось проверить файл. Попробуйте открыть этот экран позже.'
+        rows.append(result)
+    return rows
 
 
 async def resolve_source_links(item: dict) -> list[str]:
@@ -487,6 +588,8 @@ async def resolve_source_links(item: dict) -> list[str]:
     if item.get("source_kind") == "text":
         return links
     source_recording_name = str(item.get("source_recording_name") or "").strip()
+    if item.get('source_kind') in {'meeting', 'voice'} and not source_recording_name:
+        raise NextcloudError('Оригинал записи не сохранён. Отправьте запись заново перед публикацией.')
     if source_recording_name:
         recording = await _file_browser_link(
             os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч"), source_recording_name
@@ -559,7 +662,7 @@ async def create_collective_page(item: dict) -> str:
     return link
 
 
-async def list_calendars() -> list[dict]:
+async def list_calendars(*, require_delete: bool = False) -> list[dict]:
     _, user, _ = _configuration()
     path = f"/remote.php/dav/calendars/{quote(user, safe='')}/"
     body = b'''<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>'''
@@ -578,6 +681,8 @@ async def list_calendars() -> list[dict]:
             continue
         privileges = response.findall(f".//{dav}current-user-privilege-set/{dav}privilege/*")
         if not any(privilege.tag in {f"{dav}bind", f"{dav}all"} for privilege in privileges):
+            continue
+        if require_delete and not any(privilege.tag in {f"{dav}unbind", f"{dav}all"} for privilege in privileges):
             continue
         components = response.findall(f".//{caldav}supported-calendar-component-set/{caldav}comp")
         if components and not any(c.get("name") == "VEVENT" for c in components):
