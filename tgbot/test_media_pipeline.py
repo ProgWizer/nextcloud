@@ -31,7 +31,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.telegram = SimpleNamespace(
             get_file=AsyncMock(return_value=SimpleNamespace(file_path="synthetic.wav")),
-            download_file=AsyncMock(),
+            download_file=AsyncMock(side_effect=self.download),
         )
         self.segment = SimpleNamespace(start=1.0, end=2.0, text="Синтетическая тестовая встреча.")
         self.info = SimpleNamespace(duration=30.0, language_probability=None)
@@ -54,8 +54,15 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    async def submit(self, *args, **kwargs):
+        await bot.media_handler(*args, **kwargs)
+        await bot.resume_media_jobs(self.telegram)
+
     async def send_document(self, document, **kwargs):
         self.events.append(("send", Path(document.path).name))
+
+    async def download(self, file_path, *, destination):
+        Path(destination).write_bytes(b'synthetic-only-media')
 
     async def upload(self, source, folder, **kwargs):
         self.events.append(("upload", Path(source).name))
@@ -65,7 +72,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         return ModerationResult(status="review", findings=(), policy_hash="test")
 
     async def test_results_are_persisted_without_automatic_file_spam(self):
-        await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
+        await self.submit(self.message, self.telegram, selected_mode='meeting')
         material = store.recent_materials(101)[0]
         self.assertIn('Синтетическая тестовая встреча.',material['raw_text'])
         self.assertEqual(material['status'],'review')
@@ -74,10 +81,21 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.message.answer_document.assert_not_awaited()
         bot.unload_model.assert_awaited_once()
         self.assertEqual(bot.unload_moderator.await_count, 2)
+    async def test_silent_meeting_blocks_protocol_and_does_not_moderate_header(self):
+        import media_jobs
+        bot.transcribe_file.return_value=([],self.info)
+        with self.assertLogs(level='ERROR'):
+            await self.submit(self.message,self.telegram,selected_mode='meeting')
+        material=store.recent_materials(101)[0]
+        self.assertEqual(material['failure_stage'],'no_speech')
+        self.assertFalse(media_jobs.can_retry(material['id'],101))
+        self.assertFalse(media_jobs.retry(material['id'],101))
+        bot.moderate_transcript.assert_not_awaited();bot.create_meeting_draft.assert_not_awaited()
+        self.assertNotIn('Подготовить протокол',str(self.status.edit_text.call_args.kwargs['reply_markup']))
 
     async def test_voice_without_speech_notifies_completion_and_next_step(self):
         with patch('bot.transcribe_file', return_value=([], self.info)):
-            await bot.media_handler(self.message, self.telegram, selected_mode='card')
+            await self.submit(self.message, self.telegram, selected_mode='card')
         material = store.recent_materials(101)[0]
         self.assertIsNone(material['draft_id'])
         text = self.message.answer.await_args.args[0]
@@ -89,7 +107,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_inference_error_releases_model_and_does_not_moderate(self):
         bot.transcribe_file.side_effect = RuntimeError("synthetic inference failure")
         with self.assertLogs(level="ERROR"):
-            await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
+            await self.submit(self.message, self.telegram, selected_mode='meeting')
         bot.unload_model.assert_awaited_once()
         bot.moderate_transcript.assert_not_awaited()
         self.message.answer_document.assert_not_awaited()
@@ -97,7 +115,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_nextcloud_keeps_text_readable_from_history(self):
         bot.upload_to_nextcloud.side_effect = RuntimeError("synthetic upload failure")
         with self.assertLogs(level="ERROR"):
-            await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
+            await self.submit(self.message, self.telegram, selected_mode='meeting')
         material = store.recent_materials(101)[0]
         self.assertTrue(material['raw_text'])
         self.assertTrue(material['checked_text'])
@@ -105,7 +123,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('сохранение в Nextcloud не подтверждено',self.status.edit_text.call_args.args[0])
 
     async def test_unselected_recording_is_not_downloaded_until_owner_chooses(self):
-        await bot.media_handler(self.message, self.telegram)
+        await self.submit(self.message, self.telegram)
         self.telegram.get_file.assert_not_awaited()
         bot.get_model.assert_not_awaited()
         self.assertEqual(store.recent_materials(101), [])
@@ -117,11 +135,12 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         query.from_user.id = 101
         await bot.upload_choice_callback(query,self.telegram)
         await bot.upload_choice_callback(query,self.telegram)
+        await bot.resume_media_jobs(self.telegram)
         self.telegram.get_file.assert_awaited_once()
         self.assertEqual(len(store.recent_materials(101)),1)
 
     async def test_voice_card_cites_the_actual_first_segment(self):
-        await bot.media_handler(self.message,self.telegram,selected_mode='card')
+        await self.submit(self.message,self.telegram,selected_mode='card')
         material = store.recent_materials(101)[0]
         item = store.list_items(material['draft_id'],101)[0]
         self.assertTrue(store.citation_valid(item))
@@ -130,13 +149,13 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_silence_does_not_produce_an_invented_card(self):
         bot.transcribe_file.return_value = ([],self.info)
-        await bot.media_handler(self.message,self.telegram,selected_mode='card')
+        await self.submit(self.message,self.telegram,selected_mode='card')
         material = store.recent_materials(101)[0]
         self.assertIsNone(material['draft_id'])
         self.assertIn('Поручение в записи не найдено',self.status.edit_text.call_args.args[0])
 
     async def test_saved_original_and_transcript_are_linked_to_voice_card(self):
-        await bot.media_handler(self.message,self.telegram,selected_mode='card')
+        await self.submit(self.message,self.telegram,selected_mode='card')
         material = store.recent_materials(101)[0]
         item = store.list_items(material['draft_id'],101)[0]
         original_call = bot.upload_to_nextcloud.await_args_list[0]
@@ -147,8 +166,8 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reprocess_keeps_original_and_matching_transcript_name(self):
         remote = '2026-10-09_12-00-00_abc123_synthetic.wav'
-        with patch('bot.download_from_nextcloud_recording',new=AsyncMock()) as download:
-            await bot.media_handler(self.message,self.telegram,owner_id=101,
+        with patch('bot.download_from_nextcloud_recording',new=AsyncMock(side_effect=lambda name,destination: Path(destination).write_bytes(b'synthetic-only-media'))) as download:
+            await self.submit(self.message,self.telegram,owner_id=101,
                 attachment_override=('nextcloud',remote,None),selected_mode='meeting',source_recording_name=remote)
             download.assert_awaited_once()
         self.telegram.get_file.assert_not_awaited()
@@ -161,7 +180,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.segment.text = 'Тестовое значение: пароль: synthetic-only-123'
         bot.moderate_transcript.side_effect = None
         bot.moderate_transcript.return_value = ModerationResult(status='passed',findings=(),policy_hash='test')
-        await bot.media_handler(self.message,self.telegram,selected_mode='meeting')
+        await self.submit(self.message,self.telegram,selected_mode='meeting')
         material = store.recent_materials(101)[0]
         self.assertEqual(material['status'],'review')
         self.assertNotIn('synthetic-only-123',material['checked_text'])

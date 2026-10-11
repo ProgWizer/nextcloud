@@ -18,13 +18,14 @@ from aiogram.types import CallbackQuery, Message
 
 import material_ui as ui
 import workflow_store as store
+import media_jobs as jobs
+from media_runner import MediaRunner
 from card_draft import draft_from_text
 from moderation import ModerationResult
 
 
 def register(router, backend):
     """Register lightweight phone workflows without loading a second heavy model."""
-    queue = []
     ui.reprocess_handler = backend.reprocess_command
 
     @asynccontextmanager
@@ -127,15 +128,15 @@ def register(router, backend):
         try:
             policy = await backend.fetch_policy()
             result = await backend.moderate_transcript(raw_text,policy)
-        except Exception:
-            logging.exception('Local check failed; external processing remains blocked')
+        except Exception as exc:
+            logging.error('Local check failed; external processing remains blocked (%s)',type(exc).__name__)
             result = ModerationResult(status='review',findings=(),policy_hash=hashlib.sha256(b'policy unavailable').hexdigest()[:12])
         finally:
             await backend.unload_moderator()
         try:
             checked = backend.render_processed_copy(raw_text,result,source_name)
-        except Exception:
-            logging.exception('Redaction failed; external processing remains blocked')
+        except Exception as exc:
+            logging.error('Redaction failed; external processing remains blocked (%s)',type(exc).__name__)
             result = ModerationResult(status='review',findings=(),policy_hash=result.policy_hash)
             checked = backend.render_processed_copy(raw_text,result,source_name)
         from moderation import mask_obvious_secrets
@@ -146,14 +147,16 @@ def register(router, backend):
         store.update_material(material_id,user_id,status='saving',checked_text=checked,policy_hash=result.policy_hash)
         return checked, result.status
 
-    async def save_local_card(material_id,user_id,text,timecode=''):
+    async def save_local_card(material_id,user_id,text,timecode='',*,evidence_quote=None):
         material = store.get_material(material_id,user_id)
         draft = draft_from_text(text,timecode=timecode)
+        if evidence_quote is not None and draft.get('tasks'):
+            draft['tasks'][0]['evidence_quote'] = evidence_quote
         raw = material['raw_text']
         draft_id = store.save_draft(user_id,material.get('transcript_name') or material['source_name'],raw,draft,
                                     source_recording_name=material.get('recording_name'),
-                                    source_kind='text' if material['kind']=='text_card' else 'voice')
-        store.update_material(material_id,user_id,draft_id=draft_id)
+                                    source_kind='text' if material['kind']=='text_card' else 'voice',
+                                    material_id=material_id)
         return draft_id
 
     async def persist_texts(directory, stamp, original_filename, raw, checked, material_id, user, recording_saved):
@@ -190,6 +193,12 @@ def register(router, backend):
         if not backend.is_allowed(message):
             await reject_access(message)
             return
+        from telegram_receipts import text_key
+        submission_key = text_key(message,message.from_user.id)
+        previous = store.text_by_receipt(message.from_user.id,submission_key)
+        if previous:
+            await message.answer(ui.material_text(previous),reply_markup=ui.material_buttons(previous),parse_mode=None)
+            return
         if store.get_edit_request(message.from_user.id):
             raise SkipHandler()
         from review_ui import _deck_edit_requests
@@ -205,8 +214,8 @@ def register(router, backend):
         if store.get_input_mode(user) == 'meeting':
             await message.answer('Для встречи нужен аудио или видеофайл. Для текста нажмите «Создать карточку».')
             return
-        material_id = store.create_material(user,'Поручение: '+text.splitlines()[0][:60],'text_card')
-        store.update_material(material_id,user,raw_text=text,status='draft')
+        material, created = store.admit_text(user,submission_key,text)
+        material_id = material['id']
         if store.get_input_mode(user) != 'card':
             await message.answer('Создать карточку из этого текста?',reply_markup=ui.markup([
                 [ui.button('Создать черновик',f't:card:{material_id}')],[ui.button('Меню','m:home')]]))
@@ -273,16 +282,36 @@ def register(router, backend):
             await progress.edit_text('Не удалось подтвердить получение протокола. Расшифровка сохранена. '
                                      'Повторный внешний запрос заблокирован; администратор должен проверить результат.')
 
+    media_runner = MediaRunner(backend,stage_status,check_material,persist_texts,save_local_card)
+
     @router.message(F.document | F.audio | F.voice | F.video | F.video_note)
-    async def media_handler(message: Message, bot, *, owner_id=None, attachment_override=None, selected_mode=None, source_recording_name=None):
+    async def media_handler(message: Message, bot, *, owner_id=None, attachment_override=None,
+                            selected_mode=None, source_recording_name=None, upload_id=None):
         if owner_id is None and not backend.is_allowed(message):
+            await reject_access(message)
+            return
+        user = owner_id or message.from_user.id
+        if user not in backend.allowed_user_ids():
             await reject_access(message)
             return
         attachment = attachment_override or backend.get_attachment(message)
         if not attachment:
             await message.answer('Формат не поддерживается. Отправьте M4A, MP3, WAV, OGG, MP4, MOV, MKV или WEBM.')
             return
-        user = owner_id or message.from_user.id
+        chat_id = getattr(getattr(message,'chat',None),'id',user)
+        message_id = getattr(message,'message_id',None)
+        submission_key = (f'upload:{upload_id}' if upload_id else
+                          f'telegram:{user}:{chat_id}:{message_id}' if isinstance(message_id,int) and not source_recording_name
+                          else f'local:{user}:{secrets.token_urlsafe(12)}')
+        if upload_id:
+            upload = jobs.pending_upload(upload_id,user)
+            if upload and upload.get('submission_key'):
+                submission_key = upload['submission_key']
+        previous = jobs.by_submission_key(user,submission_key)
+        if previous:
+            material = store.get_material(previous['material_id'],user)
+            await message.answer(ui.material_text(material),reply_markup=ui.material_buttons(material),parse_mode=None)
+            return
         from review_ui import _deck_edit_requests
         if store.get_edit_request(user) or user in _deck_edit_requests:
             await message.answer('Сейчас редактируется поле карточки. Отмените ввод кнопкой «Меню» перед новой записью.')
@@ -294,113 +323,50 @@ def register(router, backend):
             return
         mode = selected_mode or store.get_input_mode(user)
         if mode is None:
-            token = store.save_pending_upload(user,file_id,filename,file_size)
+            token = store.save_pending_upload(user,file_id,filename,file_size,submission_key=submission_key)
             await message.answer('Что сделать с этой записью?',reply_markup=ui.markup([
                 [ui.button('Создать карточку',f'u:card:{token}')],
                 [ui.button('Обработать встречу',f'u:meeting:{token}')],
                 [ui.button('Меню','m:home')]]))
             return
+        if mode not in {'card','meeting'}:
+            return
         kind = 'voice_card' if mode=='card' else 'meeting'
-        material_id = store.create_material(user,filename,kind)
-        store.set_input_mode(user,None)
-        queue.append(material_id)
-        store.update_material(material_id,user,status='queued')
-        status = await message.answer(f'Запись принята. Позиция в очереди: {len(queue)}. Результат появится в «Моих материалах».')
-        stage = 'download'
-        started = time.monotonic()
+        stamp = datetime.now(ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))).strftime('%Y-%m-%d_%H-%M-%S')
+        stamp += '_' + secrets.token_hex(3)
+        original_filename = filename
+        if source_recording_name:
+            prefix = re.match(r'^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[0-9a-fA-F]{6})?)_', source_recording_name)
+            if prefix:
+                stamp,original_filename = prefix.group(1),source_recording_name[prefix.end():]
         try:
-            # Download inside the lock: several large files must not exhaust /tmp.
-            async with backend.job_lock:
-                with backend.tempfile.TemporaryDirectory(prefix='meeting-') as temp_dir:
-                    directory, source = Path(temp_dir), Path(temp_dir)/backend.safe_filename(filename)
-                    async with stage_status(status,'Получаю запись…'):
-                        if source_recording_name:
-                            await backend.download_from_nextcloud_recording(source_recording_name,source)
-                        else:
-                            telegram_file = await bot.get_file(file_id)
-                            if not telegram_file.file_path:
-                                raise RuntimeError('No downloadable file')
-                            await bot.download_file(telegram_file.file_path,destination=source)
-                    if source.exists() and source.stat().st_size>maximum:
-                        stage = 'size'
-                        raise ValueError('Запись превышает настроенный предел размера.')
-                    stamp = datetime.now(ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))).strftime('%Y-%m-%d_%H-%M-%S')
-                    stamp += '_' + secrets.token_hex(3)
-                    original_filename = filename
-                    if source_recording_name:
-                        prefix = re.match(r'^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[0-9a-fA-F]{6})?)_', source_recording_name)
-                        if prefix:
-                            stamp = prefix.group(1)
-                            original_filename = source_recording_name[prefix.end():]
-                    original_name = source_recording_name or f'{stamp}_{backend.safe_filename(filename)}'
-                    recording_saved = bool(source_recording_name)
-                    if not recording_saved:
-                        try:
-                            store.update_material(material_id, user, status='saving_recording')
-                            async with stage_status(status, 'Сохраняю оригинал записи…'):
-                                await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),remote_name=original_name)
-                            recording_saved = True
-                        except Exception:
-                            logging.exception('Original media could not be saved; continue with durable transcript')
-                    store.update_material(material_id,user,recording_name=original_name if recording_saved else '')
-                    duration = await backend.probe_duration(source) if source.exists() else None
-                    estimate = store.estimate_processing_seconds(duration or 0)
-                    progress_label = 'Распознаю русскую речь…'
-                    if estimate:
-                        progress_label += f' Ориентир: {backend.format_elapsed(estimate)}.'
-                    await backend.unload_moderator()
-                    stage = 'transcription'
-                    store.update_material(material_id,user,status='transcribing')
-                    recognizer = await backend.get_model()
-                    try:
-                        async with stage_status(status,progress_label):
-                            segments,info = await asyncio.to_thread(backend.transcribe_file,recognizer,source)
-                    finally:
-                        del recognizer
-                        await backend.unload_model()
-                    transcript = directory/(backend.safe_stem(filename)+'.md')
-                    backend.write_transcript(filename,segments,info.language_probability,transcript)
-                    raw = transcript.read_text(encoding='utf-8')
-                    store.update_material(material_id,user,raw_text=raw,duration=getattr(info,'duration',None))
-                    next_step = ('После проверки появится кнопка «Подготовить протокол» для выделения задач.'
-                                 if kind == 'meeting' else 'После проверки покажу черновик карточки.')
-                    await status.edit_text('Расшифровка готова. Проверяю текст…\n' + next_step,
-                                           reply_markup=ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]]))
-                    stage = 'checking'
-                    async with stage_status(status,'Проверяю текст…\n' + next_step, ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{material_id}')]])):
-                        checked, checked_status = await check_material(material_id,user,raw,filename)
-                    async with stage_status(status, 'Проверка завершена. Сохраняю результаты…'):
-                        saved, access = await persist_texts(directory, stamp, original_filename, raw, checked,
-                                                           material_id, user, recording_saved)
-                    store.update_material(material_id,user,cloud_saved=int(saved),cloud_access=int(access),status=checked_status)
-                    if duration:
-                        store.record_processing_metric(duration,time.monotonic()-started)
-                    if kind=='voice_card':
-                        stage = 'card'
-                        spoken = [segment for segment in segments if segment.text.strip()]
-                        if spoken:
-                            text = '\n'.join(segment.text.strip() for segment in spoken)
-                            draft_id = await save_local_card(material_id,user,text,backend.timestamp(spoken[0].start))
-                            # A voice card can cite the first complete segment, including multiline input.
-                            task = store.list_items(draft_id,user)[0]
-                            store.change_payload(task['id'],user,{'evidence_quote':spoken[0].text.strip()})
-                    final = store.get_material(material_id,user)
-                    await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
-                    if kind == 'meeting' or not final['draft_id']:
-                        completion = 'Обработка встречи завершена.' if kind == 'meeting' else 'Обработка поручения завершена.'
-                        await message.answer(completion + '\n\n' + ui.material_text(final),
-                                             reply_markup=ui.material_buttons(final),parse_mode=None)
-                    if final['draft_id']:
-                        from review_ui import send_review_intro
-                        await send_review_intro(message,final['draft_id'],user)
-        except Exception:
-            logging.exception('Local recording pipeline failed')
-            store.update_material(material_id,user,status='failed',failure_stage=stage)
-            final = store.get_material(material_id,user)
-            await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
-        finally:
-            if material_id in queue:
-                queue.remove(material_id)
+            job, created = jobs.enqueue(user,submission_key=submission_key,chat_id=chat_id,
+                file_id=file_id,file_size=file_size,source_name=filename,kind=kind,
+                original_filename=original_filename,stamp=stamp,
+                recording_target=source_recording_name or f'{stamp}_{backend.safe_filename(filename)}',
+                source_recording_name=source_recording_name or '',upload_id=upload_id)
+        except jobs.QueueFull:
+            await message.answer('Ваша очередь заполнена. Дождитесь обработки принятых записей и отправьте новую позже.')
+            return
+        if not job:
+            await message.answer('Выбор записи уже завершён или устарел. Откройте «Мои материалы».')
+            return
+        if created:
+            await media_runner.accept(job,message,bot)
+
+    @router.callback_query(F.data.startswith('m:retry:'))
+    async def retry_media_handler(query: CallbackQuery, bot):
+        parts = query.data.split(':')
+        if (not query.from_user or not ui.authorized(query.from_user.id) or not query.message or len(parts)!=3):
+            await query.answer('Нет доступа.',show_alert=True)
+            return
+        user = query.from_user.id
+        if not jobs.retry(parts[2],user):
+            await query.answer('Запись уже обрабатывается или продолжение недоступно.',show_alert=True)
+            return
+        await query.answer('Продолжаю обработку.')
+        job = jobs.get(parts[2],user)
+        await media_runner.accept(job,query.message,bot)
 
     @router.callback_query(F.data.startswith('u:'))
     async def upload_choice_callback(query: CallbackQuery, bot):
@@ -412,13 +378,18 @@ def register(router, backend):
         if store.get_edit_request(query.from_user.id):
             await query.answer('Сначала завершите редактирование карточки.',show_alert=True)
             return
-        upload = store.claim_pending_upload(parts[2],query.from_user.id)
+        upload = jobs.pending_upload(parts[2],query.from_user.id)
         if not upload:
             await query.answer('Запись уже принята или выбор истёк. Откройте «Мои материалы».',show_alert=True)
             return
-        await query.answer('Запись принята.')
         await media_handler(query.message,bot,owner_id=query.from_user.id,
-                            attachment_override=(upload['file_id'],upload['filename'],upload['file_size']),selected_mode=parts[1])
+                            attachment_override=(upload['file_id'],upload['filename'],upload['file_size']),selected_mode=parts[1],
+                            upload_id=parts[2])
+        # The durable queue is committed even if Telegram's callback has expired.
+        try:
+            await query.answer('Выбор принят.')
+        except Exception as exc:
+            logging.warning('Upload callback notification unavailable (%s)',type(exc).__name__)
 
     # Keep helpers exposed for narrow integration tests and operational diagnostics.
     backend.start_handler = start_handler
@@ -427,3 +398,7 @@ def register(router, backend):
     backend.menu_handler = menu_handler
     backend.approve_gpt_handler = approve_gpt_handler
     backend.upload_choice_callback = upload_choice_callback
+    backend.resume_media_jobs = media_runner.drain
+    backend.serve_media_jobs = media_runner.serve
+    backend.retry_media_handler = retry_media_handler
+    backend.media_runner = media_runner

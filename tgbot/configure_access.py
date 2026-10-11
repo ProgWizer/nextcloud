@@ -46,6 +46,18 @@ def configure_read_shares() -> list[str]:
     completed: list[str] = []
     for folder in dict.fromkeys(folders):
         path = "/" + folder.strip("/")
+        if not folder.strip('/') or any(part in {'','.','..'} for part in folder.strip('/').split('/')):
+            raise RuntimeError('Invalid configured output folder')
+        # Fresh installations support nested configured folders too.
+        for prefix in range(1,len(folder.strip('/').split('/'))):
+            parent='/'.join(folder.strip('/').split('/')[:prefix])
+            request=Request(dav_root+'/'+quote(parent,safe='/'),headers={
+                'Authorization':'Basic '+base64.b64encode(f'{bot_user}:{bot_password}'.encode()).decode()
+            },method='MKCOL')
+            try:
+                with urlopen(request,timeout=20): pass
+            except Exception as exc:
+                if getattr(exc,'code',None)!=405: raise RuntimeError('Cannot create configured parent folder') from exc
         folder_url = dav_root + "/" + quote(folder.strip("/"), safe="/")
         try:
             request = Request(folder_url, headers={
@@ -83,10 +95,7 @@ def configure_read_shares() -> list[str]:
             if permissions & 1:
                 completed.append(folder)
                 continue
-            share_id = str(share.get("id") or "")
-            if not share_id.isdigit():
-                raise RuntimeError(f"Cannot update existing share for folder: {folder}")
-            _request("PUT", f"{share_api}/{share_id}", bot_user, bot_password, form={"permissions": "1"})
+            raise RuntimeError('Existing owner share needs manual inspection; permissions were preserved')
         else:
             _request("POST", share_api, bot_user, bot_password, form={
                 "path": path, "shareType": "0", "shareWith": owner, "permissions": "1",

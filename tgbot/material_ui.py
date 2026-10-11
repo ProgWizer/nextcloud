@@ -123,12 +123,20 @@ def material_text(item: dict) -> str:
     if item['status'] == 'failed':
         reasons = {'download':'Не удалось получить запись из Telegram.',
                    'size':'Полученный файл превышает настроенный предел размера.',
+                   'duration':'Запись длиннее настроенного предела. Пришлите более короткую запись или разделите её.',
+                   'space':'Не хватает временного места. Сообщите администратору и повторите после освобождения места.',
+                   'conversion_timeout':'Преобразование записи заняло слишком много времени. Попробуйте другой формат или более короткую запись.',
+                   'processing_timeout':'Распознавание не уложилось в отведённое время. Попробуйте более короткую запись.',
+                   'no_speech':'В записи не найдена речь. Пришлите запись с разборчивым звуком.',
+                   'invalid_media':'Формат записи не удалось прочитать. Пришлите исправленный файл.',
                    'transcription':'Не удалось распознать речь. Проверьте формат и попробуйте короткую запись.',
                    'checking':'Расшифровка сохранена, но проверку завершить не удалось.',
                    'card':'Не удалось подготовить карточку из этой записи. Попробуйте короткое поручение или текст.',
                    'restart':'Сервер перезапустился до завершения обработки.'}
         text += '\n\n' + reasons.get(item.get('failure_stage'),'Обработку завершить не удалось.')
-        text += '\nОтправьте запись ещё раз.'
+        from media_jobs import can_retry
+        text += ('\nНажмите «Продолжить обработку»; новая загрузка не нужна.'
+                 if can_retry(item['id'],item['user_id']) else '\nОтправьте запись ещё раз.')
         if item['raw_text']:
             text += ' Уже готовая расшифровка доступна ниже.'
     if item['kind'] == 'voice_card' and item['status'] in {'passed','flagged','review'} and not item['draft_id']:
@@ -153,6 +161,10 @@ def material_text(item: dict) -> str:
 
 def material_buttons(item: dict) -> InlineKeyboardMarkup:
     ident, rows = item['id'], []
+    if item['status']=='failed':
+        from media_jobs import can_retry
+        if can_retry(ident,item['user_id']):
+            rows.append([button('Продолжить обработку',f'm:retry:{ident}')])
     if item['raw_text']:
         rows.append([button('Расшифровка' if item['kind'] != 'text_card' else 'Исходный текст',f'm:raw:{ident}')])
     if item['checked_text']:
@@ -215,6 +227,9 @@ async def history(message: Message, user_id: int, offset: int = 0, query=None) -
     # Preserve access to drafts created before the materials table migration.
     rows.append([button('Ранее сохранённые предложения','m:legacy'),button(HOME,'m:home')])
     rows.append([button('Задачи в Deck','d:back'),button('Записи без расшифровки','m:repair')])
+    from telegram_receipts import attention
+    if attention(user_id,1):
+        rows.append([button('Прерванные действия','m:received')])
     text = 'Мои материалы\n\n' + '\n\n'.join(summaries) + '\n\nВыберите результат:' if entries else 'Материалов пока нет. Создайте карточку или отправьте запись встречи.'
     if query:
         await present(query,text,markup(rows))
@@ -235,6 +250,44 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     parts, user_id = query.data.split(':'), query.from_user.id
     action = parts[1]
+    if action == 'received':
+        from telegram_receipts import attention,attention_message
+        import json
+        page = int(parts[3]) if len(parts)>3 and parts[3].isdigit() else 0
+        selection = parts[2] if len(parts)>2 else 'list'
+        rows = []
+        if selection=='list':
+            saved = attention(user_id,6,page)
+            lines = ['Прерванные действия\n\nСообщения сохранены. Проверьте текущие материалы и предложения перед повторением действия. Выберите сообщение:']
+            for row in saved[:5]:
+                event = json.loads(row['payload_json'])
+                label = event.get('message',{}).get('text') or 'Прерванное действие'
+                rows.append([button(label[:45],f'm:received:{row["receipt_key"]}:0')])
+            nav = []
+            if page:nav.append(button('Назад',f'm:received:list:{max(0,page-5)}'))
+            if len(saved)>5:nav.append(button('Далее',f'm:received:list:{page+5}'))
+            if nav:rows.append(nav)
+            text = '\n\n'.join(lines)
+        else:
+            row = attention_message(user_id,selection)
+            if not row:
+                await query.answer('Сообщение недоступно.',show_alert=True)
+                return
+            event = json.loads(row['payload_json'])
+            original = event.get('message') or event.get('callback_query',{}).get('message',{})
+            content = original.get('text') or original.get('caption') or 'Приём записи был прерван. Проверьте «Мои материалы».'
+            chunks = pages(content)
+            page = min(page,len(chunks)-1)
+            text = 'Действие было прервано. Проверьте текущий результат перед повторением.\n\n'+chunks[page]
+            nav = []
+            if page:nav.append(button('Назад',f'm:received:{selection}:{page-1}'))
+            if page+1<len(chunks):nav.append(button('Далее',f'm:received:{selection}:{page+1}'))
+            if nav:rows.append(nav)
+            rows.append([button('К прерванным действиям','m:received')])
+        rows.extend([[button(MATERIALS,'m:history:0')],[button(HOME,'m:home')]])
+        await query.answer()
+        await present(query,text,markup(rows))
+        return
     if action in {'help', 'diagnostics', 'cancel'}:
         await query.answer()
         if action == 'help':

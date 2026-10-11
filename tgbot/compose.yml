@@ -1,8 +1,12 @@
+name: ${BOT_PROJECT_NAME:-tgbot}
+
 services:
   telegram-bot-api:
     image: aiogram/telegram-bot-api:10.3
-    container_name: nextcloud-telegram-bot-api
+    container_name: ${TELEGRAM_API_CONTAINER:-nextcloud-telegram-bot-api}
     restart: unless-stopped
+    cpus: ${TELEGRAM_API_CPUS:-0}
+    mem_limit: ${TELEGRAM_API_MEMORY:-0}
     env_file:
       - path: .env
         required: true
@@ -19,8 +23,9 @@ services:
 
   tgbot:
     build: .
-    container_name: nextcloud-tgbot
+    container_name: ${BOT_CONTAINER:-nextcloud-tgbot}
     restart: unless-stopped
+    stop_grace_period: 60s
     env_file:
       - path: .env
         required: false
@@ -34,13 +39,14 @@ services:
       HF_HOME: /asr-models/cache
       HF_HUB_OFFLINE: "1"
       XDG_CACHE_HOME: /asr-models/cache
-      TELEGRAM_API_BASE: http://telegram-bot-api:8081
+      TELEGRAM_API_BASE: ${TELEGRAM_API_BASE:-http://telegram-bot-api:8081}
       NEXTCLOUD_POLICY_FOLDER: ${NEXTCLOUD_POLICY_FOLDER:-Настройки обработки}
       NEXTCLOUD_POLICY_FILE: ${NEXTCLOUD_POLICY_FILE:-Политика проверки.md}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://nextcloud-moderator:11434}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://moderator:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b-q4_K_M}
       OLLAMA_DRAFT_NUM_PREDICT: ${OLLAMA_DRAFT_NUM_PREDICT:-0}
       NEXTCLOUD_OWNER_USER: ${NEXTCLOUD_OWNER_USER:-admin}
+      NEXTCLOUD_REQUIRED_APPS: ${NEXTCLOUD_REQUIRED_APPS:-deck calendar collectives notes contacts spreed richdocuments richdocumentscode}
     healthcheck:
       test: ["CMD", "python", "/app/healthcheck.py"]
       interval: 60s
@@ -69,7 +75,7 @@ services:
 
   moderator:
     image: ollama/ollama:0.34.2
-    container_name: nextcloud-moderator
+    container_name: ${MODERATOR_CONTAINER:-nextcloud-moderator}
     restart: unless-stopped
     environment:
       OLLAMA_HOST: 0.0.0.0:11434
@@ -103,13 +109,13 @@ volumes:
   telegram_bot_api_data:
   review_state:
   moderation_models:
-    name: nextcloud_moderation_models
+    name: ${MODERATION_MODELS_VOLUME:-nextcloud_moderation_models}
     external: true
 
 networks:
   nextcloud:
     external: true
-    name: nextcloud_default
+    name: ${NEXTCLOUD_NETWORK_NAME:-nextcloud_default}
   moderation:
-    name: meeting_moderation
+    name: ${MODERATION_NETWORK_NAME:-meeting_moderation}
     internal: true

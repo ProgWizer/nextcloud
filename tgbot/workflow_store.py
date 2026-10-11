@@ -105,11 +105,52 @@ def initialize() -> None:
                 updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS materials_by_owner ON materials(user_id,created_at);
+            CREATE TABLE IF NOT EXISTS media_jobs (
+                material_id TEXT PRIMARY KEY REFERENCES materials(id),
+                user_id INTEGER NOT NULL,
+                submission_key TEXT NOT NULL UNIQUE,
+                chat_id INTEGER NOT NULL,
+                status_message_id INTEGER,
+                file_id TEXT NOT NULL,
+                file_size INTEGER,
+                source_recording_name TEXT NOT NULL DEFAULT '',
+                original_filename TEXT NOT NULL,
+                stamp TEXT NOT NULL,
+                recording_target TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'queued'
+                    CHECK(state IN ('queued','running','done','failed','paused')),
+                phase TEXT NOT NULL DEFAULT 'download',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                claim_token TEXT,
+                transcript_json TEXT,
+                checked_status TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS media_jobs_pending ON media_jobs(state,created_at);
             CREATE TABLE IF NOT EXISTS input_modes (
                 user_id INTEGER PRIMARY KEY,
                 mode TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS text_receipts (
+                submission_key TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                material_id TEXT NOT NULL UNIQUE REFERENCES materials(id)
+            );
+            CREATE TABLE IF NOT EXISTS telegram_receipts (
+                receipt_key TEXT PRIMARY KEY,
+                bot_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                payload_json TEXT,
+                phase TEXT NOT NULL DEFAULT 'pending',
+                replay_safe INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS telegram_receipts_pending ON telegram_receipts(bot_id,phase);
+            CREATE INDEX IF NOT EXISTS telegram_receipts_owner ON telegram_receipts(user_id,phase,created_at);
             CREATE TABLE IF NOT EXISTS pending_uploads (
                 id TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -138,6 +179,10 @@ def initialize() -> None:
             );
         """)
         item_columns = {row['name'] for row in connection.execute('PRAGMA table_info(items)')}
+        upload_columns = {row['name'] for row in connection.execute('PRAGMA table_info(pending_uploads)')}
+        if 'submission_key' not in upload_columns:
+            connection.execute('ALTER TABLE pending_uploads ADD COLUMN submission_key TEXT')
+        connection.execute('CREATE UNIQUE INDEX IF NOT EXISTS pending_upload_receipt ON pending_uploads(submission_key) WHERE submission_key IS NOT NULL')
         if 'deleted_at' not in item_columns:
             connection.execute('ALTER TABLE items ADD COLUMN deleted_at INTEGER')
         columns = {row['name'] for row in connection.execute('PRAGMA table_info(drafts)')}
@@ -290,7 +335,8 @@ def consume_api_approval(token: str, user_id: int,
 
 
 def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
-               source_recording_name: str | None = None, *, source_kind: str = 'meeting') -> str:
+               source_recording_name: str | None = None, *, source_kind: str = 'meeting',
+               material_id: str | None = None) -> str:
     """Persist the reviewed copy and proposed objects, without publishing any."""
     if not approved_text.strip():
         raise ValueError("Пустая проверенная копия")
@@ -318,6 +364,14 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
     if len(candidates) > 50:
         raise ValueError("Слишком много предложений в одном черновике")
     with _connect() as connection:
+        if material_id is not None:
+            connection.execute('BEGIN IMMEDIATE')
+            material = connection.execute('SELECT draft_id,generation_state FROM materials WHERE id=? AND user_id=?',
+                                          (material_id,user_id)).fetchone()
+            if not material or material['generation_state'] != 'ready':
+                raise ValueError('Материал недоступен для локального черновика')
+            if material['draft_id']:
+                return material['draft_id']
         connection.execute(
             "INSERT INTO drafts(id,user_id,source_name,source_recording_name,approved_text,created_at,source_kind) VALUES(?,?,?,?,?,?,?)",
             (draft_id,user_id,source_name[:255],(source_recording_name or "")[:255],approved_text,now,source_kind),
@@ -327,6 +381,9 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
                 "INSERT INTO items(id,draft_id,kind,position,payload_json,updated_at) VALUES(?,?,?,?,?,?)",
                 (_id(), draft_id, kind, position, json.dumps(payload, ensure_ascii=False), now),
             )
+        if material_id is not None:
+            connection.execute('UPDATE materials SET draft_id=?,updated_at=? WHERE id=? AND user_id=?',
+                               (draft_id,now,material_id,user_id))
     return draft_id
 
 
@@ -571,6 +628,30 @@ def create_material(user_id: int, source_name: str, kind: str) -> str:
     return material_id
 
 
+def text_by_receipt(user_id: int, submission_key: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute('SELECT material_id FROM text_receipts WHERE submission_key=? AND user_id=?',
+                                 (submission_key,user_id)).fetchone()
+    return get_material(row['material_id'],user_id) if row else None
+
+
+def admit_text(user_id: int, submission_key: str, text: str) -> tuple[dict,bool]:
+    """Commit the original text and its Telegram identity in one transaction."""
+    with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        previous = connection.execute('SELECT material_id FROM text_receipts WHERE submission_key=? AND user_id=?',
+                                      (submission_key,user_id)).fetchone()
+        if previous:
+            ident,created = previous['material_id'],False
+        else:
+            ident,now,created = _id(),int(time.time()),True
+            connection.execute('''INSERT INTO materials(id,user_id,source_name,kind,status,raw_text,created_at,updated_at)
+                                  VALUES(?,?,?,'text_card','draft',?,?,?)''',
+                               (ident,user_id,('Поручение: '+text.splitlines()[0])[:255],text,now,now))
+            connection.execute('INSERT INTO text_receipts VALUES(?,?,?)',(submission_key,user_id,ident))
+    return get_material(ident,user_id),created
+
+
 def get_material(material_id: str, user_id: int) -> dict | None:
     with _connect() as connection:
         row = connection.execute('''SELECT m.*,
@@ -637,19 +718,31 @@ def generation_attention(material_id: str, user_id: int) -> None:
 
 
 def recover_interrupted_materials() -> None:
-    """Do not repeat inference or external writes after a process crash."""
+    """Resume durable local jobs; never repeat uncertain external writes."""
     with _connect() as connection:
         connection.execute("UPDATE object_actions SET phase='attention' WHERE phase='running'")
-        connection.execute("UPDATE materials SET status='failed',failure_stage='restart' WHERE status IN ('received','queued','transcribing','checking','saving','saving_recording')")
+        connection.execute("UPDATE items SET status='attention',error_hint='Результат публикации до перезапуска не подтверждён.' WHERE status='publishing'")
+        connection.execute("""UPDATE materials SET status='failed',failure_stage='restart'
+            WHERE status IN ('received','queued','transcribing','checking','saving','saving_recording','creating_card')
+            AND NOT EXISTS (SELECT 1 FROM media_jobs j WHERE j.material_id=materials.id
+                            AND j.state IN ('queued','running'))""")
         connection.execute("UPDATE materials SET generation_state='attention' WHERE generation_state='generating'")
+    from media_jobs import recover
+    recover()
 
 
-def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None) -> str:
+def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *, submission_key: str | None = None) -> str:
     ident = _id()
     with _connect() as connection:
+        connection.execute('BEGIN IMMEDIATE')
         connection.execute('DELETE FROM pending_uploads WHERE created_at<?',(int(time.time())-3600,))
-        connection.execute('INSERT INTO pending_uploads(id,user_id,file_id,filename,file_size,created_at) VALUES(?,?,?,?,?,?)',
-                           (ident,user_id,file_id,filename,file_size,int(time.time())))
+        if submission_key:
+            existing = connection.execute('SELECT id FROM pending_uploads WHERE submission_key=? AND user_id=?',
+                                          (submission_key,user_id)).fetchone()
+            if existing:
+                return existing['id']
+        connection.execute('INSERT INTO pending_uploads(id,user_id,file_id,filename,file_size,created_at,submission_key) VALUES(?,?,?,?,?,?,?)',
+                           (ident,user_id,file_id,filename,file_size,int(time.time()),submission_key))
     return ident
 
 

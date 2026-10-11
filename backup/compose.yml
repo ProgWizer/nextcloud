@@ -1,0 +1,38 @@
+name: ${BACKUP_PROJECT_NAME:-meeting-backup}
+services:
+  backup:
+    build: .
+    image: ${BACKUP_IMAGE:-meeting-backup:local}
+    restart: unless-stopped
+    stop_grace_period: 15m
+    command: ["schedule"]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:mode=0700,size=64m"]
+    mem_limit: ${BACKUP_MEMORY:-512m}
+    cpus: ${BACKUP_CPUS:-0.5}
+    environment:
+      BACKUP_ROOT: ${BACKUP_ROOT:-/root/nextcloud}
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-1}
+      BACKUP_HELPER_IMAGE: ${BACKUP_IMAGE:-meeting-backup:local}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_STARTUP_TIMEOUT_SECONDS: ${BACKUP_STARTUP_TIMEOUT_SECONDS:-7200}
+      BACKUP_MIN_FREE_GIB: ${BACKUP_MIN_FREE_GIB:-8}
+      NEXTCLOUD_CONTAINER: ${NEXTCLOUD_CONTAINER:-nextcloud-app}
+      DATABASE_CONTAINER: ${DATABASE_CONTAINER:-nextcloud-db}
+      REDIS_CONTAINER: ${REDIS_CONTAINER:-nextcloud-redis}
+      MODERATOR_CONTAINER: ${MODERATOR_CONTAINER:-nextcloud-moderator}
+      CRON_CONTAINER: ${CRON_CONTAINER:-nextcloud-cron}
+      BOT_CONTAINER: ${BOT_CONTAINER:-nextcloud-tgbot}
+      TELEGRAM_API_CONTAINER: ${TELEGRAM_API_CONTAINER:-nextcloud-telegram-bot-api}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${BACKUP_ROOT:-/root/nextcloud}/backups/system:/out
+      - ${BACKUP_ROOT:-/root/nextcloud}:/project:ro
+    healthcheck:
+      test: ["CMD", "python3", "/app/backup.py", "health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: ${BACKUP_STARTUP_TIMEOUT_SECONDS:-7200}s

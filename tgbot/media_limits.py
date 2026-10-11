@@ -1,0 +1,40 @@
+"""Limits for local media work; input is rejected rather than silently truncated."""
+from dataclasses import dataclass
+import os
+import shutil
+
+PERMANENT_MEDIA_FAILURES={'size','duration','no_speech','invalid_media'}
+MEDIA_FAILURES=PERMANENT_MEDIA_FAILURES|{'space','conversion_timeout','processing_timeout','transcription'}
+
+class MediaProcessingError(RuntimeError):
+    def __init__(self,stage):
+        if stage not in MEDIA_FAILURES:stage='transcription'
+        self.stage=stage
+        super().__init__('Local media processing failed: '+stage)
+
+def positive(name,default):
+    value=int(os.getenv(name,str(default)))
+    if value<1:raise ValueError(name+' must be positive')
+    return value
+
+@dataclass(frozen=True)
+class MediaLimits:
+    duration_seconds:int
+    conversion_seconds:int
+    processing_seconds:int
+    probe_seconds:int
+    reserve_bytes:int
+    @classmethod
+    def from_env(cls):
+        return cls(positive('MAX_MEDIA_DURATION_SECONDS',14400),
+                   positive('MEDIA_CONVERSION_TIMEOUT_SECONDS',1800),
+                   positive('ASR_TIMEOUT_SECONDS',7200),
+                   positive('MEDIA_PROBE_TIMEOUT_SECONDS',15),
+                   positive('MEDIA_TMP_RESERVE_MIB',64)*1024**2)
+    def decode_limit(self,directory):
+        # WAV: 16 kHz, mono, signed 16-bit. Keep a one-second sentinel plus header
+        # and reserve so a capped conversion is always rejected before inference.
+        free=shutil.disk_usage(directory).free
+        seconds=(free-self.reserve_bytes-65536)//32000-1
+        if seconds<1:raise MediaProcessingError('space')
+        return min(self.duration_seconds,seconds), ('duration' if seconds>=self.duration_seconds else 'space')

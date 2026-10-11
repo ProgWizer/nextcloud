@@ -34,7 +34,7 @@ telegram_bot_api_data/
 # Данные и резервные копии
 data/
 backups/
-backup/
+# backup/ contains source; generated archives stay under backups/.
 *.sql
 *.sql.gz
 *.tar
@@ -47,14 +47,3 @@ backup/
 *.tmp
 .DS_Store
 Thumbs.db
-
-# Publication and runtime exclusions
-**/.env
-**/.env.*
-!**/.env.example
-**/.venv/
-**/__pycache__/
-**/*.pyc
-**/*.sqlite*
-**/*.gguf
-**/*.onnx

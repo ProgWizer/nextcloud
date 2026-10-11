@@ -155,7 +155,8 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         store.initialize()
         bot.job_lock=asyncio.Lock()
-        self.message=SimpleNamespace(from_user=SimpleNamespace(id=101),text='Подготовить баннер',answer=AsyncMock())
+        self.message=SimpleNamespace(from_user=SimpleNamespace(id=101),chat=SimpleNamespace(id=101),message_id=1,
+                                     text='Подготовить баннер',answer=AsyncMock())
 
     async def test_selected_card_is_created_locally_without_asr_or_cloud(self):
         store.set_input_mode(101,'card')

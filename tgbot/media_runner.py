@@ -1,0 +1,224 @@
+"""Sequential restartable local pipeline with best-effort Telegram progress."""
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+import time
+
+import material_ui as ui
+import media_jobs as jobs
+import workflow_store as store
+from media_limits import MediaLimits,MediaProcessingError
+
+
+class Messenger:
+    def __init__(self, bot, chat_id, original=None):
+        self.bot, self.chat_id, self.original = bot, chat_id, original
+
+    async def answer(self, text, **kwargs):
+        try:
+            if self.original:
+                return await self.original.answer(text, **kwargs)
+            return await self.bot.send_message(self.chat_id, text, **kwargs)
+        except Exception as exc:
+            logging.warning('Progress delivery unavailable (%s)', type(exc).__name__)
+            return None
+
+
+class Progress:
+    def __init__(self, job, messenger):
+        self.job, self.messenger, self.original = job, messenger, None
+        self.message_id = job['status_message_id']
+
+    def attach(self, message):
+        if message is not None:
+            self.original = message
+            ident = getattr(message, 'message_id', None)
+            if isinstance(ident,int):
+                self.message_id = ident
+                jobs.set_status_message(self.job['material_id'],self.job['user_id'],ident)
+
+    async def edit_text(self, text, **kwargs):
+        try:
+            if self.original:
+                return await self.original.edit_text(text, **kwargs)
+            if self.message_id:
+                return await self.messenger.bot.edit_message_text(text,chat_id=self.messenger.chat_id,
+                                                                 message_id=self.message_id,**kwargs)
+        except Exception as exc:
+            logging.warning('Progress edit unavailable (%s)',type(exc).__name__)
+        self.attach(await self.messenger.answer(text, **kwargs))
+
+
+class MediaRunner:
+    def __init__(self, backend, stage_status, check_material, persist_texts, save_local_card):
+        self.backend = backend
+        self.stage_status, self.check_material = stage_status, check_material
+        self.persist_texts, self.save_local_card = persist_texts, save_local_card
+        self.contexts = {}
+        self.wake = asyncio.Event()
+
+    async def accept(self, job, message, bot):
+        messenger = Messenger(bot,job['chat_id'],message)
+        status = Progress(job,messenger)
+        self.contexts[job['material_id']] = (messenger,status)
+        self.wake.set()
+        status.attach(await messenger.answer(f'Запись принята. Позиция в очереди: {jobs.position(job["material_id"])}. '
+                                            'Результат появится в «Моих материалах».'))
+        current = jobs.get(job['material_id'],job['user_id'])
+        if current and current['state']=='done':
+            final = store.get_material(job['material_id'],job['user_id'])
+            await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+
+    async def drain(self, bot):
+        async with self.backend.job_lock:
+            while True:
+                job = jobs.claim_next(self.backend.allowed_user_ids())
+                if not job:
+                    for ident,(_,status) in list(self.contexts.items()):
+                        current = jobs.get(ident,status.job['user_id'])
+                        if not current or current['state'] not in {'queued','running'}:
+                            self.contexts.pop(ident,None)
+                    return
+                context = self.contexts.pop(job['material_id'],None)
+                if context is None:
+                    messenger = Messenger(bot,job['chat_id'])
+                    context = messenger, Progress(job,messenger)
+                await self.process(job,*context)
+
+    async def serve(self, bot):
+        while True:
+            self.wake.clear()
+            await self.drain(bot)
+            try:
+                await asyncio.wait_for(self.wake.wait(),3)
+            except asyncio.TimeoutError:
+                pass
+
+    async def process(self, job, message, status):
+        backend = self.backend
+        ident, user = job['material_id'],job['user_id']
+        started = time.monotonic()
+        stage = job['phase']
+        performed_asr = False
+        try:
+            material = store.get_material(ident,user)
+            if not material:
+                raise RuntimeError('Missing local material')
+            with backend.tempfile.TemporaryDirectory(prefix='meeting-') as temp_dir:
+                directory = Path(temp_dir)
+                source = directory / backend.safe_filename(job['original_filename'])
+                checkpoint = json.loads(job['transcript_json']) if job['transcript_json'] else None
+                if job['phase']!='finalizing':
+                    if checkpoint is None or not material['recording_name']:
+                        stage = 'download'
+                        jobs.checkpoint(job,stage)
+                        async with self.stage_status(status,'Получаю запись…'):
+                            remote = material['recording_name'] or job['source_recording_name']
+                            if remote:
+                                await backend.download_from_nextcloud_recording(remote,source)
+                            else:
+                                telegram_file = await message.bot.get_file(job['file_id'])
+                                if not telegram_file.file_path:
+                                    raise RuntimeError('No downloadable file')
+                                await message.bot.download_file(telegram_file.file_path,destination=source)
+                        maximum = int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024)))
+                        if not source.is_file() or source.stat().st_size == 0:
+                            raise RuntimeError('Downloaded recording is empty')
+                        if source.stat().st_size > maximum:
+                            stage = 'size'
+                            raise ValueError('Recording exceeds configured size')
+                    recording_saved = bool(material['recording_name'] or job['source_recording_name'])
+                    if not recording_saved and source.is_file():
+                        jobs.checkpoint(job,'recording')
+                        try:
+                            store.update_material(ident,user,status='saving_recording')
+                            async with self.stage_status(status,'Сохраняю оригинал записи…'):
+                                await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),
+                                                                  remote_name=job['recording_target'])
+                            recording_saved = True
+                        except Exception as exc:
+                            logging.error('Original upload unavailable (%s)',type(exc).__name__)
+                    if recording_saved:
+                        store.update_material(ident,user,recording_name=job['source_recording_name'] or job['recording_target'])
+                    if checkpoint is None:
+                        stage = 'transcription'
+                        jobs.checkpoint(job,stage)
+                        duration = await backend.probe_duration(source)
+                        if duration and duration>MediaLimits.from_env().duration_seconds:
+                            raise MediaProcessingError('duration')
+                        estimate = store.estimate_processing_seconds(duration or 0)
+                        label = 'Распознаю русскую речь…'
+                        if estimate:
+                            label += f' Ориентир: {backend.format_elapsed(estimate)}.'
+                        await backend.unload_moderator()
+                        store.update_material(ident,user,status='transcribing')
+                        recognizer = await backend.get_model()
+                        try:
+                            async with self.stage_status(status,label):
+                                segments,info = await asyncio.to_thread(backend.transcribe_file,recognizer,source)
+                        finally:
+                            del recognizer
+                            await backend.unload_model()
+                        if material['kind']=='meeting' and not any(s.text.strip() for s in segments):
+                            raise MediaProcessingError('no_speech')
+                        transcript = directory/'transcript.md'
+                        backend.write_transcript(material['source_name'],segments,info.language_probability,transcript)
+                        raw = transcript.read_text(encoding='utf-8')
+                        checkpoint = {'segments':[{'start':s.start,'end':s.end,'text':s.text} for s in segments],
+                                      'duration':getattr(info,'duration',duration)}
+                        jobs.checkpoint(job,'checking',transcript=checkpoint,raw_text=raw,duration=checkpoint['duration'])
+                        performed_asr = True
+                    material = store.get_material(ident,user)
+                    raw = material['raw_text']
+                    if not raw:
+                        raise RuntimeError('Missing transcript checkpoint')
+                    next_step = ('После проверки появится кнопка «Подготовить протокол» для выделения задач.'
+                                 if material['kind']=='meeting' else 'После проверки покажу черновик карточки.')
+                    stage = 'checking'
+                    jobs.checkpoint(job,stage)
+                    async with self.stage_status(status,'Расшифровка готова. Проверяю текст…\n'+next_step,
+                                                 ui.markup([[ui.button('Открыть расшифровку',f'm:raw:{ident}')]])):
+                        checked, checked_status = await self.check_material(ident,user,raw,material['source_name'])
+                    jobs.checkpoint(job,'saving',checked_status=checked_status)
+                    async with self.stage_status(status,'Проверка завершена. Сохраняю результаты…'):
+                        saved, access = await self.persist_texts(directory,job['stamp'],job['original_filename'],
+                                                               raw,checked,ident,user,recording_saved)
+                    store.update_material(ident,user,cloud_saved=int(saved),cloud_access=int(access))
+                    jobs.checkpoint(job,'finalizing',checked_status=checked_status)
+                else:
+                    checked_status = job['checked_status']
+                    if checked_status not in {'passed','review','flagged'} or not material['checked_text']:
+                        raise RuntimeError('Incomplete final checkpoint')
+                if material['kind']=='voice_card':
+                    stage = 'card'
+                    if checkpoint is None:
+                        raise RuntimeError('Missing voice transcript checkpoint')
+                    spoken = [s for s in (checkpoint or {}).get('segments',[]) if s['text'].strip()]
+                    if spoken:
+                        await self.save_local_card(ident,user,'\n'.join(s['text'].strip() for s in spoken),
+                                                   backend.timestamp(spoken[0]['start']),evidence_quote=spoken[0]['text'].strip())
+                jobs.finish(job,checked_status)
+                if performed_asr and checkpoint.get('duration'):
+                    store.record_processing_metric(checkpoint['duration'],time.monotonic()-started)
+                final = store.get_material(ident,user)
+                await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+                if final['kind']=='meeting' or not final['draft_id']:
+                    completion = 'Обработка встречи завершена.' if final['kind']=='meeting' else 'Обработка поручения завершена.'
+                    await message.answer(completion+'\n\n'+ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+                if final['draft_id']:
+                    from review_ui import send_review_intro
+                    try:
+                        await send_review_intro(message,final['draft_id'],user)
+                    except Exception as exc:
+                        logging.warning('Saved draft notification unavailable (%s)',type(exc).__name__)
+        except Exception as exc:
+            if isinstance(exc,MediaProcessingError):stage=exc.stage
+            logging.error('Local recording stage %s failed (%s)',stage,type(exc).__name__)
+            current = jobs.get(ident,user)
+            if current and current['state']=='running':
+                jobs.finish(job,'failed',failure_stage=stage)
+            final = store.get_material(ident,user)
+            if final:
+                await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)

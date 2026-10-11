@@ -1,0 +1,92 @@
+{
+  "installation": {
+    "phase": "installed",
+    "source_files": 77,
+    "synthetic_transport": true,
+    "first_encrypted_backup_completed": true,
+    "resource_profile": {
+      "guest_vcpus": 2,
+      "guest_memory_mib": 6144,
+      "TRANSCRIPTION_CPUS": "1",
+      "TRANSCRIPTION_MEMORY": "2g",
+      "MODERATION_CPUS": "2",
+      "MODERATION_MEMORY": "5g"
+    },
+    "deployment_exit": 0,
+    "native_tests": 146,
+    "skipped": 0,
+    "env_unchanged": true,
+    "sigkill_test_startup_deadline_seconds": 45,
+    "behavior_assertions_unchanged": true,
+    "unit_test_environment": "isolated_container",
+    "native_elapsed_seconds": 71.06,
+    "installed_tests_sha256": "8f748fc22cd84092f3af21c7325b0a2fdf56c9094e10e685d9a92ce8f5b6e8f3"
+  },
+  "pipeline": {
+    "synthetic_only": true,
+    "real_people_pilot": false,
+    "simulated_users": 3,
+    "recordings": 3,
+    "input_seconds_each": 32.345,
+    "guest_vcpus": 2,
+    "guest_memory_mib": 6144,
+    "native_tests": 146,
+    "deployment_exit": 0,
+    "first_encrypted_backup_completed": true,
+    "minimum_host_mem_available_bytes": 945430528,
+    "sampled_peak_memory_current_bytes": {
+      "fresh-tgbot": 911716352,
+      "fresh-nextcloud-app": 225808384,
+      "fresh-nextcloud-db": 146903040,
+      "fresh-nextcloud-redis": 3850240,
+      "fresh-nextcloud-cron": 71663616,
+      "fresh-moderator": 4584308736,
+      "fresh-telegram-api": 8237056,
+      "fresh-backup-backup-1": 24084480
+    },
+    "sample_interval_seconds": 2,
+    "processing": [
+      {
+        "audio_seconds": 32.344625,
+        "wall_seconds": 185.22069345199998
+      },
+      {
+        "audio_seconds": 32.344625,
+        "wall_seconds": 180.68500855000002
+      },
+      {
+        "audio_seconds": 32.344625,
+        "wall_seconds": 182.88091505699958
+      }
+    ],
+    "aggregate": {
+      "text_materials": 3,
+      "text_drafts": 0,
+      "meeting_states": {
+        "passed": 3
+      },
+      "meetings": 3,
+      "checked_meetings": 3,
+      "cloud_access": 3,
+      "owners": 3,
+      "job_states": {
+        "done": 3
+      },
+      "generation_calls": 0,
+      "published_items": 0
+    },
+    "all_eight_healthy": true,
+    "oom_killed": false,
+    "external_gpt_calls": 0,
+    "qwen_completed_meetings": 3,
+    "service_user_admin": false,
+    "three_admitted_before_first_completion": true,
+    "nextcloud_publications": 0,
+    "models_unchanged": true,
+    "wall_seconds": 560.72
+  },
+  "log_sha256": {
+    "installation-receipt-retry.log": "77a5faa7089190fa1e05f06f4152254eeaccd6e442a2f3281b00bcd988eef2dd",
+    "receipt-native-tests-slow-vm.log": "181a7a144c58a06cd0cb6e64a4557d1b71e08c0d35eebc8dbe97a9564390fe4b"
+  }
+}

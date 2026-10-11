@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import logging
+import math
 import mimetypes
 import secrets
 import re
@@ -23,12 +24,15 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
-from transcription import TranscriptionSettings, load_transcription_model, transcribe_file
+from transcription import TranscriptionSettings, load_transcription_model
+from asr_process import ASRProcess,transcribe_managed as transcribe_file,worker_environment
+from media_limits import MediaLimits
 from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router
 from material_ui import router as material_router
 import workflow_store as store
 from intake import register
+from telegram_receipts import DurableDispatcher
 from workflow_store import initialize as initialize_review_store
 
 router = Router(name="main")
@@ -90,14 +94,8 @@ async def get_model():
     if model is None:
         async with model_lock:
             if model is None:
-                settings = TranscriptionSettings.from_env()
-                started = time.monotonic()
-                logging.info("Loading local ASR model %s (ONNX CPU int8)", settings.model_name)
-                model = await asyncio.to_thread(
-                    load_transcription_model, settings,
-                )
-                logging.info("ASR model is ready: model=%s load_seconds=%.1f",
-                             settings.model_name, time.monotonic() - started)
+                model = ASRProcess()
+                logging.info("ASR process configured: model=%s",model.settings.model_name)
     return model
 
 
@@ -108,6 +106,7 @@ async def unload_model() -> None:
         previous = model
         model = None
         if previous is not None:
+            await asyncio.to_thread(previous.close)
             del previous
             await asyncio.to_thread(gc.collect)
             logging.info("ASR model released before local moderation")
@@ -124,7 +123,7 @@ def timestamp(seconds: float) -> str:
 def safe_stem(filename: str) -> str:
     stem = Path(filename).stem
     stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
-    return (stem or "meeting")[:80]
+    return (stem or "meeting")[:80].encode('utf-8')[:180].decode('utf-8',errors='ignore')
 
 
 def safe_filename(filename: str) -> str:
@@ -132,7 +131,13 @@ def safe_filename(filename: str) -> str:
     basename = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
     basename = re.sub(r"[\x00-\x1f\x7f]", "_", basename)
     basename = re.sub(r"[^\w.-]+", "_", basename, flags=re.UNICODE).strip("._")
-    return (basename or "meeting-recording")[:160]
+    basename = basename or 'meeting-recording'
+    suffix = Path(basename).suffix
+    stem = basename[:-len(suffix)] if suffix else basename
+    # Leave room for the persisted timestamp and checked-transcript suffix on
+    # Linux filesystems, whose filename limit is measured in UTF-8 bytes.
+    stem = stem[:max(1,160-len(suffix))].encode('utf-8')[:max(1,224-len(suffix.encode('utf-8')))].decode('utf-8',errors='ignore')
+    return (stem or 'recording') + suffix
 
 
 def display_filename(filename: str) -> str:
@@ -228,17 +233,25 @@ async def download_from_nextcloud_recording(remote_name: str, destination: Path)
 
 async def probe_duration(source: Path) -> float | None:
     """Read media duration locally so status messages can include a rough ETA."""
+    process=None
     try:
         process = await asyncio.create_subprocess_exec(
             "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-protocol_whitelist", "file,pipe",
             "-of", "default=noprint_wrappers=1:nokey=1", str(source),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env=worker_environment(),
         )
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=15)
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=MediaLimits.from_env().probe_seconds)
         duration = float(stdout.decode("ascii", errors="ignore").strip())
-        return duration if process.returncode == 0 and duration > 0 else None
+        return duration if process.returncode == 0 and math.isfinite(duration) and duration > 0 else None
     except (OSError, ValueError, asyncio.TimeoutError):
         return None
+    finally:
+        if process is not None and process.returncode is None:
+            try:process.kill()
+            except ProcessLookupError:pass
+            await process.wait()
 
 
 def format_elapsed(seconds: float) -> str:
@@ -300,7 +313,9 @@ async def reprocess_callback(query: CallbackQuery, bot: Bot) -> None:
 register(router, sys.modules[__name__])
 
 
-async def main() -> None:
+async def run() -> None:
+    TranscriptionSettings.from_env()
+    MediaLimits.from_env()
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
         logging.error("Не задан BOT_TOKEN. Создайте tgbot/.env по образцу .env.example.")
@@ -315,10 +330,11 @@ async def main() -> None:
     api_server = TelegramAPIServer.from_base(api_base, is_local=api_is_local)
     session = AiohttpSession(api=api_server)
     bot = Bot(token=token, session=session)
-    dispatcher = Dispatcher()
+    dispatcher = DurableDispatcher(allowed_user_ids)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
+    worker_task = polling_task = None
     try:
         await bot.set_my_commands(
             [
@@ -333,9 +349,28 @@ async def main() -> None:
                 BotCommand(command="cancel", description="Отменить редактирование"),
             ]
         )
-        await dispatcher.start_polling(bot)
+        worker_task = asyncio.create_task(serve_media_jobs(bot))
+        await dispatcher.resume_received(bot)
+        polling_task = asyncio.create_task(dispatcher.start_polling(bot))
+        done, _ = await asyncio.wait({worker_task,polling_task},return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            await task
     finally:
+        tasks = [task for task in (worker_task,polling_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
         await bot.session.close()
+
+
+async def main() -> None:
+    from bot_lock import exclusive_state
+    try:
+        with exclusive_state(store.database_path()):
+            await run()
+    except Exception as exc:
+        logging.error('Bot stopped (%s)',type(exc).__name__)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

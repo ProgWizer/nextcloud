@@ -14,6 +14,7 @@ import onnx_asr
 import onnxruntime as ort
 
 from asr_models import MODEL_NAME, check_models
+from media_limits import MediaLimits,MediaProcessingError
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -76,19 +77,28 @@ def load_transcription_model(settings: TranscriptionSettings):
 def transcribe_file(model_instance, source: Path):
     settings = TranscriptionSettings.from_env()
     started = time.monotonic()
+    limits=MediaLimits.from_env()
     # ffmpeg preserves support for Telegram voice, audio and video formats. Its
     # stderr can include private filenames; errors deliberately omit that output.
     with tempfile.TemporaryDirectory(prefix="gigaam-audio-") as temporary:
         wav = Path(temporary) / "audio.wav"
-        result = subprocess.run([
+        limit,reason=limits.decode_limit(Path(temporary))
+        try:
+            result = subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-protocol_whitelist", "file,pipe",
             "-threads", "1", "-i", str(source.resolve()), "-map", "0:a:0", "-vn",
-            "-threads", "1", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav),
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            "-threads", "1", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            "-t", str(limit+1), str(wav),
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                timeout=limits.conversion_seconds)
+        except subprocess.TimeoutExpired:
+            raise MediaProcessingError('conversion_timeout') from None
         if result.returncode:
             raise RuntimeError("Audio conversion failed")
         with wave.open(str(wav), "rb") as audio:
             duration = audio.getnframes() / audio.getframerate()
+        if duration>limit:raise MediaProcessingError(reason)
         segments = []
         previous_start = 0.0
         for item in model_instance.recognize(str(wav)):
