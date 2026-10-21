@@ -116,6 +116,36 @@ sys.exit(2)
             self.assertEqual(len(manifest['files']),5)
             self.assertFalse(any('backups' in name for name in manifest['files']))
 
+    def test_vault_volume_and_custom_key_name_are_checked_before_backup(self):
+        old={'Mounts':[]}
+        self.assertIsNone(backup.identity_key_relative(old))
+        current={'Mounts':[{'Destination':'/identity-secrets','Type':'volume','Name':'synthetic-vault'}],
+                 'Config':{'Env':['IDENTITY_KEY_FILE=/identity-secrets/custom.key']}}
+        self.assertEqual(backup.identity_key_relative(current),'identity_secrets/custom.key')
+        current['Config']['Env']=['IDENTITY_KEY_FILE=/identity-secrets/../unbacked.key']
+        with self.assertRaises(RuntimeError): backup.identity_key_relative(current)
+
+    def test_encrypted_identity_snapshot_requires_its_key_in_the_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp); payload=base/'payload'; metadata=base/'metadata'; metadata.mkdir()
+            (payload/'review_state').mkdir(parents=True)
+            db=sqlite3.connect(payload/'review_state/reviews.sqlite3')
+            db.execute('CREATE TABLE identities(secret TEXT)')
+            db.execute('INSERT INTO identities VALUES("synthetic-ciphertext")')
+            db.commit();db.close()
+            manifest=metadata/'manifest.json'
+            manifest.write_text('{}')
+            with patch.object(backup,'PAYLOAD',payload),patch.object(backup,'METADATA',metadata):
+                with self.assertRaises(RuntimeError): backup.snapshot_files()
+                manifest.write_text(json.dumps({'identity_key_relative':'identity_secrets/vault.key'}))
+                with self.assertRaises(RuntimeError): backup.snapshot_files()
+                (payload/'identity_secrets').mkdir()
+                (payload/'identity_secrets/vault.key').write_text('synthetic-key')
+                backup.snapshot_files()
+            result=json.loads(manifest.read_text())
+            self.assertIn('identity_secrets/vault.key',result['files'])
+            self.assertEqual(result['sqlite_rows']['identities'],1)
+
     def test_saved_maintenance_recovers_before_new_backup(self):
         with tempfile.TemporaryDirectory() as temp,patch.object(backup,'OUT',Path(temp)):
             current={key:{'Image':'sha256:'+key} for key in backup.NAMES}

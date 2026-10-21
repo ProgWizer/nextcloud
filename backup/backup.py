@@ -6,7 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import signal
 import shutil
@@ -69,6 +69,16 @@ def volume(item,destination):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',name): raise RuntimeError('Invalid volume name')
     return name
 
+def identity_key_relative(item):
+    """Old images have no vault; new images must keep its key in the backed-up volume."""
+    if not any(m['Destination']=='/identity-secrets' for m in item['Mounts']):
+        return None
+    environment=dict(value.split('=',1) for value in item.get('Config',{}).get('Env',[]) if '=' in value)
+    path=PurePosixPath(environment.get('IDENTITY_KEY_FILE') or '/identity-secrets/vault.key')
+    if not path.is_absolute() or '..' in path.parts or path.parent!=PurePosixPath('/identity-secrets'):
+        raise RuntimeError('Identity key is outside the supported backup volume')
+    return 'identity_secrets/'+path.name
+
 def configured_recipient():
     recipient=os.environ.get('BACKUP_AGE_RECIPIENT','').strip()
     if not recipient: recipient=(PROJECT/'backup/recipient.txt').read_text().strip()
@@ -90,10 +100,15 @@ def preflight():
     idle='''import os,sqlite3
 db=sqlite3.connect('file:'+os.environ.get('REVIEW_DB_PATH','/state/reviews.sqlite3')+'?mode=ro',uri=True)
 queries=['SELECT count(*) FROM media_jobs WHERE state IN ("queued","running")','SELECT count(*) FROM materials WHERE generation_state="generating"','SELECT count(*) FROM items WHERE status="publishing"','SELECT count(*) FROM object_actions WHERE phase="running"']
+tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+if 'material_checks' in tables: queries.append("SELECT count(*) FROM material_checks WHERE state IN ('queued','running')")
+if 'identity_flows' in tables: queries.append("SELECT count(*) FROM identity_flows WHERE state IN ('polling','verifying')")
 assert all(db.execute(q).fetchone()[0]==0 for q in queries)
 print('IDLE')'''
     if command(['docker','exec',NAMES['bot'],'python','-c',idle]).strip()!=b'IDLE': raise RuntimeError('Work is active')
     volumes={key:volume(current[key],dest) for key,dest in [('app','/var/www/html'),('bot','/state'),('telegram','/var/lib/telegram-bot-api')]}
+    if identity_key_relative(current['bot']):
+        volumes['identity']=volume(current['bot'],'/identity-secrets')
     minimum=int(os.environ.get('BACKUP_MIN_FREE_GIB','8'))*1024**3
     if shutil.disk_usage(OUT).free<minimum: raise RuntimeError('Insufficient backup disk space')
     recipient=configured_recipient()
@@ -118,7 +133,7 @@ def snapshot_files():
     metadata=METADATA
     manifest=json.loads((metadata/'manifest.json').read_text())
     files={}
-    for folder in ['nextcloud','review_state','telegram_api','project']:
+    for folder in ['nextcloud','review_state','telegram_api','project','identity_secrets']:
         base=PAYLOAD/folder
         for p in sorted(base.rglob('*')):
             rel=p.relative_to(base)
@@ -132,6 +147,11 @@ def snapshot_files():
     if db.execute('PRAGMA integrity_check').fetchone()[0]!='ok' or db.execute('PRAGMA foreign_key_check').fetchall():
         raise RuntimeError('SQLite integrity failed')
     tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    encrypted=(('identities' in tables and db.execute('SELECT 1 FROM identities WHERE secret IS NOT NULL LIMIT 1').fetchone())
+               or ('identity_flows' in tables and db.execute('SELECT 1 FROM identity_flows WHERE poll_secret IS NOT NULL OR credential_secret IS NOT NULL LIMIT 1').fetchone()))
+    key=manifest.get('identity_key_relative')
+    if (encrypted and not key) or (key and key not in files):
+        raise RuntimeError('Encrypted identity state has no backed-up vault key')
     manifest['sqlite_rows']={t:db.execute('SELECT count(*) FROM "'+t.replace('"','""')+'"').fetchone()[0] for t in tables}
     manifest['files']=files
     manifest['sqlite_integrity']=True
@@ -215,6 +235,8 @@ def run_backup():
               '--mount','type=volume,src='+volumes['telegram']+',dst=/payload/telegram_api,readonly',
               '--mount','type=bind,src='+str(ROOT)+',dst=/payload/project,readonly',
               '--mount','type=bind,src='+str(host_staging)+',dst=/metadata']
+        if 'identity' in volumes:
+            base+=['--mount','type=volume,src='+volumes['identity']+',dst=/payload/identity_secrets,readonly']
         stopped=[]
         maintenance_attempted=False
         started=time.monotonic()
@@ -239,6 +261,8 @@ def run_backup():
                 'mysql_rows':sql_counts(),'source_volumes':volumes,
                 'excluded':['Redis disposable cache','ASR and Qwen public model weights'],
                 'encryption':'age v1.3.2 X25519 recipient; authenticated streaming encryption'}
+            if 'identity' in volumes:
+                manifest['identity_key_relative']=identity_key_relative(current['bot'])
             save_json(staging/'manifest.json',manifest)
             dump='''export MYSQL_PWD="$MARIADB_PASSWORD"; exec mariadb-dump --single-transaction --quick --default-character-set=utf8mb4 --user="$MARIADB_USER" "$MARIADB_DATABASE"'''
             with (staging/'nextcloud.sql').open('xb') as output:
@@ -253,7 +277,8 @@ def run_backup():
                 tar=subprocess.Popen(base+['--entrypoint','tar',image,'--numeric-owner','--acls','--xattrs',
                     '--exclude=project/backups','--exclude=project/.git','--exclude=project/**/__pycache__',
                     '--exclude=project/.deploy-lock','--exclude=project/.deploy-work.*',
-                    '-czf','-','-C','/payload','nextcloud','review_state','telegram_api','project','-C','/','metadata'],
+                    '-czf','-','-C','/payload','nextcloud','review_state','telegram_api','project',
+                    *(['identity_secrets'] if 'identity' in volumes else []),'-C','/','metadata'],
                     stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 encrypt=subprocess.Popen(['age','--recipient',recipient],stdin=tar.stdout,stdout=output,stderr=subprocess.PIPE)
                 tar.stdout.close()

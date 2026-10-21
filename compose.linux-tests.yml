@@ -1,0 +1,19 @@
+services:
+  linux-tests:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile.linux-tests
+    init: true
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    volumes:
+      - type: bind
+        source: ${LINUX_TEST_RESULTS:?Use scripts/test-linux.sh to create a private result directory}
+        target: /results

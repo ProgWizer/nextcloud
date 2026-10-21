@@ -83,19 +83,26 @@ def may_replay(update):
         return False
     user = message.from_user.id
     from review_ui import _deck_edit_requests
-    if store.get_edit_request(user) or user in _deck_edit_requests:
+    from personal_tasks import get_input
+    from calendar_read import input_request
+    from wiki_ui import input_request as wiki_input, natural_question
+    if store.get_edit_request(user) or user in _deck_edit_requests or get_input(user) or input_request(user) or wiki_input(user):
         return False
     if message.text:
         from material_ui import MENU_LABELS
         text = message.text.strip()
+        if natural_question(text):
+            return False
         return bool(text and text not in MENU_LABELS and
-                    (not text.startswith('/') or text.split()[0].split('@')[0]=='/task'))
+                    (not text.startswith('/') or text.split()[0].split('@')[0] in {'/task', '/event'}))
     return bool(message.document or message.audio or message.voice or message.video or message.video_note)
 
 
 class DurableDispatcher(Dispatcher):
     def __init__(self, allowed_user_ids, **kwargs):
         super().__init__(**kwargs)
+        from identity_ui import IdentityMiddleware
+        self.update.outer_middleware(IdentityMiddleware())
         self.allowed_user_ids = allowed_user_ids
         self.owner_locks = {}
 

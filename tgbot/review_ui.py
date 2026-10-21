@@ -24,11 +24,12 @@ FIELDS = {
         "title": "Название", "description": "Описание", "due_date": "Срок", "tags": "Теги",
         "evidence_quote": "Цитата", "clarification": "Уточнение",
         "keywords": "Ключевые слова",
+        "task_result": "Результат",
     },
     "wiki": {"title": "Заголовок", "body": "Текст статьи"},
     "event": {
         "title": "Название", "details": "Описание", "start": "Начало",
-        "end": "Конец", "evidence_quote": "Цитата",
+        "end": "Конец", "duration_minutes": "Длительность", "evidence_quote": "Цитата",
     },
 }
 SPECIAL_INPUTS = {
@@ -111,6 +112,8 @@ def _item_text(item: dict) -> str:
             f"Доска: {_short(payload.get('board_name') or payload.get('board_title') or payload.get('board') or 'Выбрать')}",
             f"Колонка: {_short(payload.get('stack_name') or payload.get('stack_title') or 'Выбрать')}",
             f"Исполнитель: {_short(payload.get('assignee_custom') or payload.get('assignee_name') or (payload.get('assignee') if not payload.get('assignee_resolved') else None) or 'Не назначен')}",
+            "Контролирующие: " + (", ".join(p["name"] for p in payload.get("controllers") or []) or "Не назначены"),
+            "Результат: " + _short(payload.get("task_result") or "Не указан"),
             f"Срок: {_display_date(payload.get('due_date'))}",
             f"Теги: {', '.join(payload.get('tags') or []) or 'Не указаны'}",
             "Пометка: создано ИИ",
@@ -122,6 +125,8 @@ def _item_text(item: dict) -> str:
                 instructions.append('Выберите доску и колонку.')
             if not payload.get('assignee_resolved'):
                 instructions.append('Выберите аккаунт исполнителя или сохраните имя через «Другой человек».')
+            if payload.get("controllers_confirmed") is False:
+                instructions.append("Выберите аккаунты контролирующих: " + ", ".join(payload.get("controller_names") or []))
             date_error = _task_date_error(item)
             if date_error:
                 instructions.append(date_error)
@@ -149,6 +154,13 @@ def _item_text(item: dict) -> str:
             f"Описание: {_short(payload.get('details'))}",
             f"Календарь: {_short(payload.get('calendar_name'))}",
         ]
+        if payload.get('draft_origin') == 'local_event':
+            from event_draft import problems
+            lines.append(f"Длительность: {payload.get('duration_minutes') or 'не указана'} мин.")
+            if payload.get('calendar_hint'):
+                lines.append(f"Календарь в запросе: {_short(payload['calendar_hint'], 200)}. Выберите его из доступных.")
+            if item['status'] == 'pending' and problems(payload):
+                lines.append("Уточнить: " + "; ".join(problems(payload)) + ".")
     if item["kind"] in {"task", "event"}:
         timecode = payload.get('timecode')
         lines += [
@@ -183,6 +195,8 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
         if item.get('resource_url') and not item.get('deleted_at'):
             rows.append([InlineKeyboardButton(text='Открыть результат',url=item['resource_url'].split(' (UID:', 1)[0])])
         if item['status'] == 'done' and not item.get('deleted_at'):
+            if item['kind'] == 'wiki':
+                rows.append([button('Обновить связи с карточками', f'r:links:{item["id"]}')])
             rows.append([button('Удалить созданный объект', f'o:item:{item["id"]}')])
         rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
         return _markup(rows)
@@ -191,6 +205,7 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     if item["kind"] == "task":
         rows.append([_button("Выбрать доску и колонку", f"r:boards:{item_id}")])
         rows.append([_button("Выбрать исполнителя", f"r:users:{item_id}")])
+        rows.append([_button("Контролирующие", f"tc:draft:{item_id}")])
     elif item["kind"] == "wiki":
         rows.append([_button("Выбрать раздел Wiki", f"r:collectives:{item_id}")])
         rows.append([_button('Читать весь текст статьи', f'r:body:{item_id}:0')])
@@ -386,18 +401,42 @@ async def _show_deck_card(message: Message, board_id: int, stack_id: int, card_i
     timezone_name = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
     due = nc.format_due_date(card.get("duedate"), timezone_name=timezone_name)
     state = "выполнена" if card.get("done") else "не выполнена"
+    import task_schema
+    import task_index
+    task_index.observe(board_id, stack_id, card)
+    try:
+        prefix, suffix, meta = task_schema.parse(card.get("description"))
+        description = (prefix + suffix).strip()
+        controllers = ", ".join(p["name"] for p in meta["controllers"]) if meta else ""
+        roles = f"\nКонтролирующие: {controllers or 'Не назначены'}"
+        if meta:
+            roles += "\nРезультат: " + (meta.get("result") or "Не указан")
+            if meta.get("control"):
+                import task_control
+                roles += "\n" + task_control.describe(card, meta)
+            description += "\n\n" + "\n\n".join(meta["sources"])
+    except task_schema.TaskFormatError as exc:
+        description, roles = "Описание сохранено в Nextcloud.", "\n" + str(exc)
     body = (f"Карточка: {str(card.get('title') or '')[:250]}\n"
-            f"Срок: {due}\nСостояние: {state}\n\n"
-            f"{str(card.get('description') or 'Описание отсутствует')[:2500]}")
+            f"Срок: {due}\nСостояние: {state}{roles}\n\n"
+            f"{description[:2300] or 'Описание отсутствует'}")
     rows = [
         [_button("Изменить название", f"d:e:{board_id}:{stack_id}:{card_id}:title")],
         [_button("Изменить описание", f"d:e:{board_id}:{stack_id}:{card_id}:description")],
         [_button("Изменить срок", f"d:e:{board_id}:{stack_id}:{card_id}:duedate")],
+        [_button("Контролирующие и таблица", f"tc:deck:{board_id}:{stack_id}:{card_id}")],
+        [_button("Изменить результат", f"d:e:{board_id}:{stack_id}:{card_id}:task_result")],
+        [_button("Контроль результата", f"p:card:{board_id}:{stack_id}:{card_id}")],
         [_button('Удалить карточку', f'o:deck:{board_id}:{stack_id}:{card_id}')],
         [_button("↩ Назад к карточкам", f"d:l:{board_id}")],
         [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')],
     ]
-    await message.answer(body, reply_markup=_markup(rows))
+    try:
+        rows.insert(0, [InlineKeyboardButton(text="Открыть в Nextcloud",
+                       url=nc._public_url(f"/apps/deck/#/board/{board_id}/card/{card_id}"))])
+    except nc.NextcloudError:
+        pass
+    await message.answer(body[:3900], reply_markup=_markup(rows), parse_mode=None)
 
 
 @router.callback_query(F.data == "d:back")
@@ -460,10 +499,22 @@ async def deck_edit_callback(query: CallbackQuery) -> None:
     if not query.from_user or not _authorized(query.from_user.id) or not query.message:
         return
     _, _, board_id, stack_id, card_id, field = query.data.split(":")
+    labels = {"title": "Название", "description": "Описание", "duedate": "Срок", "task_result": "Результат"}
+    if field not in labels:
+        await query.answer("Откройте карточку заново.")
+        return
+    import personal_tasks
+    personal_tasks.clear_input(query.from_user.id)
+    import calendar_read
+    calendar_read.clear_input(query.from_user.id)
+    import wiki_ui
+    wiki_ui.clear_input(query.from_user.id)
+    store.clear_edit_request(query.from_user.id)
+    import material_checks
+    material_checks.clear_input(query.from_user.id)
     _deck_edit_requests[query.from_user.id] = {
         "board_id": int(board_id), "stack_id": int(stack_id), "card_id": int(card_id), "field": field,
     }
-    labels = {"title": "Название", "description": "Описание", "duedate": "Срок"}
     hint = " Например: 15.10.2026, завтра в 13:00 или ISO; '-' убирает срок." if field == "duedate" else ""
     await query.answer()
     await query.message.answer(
@@ -651,6 +702,8 @@ async def edited_text_handler(message: Message) -> None:
                     value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
                 )
                 changes = {"duedate": due}
+            elif field == "task_result":
+                changes = {"task_result": "" if value == "-" else value}
             elif field == "title":
                 changes = {"title": value}
             else:
@@ -749,6 +802,8 @@ async def edited_text_handler(message: Message) -> None:
         await message.answer(notice)
         await message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
         return
+    if request["field"] == "task_result" and value == "-":
+        value = ""
     if request["field"] == "due_date":
         if value == "-":
             value = None
@@ -765,22 +820,38 @@ async def edited_text_handler(message: Message) -> None:
             return
     if request["field"] in {"start", "end"}:
         try:
-            parsed = nc.parse_event_time(value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+            from event_draft import explicit_time
+            parsed = explicit_time(value)
             value = parsed.isoformat(timespec="minutes")
         except (ValueError, TypeError):
             await message.answer("Укажите дату и время, например 15.10.2026 в 14:00. Время московское.")
+            return
+    if request["field"] == "duration_minutes":
+        from event_draft import duration_minutes
+        try:
+            value = duration_minutes(value)
+        except ValueError as exc:
+            await message.answer(str(exc))
             return
     if request['field'] == 'tags':
         value = [] if value == '-' else list(dict.fromkeys(tag.strip().lstrip('#') for tag in value.split(',') if tag.strip().lstrip('#')))
         if len(value) > 10 or any(len(tag) > 40 for tag in value):
             await message.answer('Укажите до 10 тегов длиной до 40 символов каждый.')
             return
+    preview_payload = {**item['payload'], request['field']: value}
+    if item['kind'] == 'event':
+        from event_draft import edit
+        try:
+            preview_payload = edit(item['payload'], request['field'], value)
+        except (ValueError, TypeError) as exc:
+            await message.answer(str(exc))
+            return
     token = store.stage_edit_value(message.from_user.id, item['id'], value)
     if not token:
         await message.answer('Ввод истёк. Откройте карточку и начните изменение заново.')
         return
     preview = dict(item)
-    preview['payload'] = {**item['payload'], request['field']: value}
+    preview['payload'] = preview_payload
     await message.answer('Предварительный просмотр. Изменение ещё не сохранено.\n\n' + _item_text(preview),
         reply_markup=_markup([
             [_button('Сохранить', f'r:save:{item["id"]}:{token}')],
@@ -886,7 +957,7 @@ async def _choices(query: CallbackQuery, item_id: str, mode: str, page: int = 0,
                             store.save_object_choice(item_id, query.from_user.id, 'calendar',
                                                      {'url_path': entry['url_path']}))]
                     for entry in visible(choices)]
-            empty = "У пользователя meetingbot нет доступного календаря с событиями. Создайте календарь или предоставьте доступ."
+            empty = "У вашего аккаунта нет календаря с правом создания событий. Создайте календарь или получите доступ."
             title = "Выберите календарь:"
         prompt_text = title if rows else empty
         navigation = []
@@ -1185,6 +1256,7 @@ async def calendar_callback(query: CallbackQuery) -> None:
         selected = next(calendar for calendar in calendars if calendar['url_path'] == choice['url_path'])
         store.change_payload(item_id, query.from_user.id, {
             "calendar_url": selected["url_path"], "calendar_name": selected["name"],
+            "event_input_errors": {k: v for k, v in (item['payload'].get('event_input_errors') or {}).items() if k != 'calendar'},
         })
         changed = store.get_item(item_id, query.from_user.id)
         await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
@@ -1224,6 +1296,17 @@ async def _preflight(item: dict) -> str | None:
             users = await nc.list_board_users(int(payload["board_id"]))
             if not any(u["uid"] == payload["assignee_uid"] for u in users):
                 return "Исполнитель больше не состоит в доске. Выберите его заново."
+        if payload.get("controllers_confirmed") is False:
+            return "Выберите аккаунты контролирующих или подтвердите пустой список."
+        if payload.get("controllers"):
+            import task_schema
+            try:
+                controllers = task_schema.people(payload["controllers"])
+                users = {u["uid"] for u in await nc.list_board_users(int(payload["board_id"]))}
+                if any(p["uid"] not in users for p in controllers):
+                    return "Контролирующий больше не имеет доступа к доске. Выберите его заново."
+            except (ValueError, KeyError):
+                return "Откройте выбор контролирующих заново."
         if not str(item.get("source_name", "")).startswith("Текстовая задача "):
             try:
                 await nc.resolve_source_links(item)
@@ -1242,6 +1325,11 @@ async def _preflight(item: dict) -> str | None:
         except nc.NextcloudError as exc:
             return str(exc)
     else:
+        if payload.get('draft_origin') == 'local_event':
+            from event_draft import problems
+            missing = problems(payload)
+            if missing:
+                return "Уточните перед созданием: " + "; ".join(missing) + "."
         if not payload.get("calendar_url"):
             return "Выберите календарь."
         try:
@@ -1262,6 +1350,23 @@ async def _preflight(item: dict) -> str | None:
     return None
 
 
+@router.callback_query(F.data.startswith("r:links:"))
+async def protocol_links_callback(query: CallbackQuery) -> None:
+    item = _owned(query, query.data.split(":", 2)[2])
+    if not item or item["kind"] != "wiki" or not query.message:
+        await query.answer("Статья недоступна.", show_alert=True)
+        return
+    await query.answer()
+    from protocol_links import stage
+    try:
+        await stage(query.message, query.from_user.id, item["id"])
+    except ValueError as exc:
+        await query.message.answer(str(exc))
+    except Exception as exc:
+        logging.warning("Protocol link preview unavailable (%s)", type(exc).__name__)
+        await query.message.answer("Не удалось проверить статью, карточки или права. Откройте обновление связей позже.")
+
+
 @router.callback_query(F.data.startswith("r:publish:"))
 async def publish_callback(query: CallbackQuery) -> None:
     item_id = query.data.split(":", 2)[2]
@@ -1273,6 +1378,15 @@ async def publish_callback(query: CallbackQuery) -> None:
         if item['status'] == 'done':
             await query.answer('Уже создано.')
             await query.message.answer(_item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
+            if item["kind"] == "wiki" and not item.get("deleted_at"):
+                from protocol_links import stage
+                try:
+                    await stage(query.message, query.from_user.id, item_id)
+                except ValueError as exc:
+                    await query.message.answer(str(exc))
+                except Exception as exc:
+                    logging.warning("Protocol link preview unavailable (%s)", type(exc).__name__)
+                    await query.message.answer("Статья уже создана. Не удалось проверить обновление связей; попробуйте позже.")
             return
         await query.answer("Публикация уже выполнялась; повтор не разрешён", show_alert=True)
         return
@@ -1305,6 +1419,11 @@ async def publish_callback(query: CallbackQuery) -> None:
         store.complete_publish(item_id, link)
         updated = store.get_item(item_id,query.from_user.id)
         await query.message.answer(_item_text(updated),reply_markup=_item_buttons(updated),parse_mode=None)
+        from protocol_links import offer_updates
+        try:
+            await offer_updates(query.message, updated)
+        except Exception as exc:
+            logging.warning("Protocol link reminder unavailable (%s)", type(exc).__name__)
     except nc.PartialPublishError as exc:
         store.mark_attention(item_id, str(exc), exc.resource_url)
         await query.message.answer(f"{exc} Ссылка: {exc.resource_url}. Повторное создание заблокировано.")
@@ -1332,3 +1451,5 @@ async def reject_callback(query: CallbackQuery) -> None:
 
 from object_actions import router as object_actions_router
 router.include_router(object_actions_router)
+from task_role_ui import router as task_role_router
+router.include_router(task_role_router)

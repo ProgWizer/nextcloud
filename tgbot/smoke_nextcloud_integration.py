@@ -132,4 +132,6 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    import identity
+    with identity.service_scope():
+        asyncio.run(run())

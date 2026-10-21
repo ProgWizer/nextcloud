@@ -18,7 +18,7 @@ def worker_environment():
            'ASR_VAD_MIN_SILENCE_MS','OMP_NUM_THREADS','HF_HOME','HF_HUB_OFFLINE','XDG_CACHE_HOME',
            'MAX_MEDIA_DURATION_SECONDS','MEDIA_CONVERSION_TIMEOUT_SECONDS','ASR_TIMEOUT_SECONDS',
            'MEDIA_PROBE_TIMEOUT_SECONDS','MEDIA_TMP_RESERVE_MIB'}
-    return {key:value for key,value in os.environ.items() if key in names}
+    return {key:value for key,value in os.environ.items() if key.upper() in names}
 
 class ASRProcess:
     def __init__(self):
@@ -28,6 +28,7 @@ class ASRProcess:
     def kill(self,process):
         try:
             if os.name=='posix':os.killpg(process.pid,signal.SIGKILL)
+            elif getattr(process, 'worker_job', None) is not None:process.worker_job.terminate()
             elif process.poll() is None:process.kill()
         except ProcessLookupError:pass
         process.wait(timeout=5)
@@ -42,8 +43,12 @@ class ASRProcess:
                 if self.closed:raise MediaProcessingError('transcription')
                 args=[sys.executable,str(Path(__file__).with_name('asr_worker.py')),str(source.resolve()),str(result)]
                 environment=worker_environment();environment['TMPDIR']=folder
-                process=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,env=environment,start_new_session=(os.name=='posix'))
+                if os.name == 'nt':
+                    from windows_job import spawn
+                    process = spawn(args, env=environment)
+                else:
+                    process=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,env=environment,start_new_session=True)
                 self.process=process
             try:
                 try:code=process.wait(timeout=self.limits.processing_seconds)

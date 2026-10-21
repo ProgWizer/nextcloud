@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -39,7 +40,32 @@ def _check_nextcloud() -> None:
         public.port
     except ValueError as exc:
         raise RuntimeError from exc
-    result = _get_json(base + "/status.php")
+    # The corporate server is reached by IP, with a private CA and an explicit
+    # certificate hostname. Use the same verified transport as the application.
+    # urllib's default trust/name handling does not implement that configuration.
+    import aiohttp
+    import identity
+
+    async def status():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8, connect=5)) as session:
+                async with session.get(base + "/status.php", allow_redirects=False,
+                                       **identity.tls_options()) as response:
+                    if response.status != 200:
+                        raise RuntimeError
+                    chunks, size = [], 0
+                    async for chunk in response.content.iter_chunked(8192):
+                        size += len(chunk)
+                        if size > 65536:
+                            raise RuntimeError
+                        chunks.append(chunk)
+                    return json.loads(b"".join(chunks))
+        except aiohttp.ClientError:
+            raise RuntimeError from None
+
+    result = asyncio.run(status())
+    if not isinstance(result, dict):
+        raise RuntimeError
     if not result.get("installed") or result.get("maintenance"):
         raise RuntimeError
 
@@ -59,6 +85,13 @@ def _check_state() -> None:
         connection.execute("SELECT 1").fetchone()
 
 
+def _check_identity() -> None:
+    import identity
+    identity.server_url()
+    identity.tls_options()
+    identity._box()
+
+
 def _check_asr() -> None:
     from pathlib import Path
     from asr_models import MODEL_NAME, check_models
@@ -69,7 +102,8 @@ def _check_asr() -> None:
 
 def main() -> int:
     checks = (("telegram", _check_telegram), ("nextcloud", _check_nextcloud),
-              ("moderator", _check_moderator), ("state", _check_state), ("asr", _check_asr))
+              ("moderator", _check_moderator), ("state", _check_state), ("asr", _check_asr),
+              ("identity", _check_identity))
     failed = []
     for name, check in checks:
         try:

@@ -6,14 +6,21 @@ from pathlib import Path
 
 @contextmanager
 def exclusive_state(path):
-    import fcntl  # Production runs in Linux Docker containers.
     directory = Path(path).parent
     directory.mkdir(parents=True,exist_ok=True)
-    descriptor = os.open(directory/'bot-instance.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    lock_path = directory/'bot-instance.lock'
+    if lock_path.is_symlink():
+        raise RuntimeError('State lock must not be a symbolic link')
+    descriptor = os.open(lock_path,os.O_CREAT|os.O_RDWR|getattr(os, 'O_NOFOLLOW', 0),0o600)
     try:
         try:
-            fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
             raise RuntimeError('Another bot process is already using this state volume') from None
         yield
     finally:

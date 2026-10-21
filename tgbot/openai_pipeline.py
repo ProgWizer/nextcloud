@@ -37,6 +37,7 @@ MEETING_DRAFT_SCHEMA = {
                     "title": {"type": "string"},
                     "description": {"type": "string"},
                     "assignee": NULLABLE_STRING,
+                    "controller_names": {"type": "array", "items": {"type": "string"}},
                     "due_date": NULLABLE_STRING,
                     "board": NULLABLE_STRING,
                     "keywords": {"type": "array", "items": {"type": "string"}},
@@ -45,7 +46,7 @@ MEETING_DRAFT_SCHEMA = {
                     "clarification": {"type": "string"},
                 },
                 "required": [
-                    "title", "description", "assignee", "due_date", "board", "keywords",
+                    "title", "description", "assignee", "controller_names", "due_date", "board", "keywords",
                     "evidence_quote", "timecode", "clarification",
                 ],
                 "additionalProperties": False,
@@ -97,6 +98,7 @@ INSTRUCTIONS = """Ты готовишь только ЧЕРНОВИК итого
 Не превращай общую идею в задачу, если никто явно не поручил действие.
 Не создавай отдельную задачу «создать задачу» или «записать поручение»: извлеки само поручение.
 Ключевые слова задачи возвращай короткими русскими словами; если они не нужны, верни пустой массив.
+В controller_names указывай только явно названных контролирующих задачи; иначе пустой массив. Не придумывай ID аккаунтов.
 Не вызывай инструменты, не создавай ничего во внешних системах. Верни JSON строго по заданной схеме."""
 
 TASK_INSTRUCTIONS = """Это отдельный запрос пользователя на создание карточки. Извлеки только явно названные задачи.
@@ -222,6 +224,7 @@ def render_draft_markdown(draft: dict, usage: dict) -> str:
                 f"### {item['title']}",
                 item["description"],
                 f"- Исполнитель: {assignee}",
+                f"- Контролирующие: {', '.join(item.get('controller_names') or []) or 'не названы'}",
                 f"- Срок: {due}",
                 f"- Доска: {board}",
                 f"- Ключевые слова: {', '.join(item.get('keywords', [])) or 'нет'}",

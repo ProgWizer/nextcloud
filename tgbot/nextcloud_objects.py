@@ -14,7 +14,9 @@ import aiohttp
 
 
 class NextcloudError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class PartialPublishError(NextcloudError):
@@ -24,12 +26,9 @@ class PartialPublishError(NextcloudError):
 
 
 def _configuration() -> tuple[str, str, str]:
-    base = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
-    user = os.getenv("NEXTCLOUD_USER", "").strip()
-    password = os.getenv("NEXTCLOUD_PASSWORD", "")
-    if not base or not user or not password:
-        raise NextcloudError("Не настроено подключение бота к Nextcloud")
-    return base, user, password
+    import identity
+    value = identity.credentials()
+    return value.base, value.uid, value.password
 
 
 def _public_url(path: str) -> str:
@@ -68,18 +67,34 @@ async def _request(
     data: bytes | None = None,
     extra_headers: dict | None = None,
     expected: tuple[int, ...] = (200,),
-) -> tuple[int, bytes]:
-    base, user, password = _configuration()
+    include_headers: bool = False,
+    response_limit: int | None = None,
+) -> tuple:
+    import identity
+    credential = identity.credentials()
+    base, user, password = credential.base, credential.login, credential.password
     url = base + (path if path.startswith("/") else "/" + path)
     headers = {"OCS-APIRequest": "true", "Accept": "application/json"}
     headers.update(extra_headers or {})
     timeout = aiohttp.ClientTimeout(total=35, connect=10)
     async with aiohttp.ClientSession(timeout=timeout, auth=aiohttp.BasicAuth(user, password)) as session:
-        async with session.request(method, url, json=json_data, data=data, headers=headers) as response:
-            payload = await response.read()
+        async with session.request(method, url, json=json_data, data=data, headers=headers,
+                                   allow_redirects=False, **identity.tls_options()) as response:
             if response.status not in expected:
                 # The response body can contain private server data; never echo it.
-                raise NextcloudError(f"Nextcloud {method} вернул HTTP {response.status}")
+                raise NextcloudError(f"Nextcloud {method} вернул HTTP {response.status}", status=response.status)
+            if response_limit is None:
+                payload = await response.read()
+            else:
+                chunks, size = [], 0
+                async for chunk in response.content.iter_chunked(65536):
+                    size += len(chunk)
+                    if size > response_limit:
+                        raise NextcloudError("Документ превышает допустимый размер; изменения не отправлены")
+                    chunks.append(chunk)
+                payload = b"".join(chunks)
+            if include_headers:
+                return response.status, payload, dict(response.headers)
             return response.status, payload
 
 
@@ -97,17 +112,17 @@ DECK_PATH = "/index.php/apps/deck/api/v1.0"
 COLLECTIVES_PATH = "/ocs/v2.php/apps/collectives/api/v1.0"
 
 
-async def list_boards() -> list[dict]:
+async def list_boards(*, include_readonly=False) -> list[dict]:
     result = await _json("GET", DECK_PATH + "/boards?details=true")
     if not isinstance(result, list):
         raise NextcloudError("Не удалось получить доски Deck")
     return [board for board in result if isinstance(board, dict)
             and not board.get("archived") and not board.get("deletedAt")
-            and (board.get("permissions") or {}).get("PERMISSION_EDIT", False)]
+            and (include_readonly or (board.get("permissions") or {}).get("PERMISSION_EDIT", False))]
 
 
 async def create_board(title: str) -> dict:
-    """Create a Deck board owned by the bot account."""
+    """Create a Deck board as the current actor; maintenance may share with its owner."""
     title = str(title).strip()
     if not title or len(title) > 100:
         raise ValueError("Название доски должно содержать от 1 до 100 символов")
@@ -120,7 +135,8 @@ async def create_board(title: str) -> dict:
     })
     if not isinstance(result, dict) or not result.get("id"):
         raise NextcloudError("Deck не вернул созданную доску")
-    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    import identity
+    owner = "" if identity.actor_id() is not None else os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
     result['owner_access_confirmed'] = True
     if owner and owner != os.getenv('NEXTCLOUD_USER', '').strip():
         try:
@@ -140,21 +156,40 @@ async def list_stacks(board_id: int) -> list[dict]:
     return [stack for stack in result if isinstance(stack, dict) and not stack.get("deletedAt")]
 
 
-async def update_card(board_id: int, stack_id: int, card: dict, changes: dict) -> dict:
+async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *, task_metadata=None) -> dict:
     """Update a Deck card while resending its full state (Deck PUT is not partial)."""
     card_id = int(card["id"])
+    if card.get("stackId") is not None and int(card["stackId"]) != int(stack_id):
+        raise NextcloudError("Карточка перемещена. Откройте её в актуальной колонке.")
     owner = card.get('owner')
     if isinstance(owner, dict):
         owner = owner.get('uid') or owner.get('primaryKey')
+    import task_schema
+    description = str(changes.get("description", card.get("description") or ""))
+    if "description" in changes:
+        description = task_schema.replace_body(card.get("description") or "", description)
+    _, _, meta = task_schema.parse(description)
+    if task_metadata is not None:
+        meta = task_schema.validate(task_metadata)
+    if "task_result" in changes:
+        if meta is None:
+            board = next((b for b in await list_boards() if int(b["id"]) == int(board_id)), None)
+            stack = next((s for s in await list_stacks(board_id) if int(s["id"]) == int(stack_id)), None)
+            if not board or not stack:
+                raise NextcloudError("Доска или колонка больше недоступна.")
+            meta = task_schema.metadata(project=str(board.get("title") or ""), stage=str(stack.get("title") or ""))
+        meta["result"] = str(changes["task_result"])
+    if meta:
+        description = task_schema.render(description, {**card, **changes}, meta)
     fields = {
         "title": str(changes.get("title", card.get("title") or "")).strip(),
-        "description": str(changes.get("description", card.get("description") or "")),
+        "description": description,
         "duedate": changes.get("duedate", card.get("duedate")),
         "type": str(card.get("type") or "plain"),
         "order": int(card.get("order", 999)),
-        "owner": str(owner or os.getenv("NEXTCLOUD_USER", "")),
+        "owner": str(owner or _configuration()[1]),
         "archived": bool(card.get("archived", False)),
-        "done": card.get("done"),
+        "done": changes.get("done", card.get("done")),
     }
     if not fields["title"] or len(fields["title"]) > 255:
         raise ValueError("Название карточки должно содержать от 1 до 255 символов")
@@ -292,13 +327,13 @@ async def list_untranscribed_recordings(limit: int = 10) -> list[dict]:
 
 
 def parse_human_datetime(value: str, *, timezone_name: str = "Europe/Moscow",
-                         date_only_end: bool = False) -> datetime:
+                         date_only_end: bool = False, now: datetime | None = None) -> datetime:
     """Parse ISO and common Russian date/time forms into a timezone-aware datetime."""
     from zoneinfo import ZoneInfo
 
     text = str(value).strip().casefold().replace("ё", "е")
     zone = ZoneInfo(timezone_name)
-    now = datetime.now(zone)
+    now = now.astimezone(zone) if now is not None else datetime.now(zone)
     relative = re.fullmatch(r"(сегодня|завтра|послезавтра)(?:\s+(?:в\s*)?(\d{1,2}:\d{2}))?", text)
     if relative:
         offset = {"сегодня": 0, "завтра": 1, "послезавтра": 2}[relative.group(1)]
@@ -423,11 +458,21 @@ async def create_card(item: dict) -> str:
         f"Ответственный: {payload['assignee_custom']}" if payload.get("assignee_custom") else "",
         "Ключевые слова: " + ", ".join(payload.get("keywords") or []) if payload.get("keywords") else "",
         'Теги: ' + ', '.join(payload['tags']) if payload.get('tags') else '',
-        f"Основание: «{payload.get('evidence_quote', '')}»" + (f" ({payload['timecode']})" if payload.get('timecode') else ''),
-        source_line,
-        *source_links,
         "Пометка: Создано ИИ. Опубликовано после подтверждения пользователем.",
     ]))
+    import task_schema
+    meta = task_schema.metadata(payload.get("controllers") or [],
+                                project=str(payload.get("board_name") or payload.get("board_title") or ""),
+                                stage=str(payload.get("stack_name") or payload.get("stack_title") or ""),
+                                result=str(payload.get("task_result") or ""),
+                                assignee_text=str(payload.get("assignee_custom") or ""),
+                                sources=[f"Основание: «{payload.get('evidence_quote', '')}»" +
+                                         (f" ({payload['timecode']})" if payload.get('timecode') else ''),
+                                         source_line, *source_links])
+    assigned = ([{"uid": str(payload["assignee_uid"]),
+                  "name": str(payload.get("assignee_name") or payload["assignee_uid"])}]
+                if payload.get("assignee_uid") else [])
+    description = task_schema.render(description, {"title": title, "duedate": due}, meta, assigned=assigned)
     result = await _json("POST", f"{DECK_PATH}/boards/{board_id}/stacks/{stack_id}/cards", json_data={
         "title": title,
         "type": "plain",
@@ -451,16 +496,16 @@ async def create_card(item: dict) -> str:
     return link
 
 
-async def list_collectives() -> list[dict]:
+async def list_collectives(*, include_readonly: bool = False) -> list[dict]:
     result = await _json("GET", COLLECTIVES_PATH + "/collectives")
     if not isinstance(result, dict) or not isinstance(result.get("collectives"), list):
         raise NextcloudError("Не удалось получить разделы Collectives")
     return [item for item in result["collectives"] if isinstance(item, dict)
-            and item.get('canEdit', True) and not item.get('trashTimestamp')]
+            and (include_readonly or item.get('canEdit', True)) and not item.get('trashTimestamp')]
 
 
 async def create_collective(name: str) -> dict:
-    """Create a Wiki section and give the configured owner access to its team."""
+    """Create a Wiki section as the current actor; personal data gets no global-owner share."""
     name = str(name).strip()
     if not name or len(name) > 100:
         raise ValueError('Название раздела должно содержать от 1 до 100 символов.')
@@ -471,7 +516,8 @@ async def create_collective(name: str) -> dict:
     created = result.get('collective') if isinstance(result, dict) else None
     if not isinstance(created, dict) or not created.get('id'):
         raise NextcloudError('Создание раздела не подтверждено. Проверьте список разделов перед повтором.')
-    owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    import identity
+    owner = "" if identity.actor_id() is not None else os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
     created = dict(created)
     created['owner_access_confirmed'] = not owner or owner == os.getenv('NEXTCLOUD_USER', '').strip()
     if owner and not created['owner_access_confirmed'] and created.get('circleId'):
@@ -527,6 +573,12 @@ async def source_folder_access(folder: str) -> bool:
     """Check an explicit private share with the configured Nextcloud owner."""
     owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
     _, user, _ = _configuration()
+    import identity
+    if identity.actor_id() is not None:
+        path = f"/remote.php/dav/files/{quote(user, safe='')}/{_safe_path(folder)}"
+        status, _ = await _request("PROPFIND", path, data=b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+                                   extra_headers={"Depth": "0", "Content-Type": "application/xml"}, expected=(207, 404))
+        return status == 207
     if owner == user:
         return True
     if not owner:
@@ -546,6 +598,9 @@ async def ensure_source_access(folder: str) -> None:
     """Share only the configured source folder privately with its existing owner."""
     if await source_folder_access(folder):
         return
+    import identity
+    if identity.actor_id() is not None:
+        raise NextcloudError("Папка недоступна вашему аккаунту. Проверьте личные права в Nextcloud.")
     owner = os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
     if not owner:
         raise NextcloudError('Не настроен владелец Nextcloud для доступа к исходникам.')
@@ -622,6 +677,8 @@ async def create_collective_page(item: dict) -> str:
     source_links = await resolve_source_links(item)
     if not source_links:
         raise NextcloudError("Не найдена ссылка на исходную запись и расшифровку")
+    from protocol_links import initial_section
+    links_section = await initial_section(item)
     full_body = (
         f"## Протокол встречи\n\n{body}\n\n"
         "## Полная расшифровка после проверки\n\n"
@@ -630,7 +687,8 @@ async def create_collective_page(item: dict) -> str:
         + "\n".join(
             f"- [{label}]({url})" for label, url in (link.split(": ", 1) for link in source_links)
         )
-        + "\n\nСоздано с помощью ИИ после подтверждения пользователем.\n"
+        + "\n\n" + links_section
+        + "\nСоздано с помощью ИИ после подтверждения пользователем.\n"
     )
     pages_result = await _json("GET", f"{COLLECTIVES_PATH}/collectives/{collective_id}/pages")
     pages = pages_result.get("pages", []) if isinstance(pages_result, dict) else []
@@ -662,10 +720,10 @@ async def create_collective_page(item: dict) -> str:
     return link
 
 
-async def list_calendars(*, require_delete: bool = False) -> list[dict]:
+async def list_calendars(*, require_delete: bool = False, include_readonly: bool = False) -> list[dict]:
     _, user, _ = _configuration()
     path = f"/remote.php/dav/calendars/{quote(user, safe='')}/"
-    body = b'''<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>'''
+    body = b'''<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/><c:calendar-timezone/></d:prop></d:propfind>'''
     _, raw = await _request("PROPFIND", path, data=body,
                             extra_headers={"Depth": "1", "Content-Type": "application/xml"}, expected=(207,))
     try:
@@ -680,7 +738,9 @@ async def list_calendars(*, require_delete: bool = False) -> list[dict]:
         if response.find(f".//{dav}resourcetype/{caldav}calendar") is None:
             continue
         privileges = response.findall(f".//{dav}current-user-privilege-set/{dav}privilege/*")
-        if not any(privilege.tag in {f"{dav}bind", f"{dav}all"} for privilege in privileges):
+        writable = any(privilege.tag in {f"{dav}bind", f"{dav}all"} for privilege in privileges)
+        readable = any(privilege.tag in {f"{dav}read", f"{dav}all"} for privilege in privileges)
+        if not (readable if include_readonly else writable):
             continue
         if require_delete and not any(privilege.tag in {f"{dav}unbind", f"{dav}all"} for privilege in privileges):
             continue
@@ -692,7 +752,12 @@ async def list_calendars(*, require_delete: bool = False) -> list[dict]:
         url_path = parsed.path if parsed.scheme else href
         if not url_path.startswith(path):
             continue
-        calendars.append({"name": name, "url_path": url_path.rstrip("/") + "/"})
+        entry = {"name": name, "url_path": url_path.rstrip("/") + "/"}
+        if include_readonly:
+            calendar_timezone = response.findtext(f".//{caldav}calendar-timezone") or ""
+            match = re.search(r"(?:^|\n)TZID:([^\r\n]+)", calendar_timezone)
+            entry.update(read_only=not writable, timezone=match[1] if match else "")
+        calendars.append(entry)
     return calendars
 
 

@@ -13,11 +13,16 @@ import workflow_store as store
 
 router = Router(name='materials')
 CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Обработать встречу', 'Мои материалы', 'Помощь', 'Меню'
-MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME}
+EVENT = 'Создать событие'
+MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Мне выполнить', 'Мне проверить',
+               'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
+               'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
 STATUS_LABELS = {'received':'Получено','queued':'В очереди','transcribing':'Распознаю речь',
-                 'draft':'Черновик карточки',
+                 'draft':'Черновик',
                  'checking':'Проверяю текст','passed':'Проверка завершена',
                  'saving':'Сохраняю результаты',
+                 'review_queued':'Повторная проверка в очереди',
+                 'rechecking':'Повторно проверяю текст',
                  'saving_recording':'Сохраняю запись',
                  'flagged':'Фрагменты скрыты; требуется проверка',
                  'review':'Нужна ручная проверка','failed':'Обработка прервана',
@@ -30,6 +35,11 @@ def authorized(user_id: int) -> bool:
 
 def menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=CARD),KeyboardButton(text=MEETING)],
+                                         [KeyboardButton(text=EVENT),KeyboardButton(text='Состояние проекта')],
+                                         [KeyboardButton(text='Встречи сегодня'),KeyboardButton(text='Свободное время')],
+                                         [KeyboardButton(text='Мне выполнить'),KeyboardButton(text='Мне проверить')],
+                                         [KeyboardButton(text='Спросить Wiki'),KeyboardButton(text='История проектов')],
+                                         [KeyboardButton(text='Отчёт проектного офиса'),KeyboardButton(text='Отчёт по сотруднику')],
                                          [KeyboardButton(text=MATERIALS),KeyboardButton(text=HELP)]],
                                resize_keyboard=True,is_persistent=True,
                                input_field_placeholder='Выберите действие или отправьте текст')
@@ -47,8 +57,16 @@ def home_text() -> str:
     return ('Что хотите сделать?\n\n'
             '«Создать карточку» — поручение текстом или голосом.\n'
             '«Обработать встречу» — запись созвона, расшифровка и протокол.\n'
+            '«Создать событие» — встреча в календаре по отдельному запросу.\n'
+            '«Мне выполнить» и «Мне проверить» — личные задачи и контроль результата.\n'
+            '«Встречи сегодня» и «Свободное время» — календари и подбор интервалов.\n'
+            '«Спросить Wiki» — короткие ответы по доступным статьям со ссылками.\n'
+            '«История проектов» — изменения карточек и Wiki с автором и временем из журнала.\n'
+            '«Отчёт проектного офиса» и «Отчёт по сотруднику» — результаты периода и текущее состояние задач.\n'
+            '«Состояние проекта» — статья Wiki и обзорная карточка с подтверждённым обновлением.\n'
             '«Мои материалы» — результаты, предложения и задачи Deck.\n'
             '«Помощь» — все действия, повторная обработка и диагностика.\n'
+            'Перед работой подключите личный Nextcloud: /account.\n'
             'Создание объектов — после вашего подтверждения.')
 
 
@@ -57,19 +75,53 @@ def help_text() -> str:
             '2. Отправьте текст, голос или аудио/видеофайл.\n'
             '3. Откройте результат, исправьте поля и подтвердите нужные действия.\n\n'
             'Пример карточки: Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n\n'
-            'Речь и проверка текста обрабатываются на сервере. Внешняя обработка протокола требует отдельного согласия.\n'
+            'Пример события: /event Обсуждение проекта; начало: завтра в 14:00; длительность: 45 минут. '
+            'Проверьте дату и часовой пояс, выберите календарь и подтвердите создание. '
+            'Недостающие поля заполняются в редакторе; запись встречи не нужна.\n\n'
+            '«Встречи сегодня» показывает повестку. «Свободное время» ищет интервалы в выбранных календарях. '
+            'Настройте рабочие часы, дни, часовой пояс, длительность и буфер. '
+            'Если источник недоступен, свободное время не подтверждается. Приватные события показаны как «Занято».\n\n'
+            '«Спросить Wiki» или /wiki — вопрос по доступным статьям. Можно выбрать раздел. '
+            'Ответ содержит цитаты и кнопки источников. Если инструкция отсутствует, устарела или нуждается в уточнении, бот сообщит об этом.\n\n'
+            'В карточке можно выбрать несколько контролирующих из участников доски и указать результат. '
+            'При одинаковых именах сверяйте логины. Выбор ролей и создание карточки подтверждаются отдельно.\n\n'
+            'В «Мне выполнить» заполните результат и передайте его на проверку. '
+            'Достаточно принятия одним из выбранных контролирующих. Возврат требует причины. '
+            'Без контролирующих исполнитель подтверждает завершение сам. '
+            'Фильтры: проект, период и статус; внешние изменения видны при обновлении списка.\n\n'
+            'Речь и проверка текста обрабатываются локально на компьютере с ботом. Внешняя обработка протокола требует отдельного согласия.\n'
             'Исходная расшифровка доступна по кнопке: её выдача в чат означает передачу Telegram.\n'
             'Во время проверки дождитесь сообщения о завершении. Затем нажмите «Подготовить протокол», '
             'проверьте предложения и подтвердите нужные по одному.\n\n'
+            'Статья встречи содержит ссылки на опубликованные карточки. Если карточки созданы позже статьи, '
+            'нажмите «Обновить связи в протоколе» и подтвердите предпросмотр. Ручные дополнения статьи сохраняются.\n\n'
+            'Если найдены чувствительные фрагменты, откройте очищенный текст. '
+            'Выберите «Проверить очищенный текст» или «Исправить текст» и подтвердите версию для проверки. '
+            'Протокол станет доступен после успешной повторной проверки и сохранения. '
+            'Предыдущие копии находятся в «Версиях проверки»; исходник сохраняется отдельно.\n\n'
             'Другие действия доступны кнопками ниже.\n'
             '/start — меню; /help — помощь; /task — поручение; /tasks — задачи Deck; '
+            '/mytasks — мне выполнить; /control — мне проверить; '
+            '/event — событие без записи; '
+            '/agenda — повестка; /free 45 7 — интервалы для 45 минут на ближайшие 7 дней; '
+            '/wiki — вопрос по Wiki; '
+            '/history — история; /history 2026-10-01 2026-10-20 board=12 — период и доска; '
+            '/report — отчёт офиса; /employee — отчёт сотрудника; /direction 12 Название — направление доски; '
+            '/project — состояние проекта в Wiki и Deck; '
             '/materials — материалы; /drafts — предложения; /reprocess — записи без расшифровки; '
-            '/status — диагностика; /cancel — отмена ввода.\n'
+            '/account — личный Nextcloud; /status — диагностика; /cancel — отмена ввода.\n'
             '«Меню» или /cancel отменяет текущий ввод. Сохранённые материалы остаются.')
 
 
 def help_keyboard() -> InlineKeyboardMarkup:
-    return markup([[button('Задачи в Deck', 'd:back'), button('Карточки и предложения', 'm:legacy')],
+    return markup([[button('Личный Nextcloud', 'a:status')],
+                   [button('История проектов', 'h:list:0')],
+                   [button('Отчёт офиса', 'rep:office:0'), button('Отчёт сотрудника', 'rep:people:0')],
+                   [button('Состояние проекта', 'ps:boards:0')],
+                   [button('Спросить Wiki', 'w:ask')],
+                   [button('Встречи сегодня', 'cal:today'), button('Свободное время', 'cal:free')],
+                   [button('Мне выполнить', 'p:role:do'), button('Мне проверить', 'p:role:check')],
+                   [button('Задачи в Deck', 'd:back'), button('Карточки и предложения', 'm:legacy')],
                    [button('Записи без расшифровки', 'm:repair')],
                    [button('Диагностика', 'm:diagnostics'), button('Отменить ввод', 'm:cancel')],
                    [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]])
@@ -94,13 +146,13 @@ def pages(text: str, limit: int = 2800) -> list[str]:
 
 
 def material_text(item: dict) -> str:
-    kind = 'Карточка' if item['kind'] != 'meeting' else 'Встреча'
+    kind = 'Событие' if store.is_text_event(item) else ('Встреча' if item['kind'] == 'meeting' else 'Карточка')
     text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}"
     if item.get('duration'):
         seconds = round(item['duration'])
         text += f'\nДлительность записи: {seconds // 60}:{seconds % 60:02d}.'
     if item.get('raw_text'):
-        if item['kind'] == 'text_card':
+        if item['kind'] in {'text_card', 'text_event'}:
             text += '\n\nЧерновик сохранён. Проверьте поля перед созданием в Nextcloud.'
         else:
             text += '\n\nОткройте текст или скачайте нужный файл.'
@@ -119,9 +171,15 @@ def material_text(item: dict) -> str:
                 if item['cloud_saved'] and not item.get('cloud_access'):
                     text += '\nДоступ в Nextcloud проверьте через «Файлы и ссылки Nextcloud».'
     if item['status'] in {'flagged','review'}:
-        text += '\n\nВнешняя обработка заблокирована. Проверьте текст и политику с администратором.'
+        text += ('\n\nВнешняя обработка заблокирована. Откройте очищенную копию: '
+                 'её можно исправить или отправить на повторную локальную проверку.')
+        if item.get('failure_stage') == 'review_save':
+            text += '\nСохранение новой версии не подтверждено; допуск к протоколу не выдан.'
+        elif item.get('failure_stage') == 'review_restart':
+            text += '\nПовторная проверка прервалась при перезапуске. Запустите её заново.'
     if item['status'] == 'failed':
         reasons = {'download':'Не удалось получить запись из Telegram.',
+                   'identity':'Личный доступ к Nextcloud не подтверждён. Подключите аккаунт через /account.',
                    'size':'Полученный файл превышает настроенный предел размера.',
                    'duration':'Запись длиннее настроенного предела. Пришлите более короткую запись или разделите её.',
                    'space':'Не хватает временного места. Сообщите администратору и повторите после освобождения места.',
@@ -166,11 +224,19 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
         if can_retry(ident,item['user_id']):
             rows.append([button('Продолжить обработку',f'm:retry:{ident}')])
     if item['raw_text']:
-        rows.append([button('Расшифровка' if item['kind'] != 'text_card' else 'Исходный текст',f'm:raw:{ident}')])
+        rows.append([button('Исходный текст' if item['kind'] in {'text_card', 'text_event'} else 'Расшифровка',f'm:raw:{ident}')])
     if item['checked_text']:
         rows.append([button('Очищенный текст',f'm:view:{ident}:checked:0')])
+    from material_checks import eligible, history as check_history
+    if eligible(item):
+        rows.append([button('Проверить очищенный текст', f'v:clean:{ident}')])
+        rows.append([button('Исправить текст', f'v:edit:{ident}')])
+    if check_history(ident, item['user_id']):
+        rows.append([button('Версии проверки', f'v:history:{ident}:0')])
     if item['draft_id']:
         rows.append([button('Карточки и предложения',f'r:list:{item["draft_id"]}')])
+    elif store.is_text_event(item) and item['raw_text']:
+        rows.append([button('Открыть черновик события', f't:event:{ident}')])
     elif item['kind'] == 'text_card' and item['raw_text']:
         rows.append([button('Создать черновик', f't:card:{ident}')])
     if item['protocol_text']:
@@ -181,7 +247,7 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
         rows.append([button('Подготовить протокол',f'm:consent:{ident}')])
     if item['raw_text']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
-    if item['kind'] != 'text_card':
+    if item['kind'] not in {'text_card', 'text_event'}:
         rows.append([button('Файлы и ссылки Nextcloud', f'm:sources:{ident}')])
     rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
     return markup(rows)
@@ -297,6 +363,8 @@ async def navigation_callback(query: CallbackQuery) -> None:
             await (diagnostics_handler if action == 'diagnostics' else cancel_handler)(owner_message)
         return
     if action == 'home':
+        from material_checks import clear_input
+        clear_input(user_id)
         store.cancel_ready_actions(user_id)
         store.set_input_mode(user_id,None)
         store.clear_edit_request(user_id)

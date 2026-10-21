@@ -1,0 +1,15 @@
+# Root build context is used only by the isolated Linux test image.
+**
+!tgbot/
+!tgbot/*.py
+!tgbot/*.md
+!tgbot/requirements.txt
+!backup/
+!backup/*.py
+!backup/*.md
+!backup/Dockerfile
+!scripts/
+!scripts/*.py
+!scripts/*.sh
+!scripts/Dockerfile*
+!compose.linux-tests.yml

@@ -26,6 +26,10 @@ class PolicyPromptTests(unittest.TestCase):
         self.assertIn(edited, _system_prompt(edited))
         self.assertIn('внутренние метки', _policy_categories(_system_prompt(edited)))
 
+    def test_edited_policy_has_no_app_marker_exception_appended_after_owner_rules(self):
+        edited = self.policy + "\n\nСам маркер [СКРЫТО: Денежные суммы] запрещён к передаче."
+        self.assertTrue(_system_prompt(edited).endswith(edited))
+
 
 if __name__ == '__main__':
     unittest.main()

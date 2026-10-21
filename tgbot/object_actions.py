@@ -56,7 +56,9 @@ async def snapshot(resource: dict) -> dict:
         card = await nc.get_card(resource['board_id'], resource['stack_id'], resource['card_id'])
         if card.get('deletedAt'):
             raise ValueError('Карточка уже удалена.')
-        version = {k: card.get(k) for k in ('id', 'title', 'description', 'duedate', 'done', 'archived', 'lastModified', 'stackId')}
+        if card.get('stackId') is not None and int(card['stackId']) != resource['stack_id']:
+            raise ValueError('Карточка перемещена. Откройте её в актуальной колонке.')
+        version = {k: card.get(k) for k in ('id', 'title', 'description', 'duedate', 'done', 'archived', 'lastModified', 'stackId', 'assignedUsers', 'ETag')}
         return {'title': str(card.get('title') or 'Без названия'), 'version': fingerprint(version), 'card': card}
     if resource['type'] == 'wiki':
         collectives = await nc.list_collectives()
@@ -94,7 +96,7 @@ async def stage_deck_edit(message, user_id: int, resource: dict, changes: dict) 
         await message.answer('Предыдущая операция требует проверки. Обратитесь к администратору.', reply_markup=ui.help_keyboard())
         return
     field, value = next(iter(changes.items()))
-    labels = {'title': 'Название', 'description': 'Описание', 'duedate': 'Срок'}
+    labels = {'title': 'Название', 'description': 'Описание', 'duedate': 'Срок', 'task_result': 'Результат'}
     if field == 'duedate':
         value = nc.format_due_date(value, timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow'))
     await message.answer(f"Предпросмотр правки карточки «{current['title']}»\n{labels[field]}: {value}\n\nСохранить изменение?",
@@ -127,6 +129,18 @@ async def action_callback(query: CallbackQuery) -> None:
             await query.answer('Подтверждение истекло или уже использовано. Откройте объект заново.', show_alert=True)
             return
         await query.answer('Проверяю объект…')
+        if claimed['kind'] == 'protocol_links':
+            from protocol_links import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'project_summary':
+            from project_summary import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] not in {'task_control', 'task_roles', 'edit', 'delete'}:
+            store.finish_object_action(parts[2], 'cancelled')
+            await query.message.answer('Действие больше не поддерживается. Откройте объект заново.')
+            return
         try:
             current = await snapshot(claimed['resource'])
         except Exception:
@@ -138,20 +152,73 @@ async def action_callback(query: CallbackQuery) -> None:
             await query.message.answer('Объект изменился после предпросмотра. Откройте его заново и повторно проверьте действие.', reply_markup=ui.help_keyboard())
             return
         resource = claimed['resource']
+        write_started = False
         try:
-            if claimed['kind'] == 'edit':
+            if claimed['kind'] == 'task_control':
+                import identity
+                import task_control
+                import task_schema
+                import personal_tasks
+                uid = identity.credentials().uid
+                if uid != claimed['value']['actor_uid']:
+                    raise ValueError('Аккаунт подтверждающего изменился.')
+                meta, changes = task_control.transition(current['card'], uid, claimed['value']['action'],
+                                                         comment=claimed['value'].get('comment', ''))
+                if claimed['value']['action'] == 'submit':
+                    members = {p['uid'] for p in task_schema.people(await nc.list_board_users(resource['board_id']), limit=10_000)}
+                    if any(p['uid'] not in members for p in meta['controllers']):
+                        raise ValueError('Проверьте доступ контролирующих к проекту.')
+                write_started = True
+                await nc.update_card(resource['board_id'], resource['stack_id'], current['card'], changes, task_metadata=meta)
+                saved = await nc.get_card(resource['board_id'], resource['stack_id'], resource['card_id'])
+                _, _, saved_meta = task_schema.parse(saved.get('description'))
+                if (not saved_meta or saved_meta.get('control') != meta['control']
+                        or task_control.content_hash(saved, saved_meta) != meta['control']['content_hash']
+                        or bool(saved.get('done')) != bool(changes['done'])):
+                    raise ValueError('Сохранение результата контроля не подтверждено.')
+                personal_tasks.record_control(parts[2], resource, uid, claimed['value']['action'], meta['control'])
+                text = task_control.LABELS[meta['control']['state']] + '.'
+            elif claimed['kind'] == 'task_roles':
+                import task_schema
+                board_id, stack_id = resource['board_id'], resource['stack_id']
+                selected = task_schema.people(claimed['value']['controllers'])
+                users = {p['uid']: p for p in task_schema.people(await nc.list_board_users(board_id), limit=10_000)}
+                if any(p['uid'] not in users for p in selected):
+                    store.finish_object_action(parts[2], 'cancelled')
+                    await query.message.answer('Участник больше не имеет доступа к доске. Изменения не применены.')
+                    return
+                _, _, meta = task_schema.parse(current['card'].get('description'))
+                boards, stacks = await nc.list_boards(), await nc.list_stacks(board_id)
+                board = next(b for b in boards if int(b['id']) == board_id)
+                stack = next(s for s in stacks if int(s['id']) == stack_id)
+                meta = meta or task_schema.metadata()
+                meta.update(project=str(board.get('title') or ''), stage=str(stack.get('title') or ''))
+                meta['controllers'] = [users[p['uid']] for p in selected]
+                write_started = True
+                await nc.update_card(board_id, stack_id, current['card'], {}, task_metadata=meta)
+                text = 'Контролирующие и таблица карточки сохранены.'
+            elif claimed['kind'] == 'edit':
+                write_started = True
                 await nc.update_card(resource['board_id'], resource['stack_id'], current['card'], claimed['value']['changes'])
                 text = 'Карточка обновлена.'
             elif resource['type'] == 'task':
+                write_started = True
                 await nc._request('DELETE', f"{nc.DECK_PATH}/boards/{resource['board_id']}/stacks/{resource['stack_id']}/cards/{resource['card_id']}", expected=(200, 204))
                 text = 'Карточка удалена. Материалы встречи сохранены.'
             elif resource['type'] == 'wiki':
+                write_started = True
                 await nc._json('DELETE', f"{nc.COLLECTIVES_PATH}/collectives/{resource['collective_id']}/pages/{resource['page_id']}")
                 text = 'Статья перемещена в корзину Wiki. Материалы встречи сохранены.'
             else:
+                write_started = True
                 await nc._request('DELETE', current['path'], extra_headers={'If-Match': current['version']}, expected=(204,))
                 text = 'Событие удалено из календаря. Материалы встречи сохранены.'
         except Exception:
+            if not write_started:
+                store.finish_object_action(parts[2], 'cancelled')
+                await query.message.answer('Не удалось проверить поля и участников доски. Изменения не отправлены. Откройте карточку заново.',
+                                           reply_markup=ui.help_keyboard())
+                return
             logging.warning('Object action outcome unconfirmed; automatic repeat blocked')
             store.finish_object_action(parts[2], 'attention')
             await query.message.answer('Результат операции не подтверждён. Проверьте объект в Nextcloud; повтор заблокирован до проверки администратором.', reply_markup=ui.help_keyboard())

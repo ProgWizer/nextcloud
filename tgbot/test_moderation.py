@@ -1,6 +1,176 @@
+import asyncio
+import json
+import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
-from moderation import Finding, ModerationResult, mask_transcript, render_processed_copy, mask_obvious_secrets
+from aiohttp import ClientPayloadError, web
+
+from moderation import Finding, ModerationResult, mask_transcript, render_processed_copy, mask_obvious_secrets, fetch_policy, MAX_POLICY_BYTES, moderate_transcript, _split_transcript, CHUNK_CHAR_LIMIT
+
+
+class PolicyTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.body = "Первые правила.\n\nВ конце: всегда помечать внутренний код SECRET-TEST-77.".encode()
+        self.headers_received = []
+        self.truncated = False
+
+        async def handler(request):
+            self.headers_received.append(bool(request.headers.get("Authorization")))
+            response = web.StreamResponse(status=200, headers={"Content-Type": "text/plain",
+                                           "Content-Length": str(len(self.body)+(100 if self.truncated else 0))})
+            await response.prepare(request)
+            await response.write(self.body[:5])  # Deliberately split a UTF-8 sequence.
+            await asyncio.sleep(.03)
+            await response.write(self.body[5:])
+            if self.truncated:
+                request.transport.close()
+            else:
+                await response.write_eof()
+            return response
+
+        app = web.Application()
+        app.router.add_get("/{path:.*}", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        env = patch.dict(os.environ, {"NEXTCLOUD_BASE_URL": f"http://127.0.0.1:{port}",
+                         "NEXTCLOUD_USER": "synthetic-user", "NEXTCLOUD_PASSWORD": "synthetic-password",
+                         "NEXTCLOUD_CA_FILE": "", "NEXTCLOUD_TLS_SERVER_NAME": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    async def test_delayed_policy_tail_and_split_utf8_are_read_completely(self):
+        self.assertEqual(await fetch_policy(), self.body.decode())
+        self.assertEqual(self.headers_received, [True])
+
+    async def test_policy_over_limit_is_rejected_even_when_first_chunk_is_small(self):
+        self.body = b"A"*(MAX_POLICY_BYTES+1)
+        with self.assertRaises(RuntimeError):
+            await fetch_policy()
+
+    async def test_truncated_response_never_accepts_partial_policy(self):
+        self.truncated = True
+        with self.assertRaises(ClientPayloadError):
+            await fetch_policy()
+
+
+class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.payloads = []
+        self.result = {"status": "passed", "confidence": .99, "findings": []}
+        self.statistics = {"prompt_eval_count": 100, "done_reason": "stop"}
+        self.result_factory = None
+
+        async def handler(request):
+            payload = await request.json()
+            self.payloads.append(payload)
+            result = self.result_factory(payload) if self.result_factory else self.result
+            return web.json_response({**self.statistics, "message": {"content": json.dumps(result, ensure_ascii=False)}})
+
+        app = web.Application()
+        app.router.add_post("/api/chat", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        env = patch.dict(os.environ, {"OLLAMA_BASE_URL": f"http://127.0.0.1:{port}", "OLLAMA_DRAFT_NUM_PREDICT": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.policy = Path(__file__).with_name("moderation_policy.md").read_text(encoding="utf-8")
+
+    async def test_marker_false_positive_from_model_is_not_silently_discarded(self):
+        marker = "[СКРЫТО: Денежные суммы]"
+        self.result = {"status": "passed", "confidence": .99, "findings": [
+            {"category": "Денежные суммы", "quote": marker, "timecode": "", "reason": "Synthetic finding"}]}
+        decision = await moderate_transcript("Цена "+marker, self.policy)
+        self.assertEqual(decision.status, "review")
+        self.assertEqual(decision.findings, ())
+
+    async def test_edited_owner_policy_is_sent_intact_without_default_policy_examples(self):
+        edited = self.policy+"\n\n- **Внутренние метки** — всегда помечать PRIVATE-BENCH-42.\n"
+        self.result = {"status": "flagged", "confidence": .99, "findings": [
+            {"category": "Внутренние метки", "quote": "PRIVATE-BENCH-42", "timecode": "", "reason": "Synthetic owner rule"}]}
+        decision = await moderate_transcript("Код PRIVATE-BENCH-42.", edited)
+        self.assertEqual(decision.status, "flagged")
+        self.assertEqual(decision.findings[0].category, "Внутренние метки")
+        messages = self.payloads[0]["messages"]
+        self.assertIn(edited, messages[0]["content"])
+        self.assertFalse([message for message in messages if message["role"] == "assistant"])
+
+    async def test_clean_copy_still_requires_real_model_pass_and_full_input(self):
+        text = "Цена [СКРЫТО: Денежные суммы]. Подготовить пять вариантов."
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(decision.status, "passed")
+        self.assertEqual(decision.findings, ())
+        submitted = self.payloads[0]["messages"][-1]["content"]
+        self.assertIn("Подготовить пять вариантов.", submitted)
+        self.assertNotIn("[СКРЫТО: Денежные суммы]", submitted)
+        self.result["confidence"] = .5
+        self.assertEqual((await moderate_transcript(text, self.policy)).status, "review")
+
+    async def test_only_exact_content_free_markers_are_omitted_and_custom_policy_is_unchanged(self):
+        from moderation import _classification_input
+        marker = "[СКРЫТО: Денежные суммы]"
+        text = "Цена "+marker+". Ещё 50 рублей и [СКРЫТО: Денежные суммы 700 рублей]."
+        prepared = _classification_input(text, self.policy)
+        self.assertEqual(len(prepared), len(text))
+        self.assertIn("50 рублей", prepared)
+        self.assertIn("[СКРЫТО: Денежные суммы 700 рублей]", prepared)
+        self.assertNotIn(marker, prepared)
+        edited = self.policy+"\nВсегда проверять упоминания маркеров."
+        self.assertEqual(_classification_input(text, edited), text)
+        for attached in ("value"+marker, marker+"123secret", "["+marker+"]"):
+            with self.subTest(attached=attached):
+                self.assertEqual(_classification_input(attached, self.policy), attached)
+
+    async def test_unconfirmed_or_truncated_model_context_cannot_approve_text(self):
+        for statistics in ({}, {"prompt_eval_count": 8000, "done_reason": "stop"},
+                           {"prompt_eval_count": 100, "done_reason": "length"},
+                           {"prompt_eval_count": True, "done_reason": "stop"}):
+            self.statistics = statistics
+            with self.subTest(statistics=statistics), self.assertRaises(RuntimeError):
+                await moderate_transcript("Подготовить план проекта.", self.policy)
+
+    async def test_overlapping_chunks_do_not_duplicate_a_finding_or_break_redaction(self):
+        quote = "qa-person@example.org"
+        text = "x"*(CHUNK_CHAR_LIMIT-50)+" "+quote+" "+"y"*1000
+        self.result_factory = lambda payload: ({"status": "flagged", "confidence": .99, "findings": [
+            {"category": "Персональные данные", "quote": quote, "timecode": "", "reason": "Synthetic email"}]}
+            if quote in payload["messages"][-1]["content"] else {"status": "passed", "confidence": .99, "findings": []})
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(len(self.payloads), 2)
+        self.assertTrue(all(quote in payload["messages"][-1]["content"] for payload in self.payloads))
+        self.assertEqual(len(decision.findings), 1)
+        self.assertNotIn(quote, render_processed_copy(text, decision, "Synthetic overlap"))
+
+
+class TranscriptChunkTests(unittest.TestCase):
+    def test_single_long_line_is_bounded_without_losing_words_or_boundary_values(self):
+        words = [f"word{index:05d}" for index in range(4000)]
+        text = " ".join(words)
+        chunks = _split_transcript(text)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= CHUNK_CHAR_LIMIT for chunk in chunks))
+        self.assertTrue(all(any(word in chunk for chunk in chunks) for word in words))
+        sensitive = "secret-"+"a"*150
+        text = "x"*(CHUNK_CHAR_LIMIT-10)+sensitive+"y"*1000
+        self.assertTrue(any(sensitive in chunk for chunk in _split_transcript(text)))
+
+    def test_marker_blanking_preserves_chunk_source_alignment(self):
+        from moderation import _classification_input
+        policy = Path(__file__).with_name("moderation_policy.md").read_text(encoding="utf-8")
+        text = ("Сумма [СКРЫТО: Денежные суммы].\n"+"Длинная строка "*1000+"\n")*3
+        original = _split_transcript(text)
+        inspection = _split_transcript(_classification_input(text, policy))
+        self.assertEqual([len(chunk) for chunk in original], [len(chunk) for chunk in inspection])
+        self.assertTrue(all(len(chunk) <= CHUNK_CHAR_LIMIT for chunk in original))
 
 
 class MaskingTests(unittest.TestCase):

@@ -43,6 +43,8 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         environment=patch.dict(os.environ,{'REVIEW_DB_PATH':str(Path(self.directory.name)/'state.sqlite3'),
                                            'ALLOWED_TELEGRAM_USER_IDS':'101'},clear=True)
         environment.start();self.addCleanup(environment.stop)
+        access=patch('identity.validate_current',new=AsyncMock())
+        access.start();self.addCleanup(access.stop)
         store.initialize();review_ui._deck_edit_requests.clear()
         self.addCleanup(review_ui._deck_edit_requests.clear)
         self.session=SyntheticSession();self.client=Bot('999:synthetic-test-token',session=self.session)

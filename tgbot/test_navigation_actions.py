@@ -23,6 +23,8 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
             'NEXTCLOUD_PASSWORD': 'synthetic-only', 'NEXTCLOUD_OWNER_USER': 'testowner'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        import identity
+        self.enterContext(identity.service_scope())
         store.initialize()
 
     def query(self, data, user=101):

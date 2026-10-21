@@ -1,6 +1,5 @@
 """Intake orchestration; transport and model helpers are injected by the app."""
 import asyncio
-import hashlib
 import logging
 import os
 import re
@@ -19,9 +18,9 @@ from aiogram.types import CallbackQuery, Message
 import material_ui as ui
 import workflow_store as store
 import media_jobs as jobs
+import material_checks
 from media_runner import MediaRunner
 from card_draft import draft_from_text
-from moderation import ModerationResult
 
 
 def register(router, backend):
@@ -59,6 +58,7 @@ def register(router, backend):
             await message.answer(f'Для доступа передайте администратору свой Telegram ID: {message.from_user.id if message.from_user else "—"}.')
             return
         store.clear_edit_request(message.from_user.id)
+        material_checks.clear_input(message.from_user.id)
         store.cancel_ready_actions(message.from_user.id)
         from review_ui import _deck_edit_requests
         _deck_edit_requests.pop(message.from_user.id,None)
@@ -86,11 +86,37 @@ def register(router, backend):
             await reject_access(message)
             return
         store.clear_edit_request(message.from_user.id)
+        material_checks.clear_input(message.from_user.id)
         from review_ui import _deck_edit_requests
         _deck_edit_requests.pop(message.from_user.id,None)
         store.set_input_mode(message.from_user.id,None)
         await message.answer('Ввод отменён. Сохранённые материалы остались.',reply_markup=ui.menu_keyboard())
         store.cancel_ready_actions(message.from_user.id)
+
+    EVENT_PROMPT = ('Новое событие\n\nПришлите название, дату, время и длительность. Например:\n'
+                    'Обсуждение проекта; начало: завтра в 14:00; длительность: 45 минут; календарь: Работа.\n'
+                    'Или отдельно: дата: 21.10.2026; время: 14:00.\n'
+                    'Календарь выберите из доступных в черновике. Создание — после подтверждения. '
+                    'Запись встречи не требуется.')
+
+    @router.message(Command('event'))
+    async def event_command(message: Message):
+        if not backend.is_allowed(message):
+            await reject_access(message)
+            return
+        user = message.from_user.id
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
+        store.set_input_mode(user, 'event')
+        parts = (message.text or '').split(maxsplit=1)
+        text = parts[1].strip() if len(parts) > 1 else ''
+        if not text:
+            await message.answer(EVENT_PROMPT, reply_markup=ui.menu_keyboard())
+            return
+        await accept_event(message, text)
 
     ui.diagnostics_handler = status_handler
     ui.cancel_handler = cancel_handler
@@ -101,6 +127,7 @@ def register(router, backend):
             await reject_access(message)
             return
         user = message.from_user.id
+        material_checks.clear_input(user)
         store.cancel_ready_actions(user)
         store.clear_edit_request(user)
         from review_ui import _deck_edit_requests
@@ -120,30 +147,22 @@ def register(router, backend):
             await message.answer('Отправьте аудио или видео встречи.\n'
                                  'Получите расшифровку с таймкодами, очищенный текст и предложения действий.\n'
                                  'Протокол через внешний сервис готовится после отдельного согласия.',reply_markup=ui.menu_keyboard())
+        elif message.text == ui.EVENT:
+            store.set_input_mode(user, 'event')
+            await message.answer(EVENT_PROMPT, reply_markup=ui.menu_keyboard())
+        elif message.text in {'Встречи сегодня', 'Свободное время'}:
+            from calendar_ui import entry
+            await entry(message, user, 'free' if message.text == 'Свободное время' else 'agenda')
+        elif message.text == 'Спросить Wiki':
+            from wiki_ui import begin
+            await begin(message, user)
         else:
             await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
 
     async def check_material(material_id, user_id, raw_text, source_name):
         store.update_material(material_id,user_id,status='checking',raw_text=raw_text)
-        try:
-            policy = await backend.fetch_policy()
-            result = await backend.moderate_transcript(raw_text,policy)
-        except Exception as exc:
-            logging.error('Local check failed; external processing remains blocked (%s)',type(exc).__name__)
-            result = ModerationResult(status='review',findings=(),policy_hash=hashlib.sha256(b'policy unavailable').hexdigest()[:12])
-        finally:
-            await backend.unload_moderator()
-        try:
-            checked = backend.render_processed_copy(raw_text,result,source_name)
-        except Exception as exc:
-            logging.error('Redaction failed; external processing remains blocked (%s)',type(exc).__name__)
-            result = ModerationResult(status='review',findings=(),policy_hash=result.policy_hash)
-            checked = backend.render_processed_copy(raw_text,result,source_name)
-        from moderation import mask_obvious_secrets
-        checked, guard_hits = mask_obvious_secrets(checked)
-        if guard_hits:
-            result = ModerationResult(status='review',findings=result.findings,policy_hash=result.policy_hash)
-            checked, _ = mask_obvious_secrets(backend.render_processed_copy(raw_text,result,source_name))
+        from local_check import check_copy
+        checked, result = await check_copy(backend, raw_text, source_name)
         store.update_material(material_id,user_id,status='saving',checked_text=checked,policy_hash=result.policy_hash)
         return checked, result.status
 
@@ -195,8 +214,23 @@ def register(router, backend):
             return
         from telegram_receipts import text_key
         submission_key = text_key(message,message.from_user.id)
+        from personal_task_ui import consume_text
+        if await consume_text(message):
+            return
+        from calendar_ui import consume_text as receive_calendar_input
+        if await receive_calendar_input(message):
+            return
+        from wiki_ui import consume_text as receive_wiki_question
+        if await receive_wiki_question(message):
+            return
+        from material_check_ui import receive_text
+        if await receive_text(message, submission_key):
+            return
         previous = store.text_by_receipt(message.from_user.id,submission_key)
         if previous:
+            if store.is_text_event(previous) and not previous['draft_id']:
+                await create_text_event(message, previous)
+                return
             await message.answer(ui.material_text(previous),reply_markup=ui.material_buttons(previous),parse_mode=None)
             return
         if store.get_edit_request(message.from_user.id):
@@ -214,6 +248,9 @@ def register(router, backend):
         if store.get_input_mode(user) == 'meeting':
             await message.answer('Для встречи нужен аудио или видеофайл. Для текста нажмите «Создать карточку».')
             return
+        if store.get_input_mode(user) == 'event':
+            await accept_event(message, text)
+            return
         material, created = store.admit_text(user,submission_key,text)
         material_id = material['id']
         if store.get_input_mode(user) != 'card':
@@ -222,9 +259,47 @@ def register(router, backend):
             return
         await create_text_card(message,material_id,user)
 
+    async def accept_event(message, text):
+        if not text or len(text) > 12000:
+            await message.answer('Пришлите запрос длиной от 1 до 12000 символов.')
+            return
+        from telegram_receipts import text_key
+        material, _ = store.admit_text(message.from_user.id, text_key(message, message.from_user.id),
+                                      text, kind='text_event', received_at=int(message.date.timestamp()))
+        if not store.is_text_event(material):
+            await message.answer('Это сообщение уже сохранено как поручение. Для события отправьте новый запрос.')
+            return
+        await create_text_event(message, material)
+
+    async def create_text_event(message, material):
+        from event_draft import draft_from_text as event_from_text
+        from review_ui import send_review_intro
+        user = material['user_id']
+        if not material['draft_id']:
+            # Relative dates refer to reception, including recovery after a restart.
+            reference = datetime.fromtimestamp(material['created_at'], ZoneInfo(os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))
+            draft = event_from_text(material['raw_text'], reference=reference)
+            draft_id = store.save_draft(user, material['source_name'], material['raw_text'], draft,
+                                        source_kind='text', material_id=material['id'])
+        else:
+            draft_id = material['draft_id']
+        store.set_input_mode(user, None)
+        await send_review_intro(message, draft_id, user)
+
+    @router.callback_query(F.data.startswith('t:event:'))
+    async def text_event_callback(query: CallbackQuery):
+        if not query.from_user or not ui.authorized(query.from_user.id) or not query.message:
+            return
+        material = store.get_material(query.data.split(':', 2)[2], query.from_user.id)
+        if not store.is_text_event(material):
+            await query.answer('Событие недоступно.', show_alert=True)
+            return
+        await query.answer()
+        await create_text_event(query.message, material)
+
     async def create_text_card(message,material_id,user):
         item = store.get_material(material_id,user)
-        if not item or item['kind']!='text_card':
+        if not item or item['kind']!='text_card' or store.is_text_event(item):
             return
         if not item['draft_id']:
             draft_id = await save_local_card(material_id,user,item['raw_text'])
@@ -322,6 +397,10 @@ def register(router, backend):
             await message.answer(f'Файл слишком большой. Максимум: {maximum//(1024*1024)} МБ.')
             return
         mode = selected_mode or store.get_input_mode(user)
+        if mode == 'event':
+            await message.answer('Для отдельного события пришлите текст с названием, датой и временем. '
+                                 'Для обработки записи выберите «Обработать встречу».')
+            return
         if mode is None:
             token = store.save_pending_upload(user,file_id,filename,file_size,submission_key=submission_key)
             await message.answer('Что сделать с этой записью?',reply_markup=ui.markup([
@@ -392,6 +471,8 @@ def register(router, backend):
             logging.warning('Upload callback notification unavailable (%s)',type(exc).__name__)
 
     # Keep helpers exposed for narrow integration tests and operational diagnostics.
+    from material_check_ui import register as register_checks
+    register_checks(router, media_runner)
     backend.start_handler = start_handler
     backend.media_handler = media_handler
     backend.text_handler = text_handler

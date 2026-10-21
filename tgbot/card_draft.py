@@ -11,8 +11,9 @@ def draft_from_text(text: str, *, timecode: str = '') -> dict:
         raise ValueError('Поручение должно содержать от 1 до 12 000 символов.')
     fields = {}
     # Only explicitly labelled fields are extracted, including spoken sentences.
-    names = {'доска': 'board', 'исполнитель': 'assignee', 'срок': 'due_date', 'теги': 'tags'}
-    matches = list(re.finditer(r'(?:^|[;\n]|\.\s+|,\s+)\s*(доска|исполнитель|срок|теги)\s*:\s*', value, re.I))
+    names = {'доска': 'board', 'исполнитель': 'assignee', 'срок': 'due_date', 'теги': 'tags',
+             'контролирующий': 'controllers', 'контролирующие': 'controllers'}
+    matches = list(re.finditer(r'(?:^|[;\n]|\.\s+|,\s+)\s*(доска|исполнитель|срок|теги|контролирующий|контролирующие)\s*:\s*', value, re.I))
     values = {}
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(value)
@@ -46,6 +47,8 @@ def draft_from_text(text: str, *, timecode: str = '') -> dict:
             'clarification':'Проверьте текст и выберите доску и колонку.',
             'draft_origin':'local','due_date_input':due,'due_date_error':due_error}
     task['tags'] = list(dict.fromkeys(tag.strip().lstrip('#')[:40] for tag in fields.get('tags', '').split(',') if tag.strip().lstrip('#')))[:10]
+    task['controller_names'] = list(dict.fromkeys(name.strip() for group in values.get('controllers', [])
+                                                  for name in group.split(',') if name.strip()))
     if due_error:
         task['clarification'] += ' ' + due_error
     return {'tasks':[task],'wiki_draft':{},'calendar_events':[]}

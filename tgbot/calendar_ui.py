@@ -1,0 +1,245 @@
+"""Calendar agenda, explicit sources/settings, and scoped free-time suggestions."""
+from datetime import date, datetime, time, timedelta
+import hashlib
+import logging
+from zoneinfo import ZoneInfo
+
+from aiogram import F, Router
+from aiogram.filters import Command
+
+import calendar_read as calendars
+import material_ui as ui
+import nextcloud_objects as nc
+import workflow_store as store
+
+router = Router(name="calendar")
+TODAY, FREE = "Встречи сегодня", "Свободное время"
+PROMPTS = {"range": "Укажите первую и последнюю даты включительно: 2026-10-20 2026-10-23 (до 31 дня).",
+           "hours": "Укажите начало и конец рабочего дня: 09:00 18:00.",
+           "weekdays": "Укажите рабочие дни числами через запятую: 1,2,3,4,5 (1 — понедельник, 7 — воскресенье).",
+           "timezone": "Укажите часовой пояс, например Europe/Moscow.",
+           "duration": "Укажите длительность встречи в минутах, например 45.",
+           "buffer": "Укажите буфер до и после каждой встречи в минутах, например 15; 0 — без буфера."}
+
+
+def allowed(message, user):
+    return bool(message and ui.authorized(user) and message.chat.type == "private" and message.chat.id == user)
+
+
+def today(user):
+    return datetime.now(ZoneInfo(calendars.preferences(user)["timezone"])).date()
+
+
+def key(calendar):
+    return hashlib.sha256(calendar["url_path"].encode()).hexdigest()[:12]
+
+
+def dates(user, first=None, last=None):
+    prefs = calendars.preferences(user)
+    first = date.fromisoformat(first or prefs.get("view_first") or today(user).isoformat())
+    last = date.fromisoformat(last or prefs.get("view_last") or first.isoformat())
+    if not 0 <= (last-first).days < 31:
+        raise ValueError("Период должен составлять от 1 до 31 дня.")
+    return first, last
+
+
+async def show(message, user, mode="agenda", page=0):
+    prefs = calendars.preferences(user, {"view_mode": mode})
+    first, last = dates(user)
+    result = await calendars.agenda(user, first, last)
+    zone = ZoneInfo(prefs["timezone"])
+    start, end = datetime.combine(first, time.min, zone), datetime.combine(last+timedelta(days=1), time.min, zone)
+    heading = ("Встречи" if mode == "agenda" else "Свободные интервалы")
+    lines = [f"{heading}: {first:%d.%m.%Y} — {last:%d.%m.%Y}",
+             "Часовой пояс: "+prefs["timezone"],
+             "Источники: выбранные календари Nextcloud (включая доступные только для чтения)."]
+    items = []
+    if mode == "agenda":
+        for event in result["events"]:
+            if event["start"] >= end or event["end"] < start or (event["end"] == start and event["start"] != event["end"]):
+                continue
+            a, b = event["start"].astimezone(zone), event["end"].astimezone(zone)
+            period = (f"{a:%d.%m} — {(b-timedelta(seconds=1)):%d.%m}, весь день" if event["all_day"] else
+                      f"{a:%d.%m %H:%M %Z} — {b:%d.%m %H:%M %Z}")
+            items.append(f'{period} · {event["title"]}\n{event["calendar"]}'
+                         + (" · не блокирует время" if not event["busy"] else ""))
+        if not items:
+            lines.append("В прочитанной части событий не найдено." if not result["complete"] else "Событий за период нет.")
+    else:
+        lines += [f'Рабочие часы: {prefs["work_start"]}–{prefs["work_end"]}; дни: '
+                  + ",".join(str(day+1) for day in prefs["weekdays"]),
+                  f'Длительность: {prefs["duration"]} мин. Буфер: {prefs["buffer"]} мин.',
+                  "Расчёт относится к выбранным календарям; внешние источники пока не подключены."]
+        try:
+            slots = calendars.free_intervals(result)
+            for a, b in slots:
+                proposed_end = (a.astimezone(ZoneInfo("UTC"))+timedelta(minutes=prefs["duration"])).astimezone(zone)
+                items.append(f'{a:%d.%m %H:%M %Z}–{b:%H:%M %Z}; встреча может пройти {a:%H:%M %Z}–{proposed_end:%H:%M %Z}.')
+            if not items:
+                lines.append("Подходящих интервалов в рабочие часы не найдено.")
+        except ValueError as exc:
+            lines.append(str(exc))
+    if result["warnings"]:
+        lines.append("Данные неполны:\n"+"\n".join(result["warnings"][:5]))
+    pages = max(1, (len(items)+5)//6)
+    page = min(max(0, page), pages-1)
+    lines += ["", *items[page*6:(page+1)*6], f"\nСтраница {page+1} из {pages}."]
+    rows = []
+    nav = []
+    if page:
+        nav.append(ui.button("← Назад", f"cal:show:{mode}:{page-1}"))
+    if page+1 < pages:
+        nav.append(ui.button("Дальше →", f"cal:show:{mode}:{page+1}"))
+    if nav:
+        rows.append(nav)
+    rows += [[ui.button("Обновить", f"cal:show:{mode}:{page}"), ui.button("Период", "cal:input:range")],
+             [ui.button("Календари", "cal:sources:0"), ui.button("Настройки", "cal:settings")],
+             [ui.button(TODAY, "cal:today"), ui.button(FREE, "cal:free")],
+             [ui.button(ui.HOME, "m:home")]]
+    await message.answer("\n".join(lines), reply_markup=ui.markup(rows), parse_mode=None)
+
+
+async def entry(message, user, mode, args=""):
+    calendars.clear_input(user)
+    store.clear_edit_request(user)
+    store.cancel_ready_actions(user)
+    store.set_input_mode(user, None)
+    import material_checks
+    material_checks.clear_input(user)
+    from review_ui import _deck_edit_requests
+    _deck_edit_requests.pop(user, None)
+    first = today(user)
+    changes = {"view_mode": mode, "view_first": first.isoformat(), "view_last": first.isoformat()}
+    parts = args.split()
+    if mode == "agenda" and parts:
+        if len(parts) not in {1, 2}:
+            raise ValueError("Пример: /agenda 2026-10-20 2026-10-23")
+        first, last = dates(user, parts[0], parts[-1])
+        changes.update(view_first=first.isoformat(), view_last=last.isoformat())
+    elif mode == "free":
+        if len(parts) > 2:
+            raise ValueError("Пример: /free 45 7 — встреча на 45 минут в ближайшие 7 дней.")
+        days = int(parts[1]) if len(parts) == 2 else 3
+        if not 1 <= days <= 31:
+            raise ValueError("Укажите от 1 до 31 дня.")
+        changes.update(duration=int(parts[0]) if parts else calendars.preferences(user)["duration"],
+                       view_last=(first+timedelta(days=days-1)).isoformat())
+    calendars.preferences(user, changes)
+    await show(message, user, mode)
+
+
+@router.message(Command("agenda", "free"))
+@router.message(F.text.in_({TODAY, FREE}))
+async def entry_message(message):
+    user = message.from_user.id
+    if not allowed(message, user):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    mode = "free" if parts[0].split("@")[0] == "/free" or message.text == FREE else "agenda"
+    args = parts[1] if (message.text or "").startswith("/") and len(parts) == 2 else ""
+    try:
+        await entry(message, user, mode, args)
+    except ValueError as exc:
+        await message.answer(str(exc))
+    except Exception as exc:
+        logging.warning("Calendar unavailable (%s)", type(exc).__name__)
+        await message.answer("Не удалось проверить календари и права. Свободное время не подтверждено.")
+
+
+async def sources(message, user, page=0):
+    available = await nc.list_calendars(include_readonly=True)
+    prefs = calendars.preferences(user)
+    selected = {calendar["url_path"] for calendar in available} if prefs["calendars"] is None else set(prefs["calendars"])
+    page = min(max(0, page), max(0, (len(available)-1)//12))
+    rows = [[ui.button(("✓ " if calendar["url_path"] in selected else "○ ")+calendar["name"], "cal:toggle:"+key(calendar))]
+            for calendar in available[page*12:(page+1)*12]]
+    if page:
+        rows.append([ui.button("← Назад", f"cal:sources:{page-1}")])
+    if (page+1)*12 < len(available):
+        rows.append([ui.button("Дальше →", f"cal:sources:{page+1}")])
+    rows += [[ui.button("Все доступные календари", "cal:all")], [ui.button("К результату", "cal:result")]]
+    await message.answer("Календари для повестки и занятости. Выбор применяется сразу к вашим спискам.",
+                         reply_markup=ui.markup(rows), parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("cal:"))
+async def callback(query):
+    user = query.from_user.id
+    if not allowed(query.message, user):
+        await query.answer("Нет доступа.", show_alert=True)
+        return
+    await query.answer()
+    parts = query.data.split(":")
+    prefs = calendars.preferences(user)
+    try:
+        if parts[1] in {"today", "free"}:
+            await entry(query.message, user, "free" if parts[1] == "free" else "agenda")
+        elif parts[1] == "show":
+            await show(query.message, user, parts[2], int(parts[3]))
+        elif parts[1] == "result":
+            await show(query.message, user, prefs.get("view_mode", "agenda"))
+        elif parts[1] in {"sources", "all", "toggle"}:
+            if parts[1] == "all":
+                calendars.preferences(user, {"calendars": None})
+            elif parts[1] == "toggle":
+                available = await nc.list_calendars(include_readonly=True)
+                matches = [calendar for calendar in available if key(calendar) == parts[2]]
+                if len(matches) != 1:
+                    raise ValueError("Список календарей изменился. Откройте его заново.")
+                selected = {calendar["url_path"] for calendar in available} if prefs["calendars"] is None else set(prefs["calendars"])
+                path = matches[0]["url_path"]
+                selected.remove(path) if path in selected else selected.add(path)
+                calendars.preferences(user, {"calendars": sorted(selected)})
+            await sources(query.message, user, int(parts[2]) if parts[1] == "sources" else 0)
+        elif parts[1] == "settings":
+            rows = [[ui.button(label, "cal:input:"+kind)] for kind, label in
+                    (("hours", "Рабочие часы"), ("weekdays", "Рабочие дни"), ("timezone", "Часовой пояс"),
+                     ("duration", "Длительность встречи"), ("buffer", "Буфер между встречами"))]
+            rows.append([ui.button("К результату", "cal:result")])
+            await query.message.answer("Настройки расчёта для вашего аккаунта", reply_markup=ui.markup(rows))
+        elif parts[1] == "input":
+            calendars.set_input(user, parts[2])
+            await query.message.answer(PROMPTS[parts[2]]+" Отмена — /cancel.")
+    except (ValueError, KeyError, IndexError) as exc:
+        await query.message.answer(str(exc) if isinstance(exc, ValueError) else "Откройте календарь заново.")
+    except Exception as exc:
+        logging.warning("Calendar action unavailable (%s)", type(exc).__name__)
+        await query.message.answer("Не удалось проверить календари и права. Свободное время не подтверждено.")
+
+
+async def consume_text(message):
+    user = message.from_user.id
+    pending = calendars.input_request(user)
+    if not pending:
+        return False
+    if pending["expired"]:
+        calendars.clear_input(user)
+        await message.answer("Время ввода настройки истекло. Откройте календарь заново.")
+        return True
+    text, kind = (message.text or "").strip(), pending["kind"]
+    try:
+        if kind == "range":
+            parts = text.split()
+            if len(parts) != 2:
+                raise ValueError(PROMPTS[kind])
+            first, last = dates(user, *parts)
+            changes = {"view_first": first.isoformat(), "view_last": last.isoformat()}
+        elif kind == "hours":
+            first, last = text.split()
+            changes = {"work_start": first, "work_end": last}
+        elif kind == "weekdays":
+            changes = {"weekdays": sorted({int(part.strip())-1 for part in text.split(",")})}
+        elif kind == "timezone":
+            ZoneInfo(text)
+            changes = {"timezone": text}
+        else:
+            changes = {kind: int(text)}
+        prefs = calendars.preferences(user, changes)
+        calendars.clear_input(user)
+        await show(message, user, prefs.get("view_mode", "agenda"))
+    except (ValueError, KeyError):
+        await message.answer(PROMPTS[kind])
+    except Exception as exc:
+        logging.warning("Calendar input unavailable (%s)", type(exc).__name__)
+        await message.answer("Настройка сохранена, но прочитать календари не удалось. Обновите результат позже.")
+    return True

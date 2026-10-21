@@ -193,6 +193,8 @@ def initialize() -> None:
             if name not in edit_columns:
                 connection.execute(f'ALTER TABLE edit_requests ADD COLUMN {name} TEXT')
         material_columns = {row['name'] for row in connection.execute('PRAGMA table_info(materials)')}
+        if 'text_intent' not in material_columns:
+            connection.execute("ALTER TABLE materials ADD COLUMN text_intent TEXT NOT NULL DEFAULT 'task'")
         if 'failure_stage' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN failure_stage TEXT')
         if 'cloud_access' not in material_columns:
@@ -206,6 +208,28 @@ def initialize() -> None:
                 connection.execute(
                     f"ALTER TABLE {table} ADD COLUMN source_recording_name TEXT NOT NULL DEFAULT ''"
                 )
+
+
+    from material_checks import initialize as initialize_checks
+    initialize_checks()
+    from task_index import initialize as initialize_tasks
+    initialize_tasks()
+    from identity import initialize as initialize_identities
+    initialize_identities()
+    from personal_tasks import initialize as initialize_personal_tasks
+    initialize_personal_tasks()
+    from calendar_read import initialize as initialize_calendar
+    initialize_calendar()
+    from wiki_ui import initialize as initialize_wiki_questions
+    initialize_wiki_questions()
+    from project_history import initialize as initialize_project_history
+    initialize_project_history()
+    from history_ui import initialize as initialize_history_ui
+    initialize_history_ui()
+    from project_reports import initialize as initialize_project_reports
+    initialize_project_reports()
+    from project_summary import initialize as initialize_project_summary
+    initialize_project_summary()
 
 
 def _id() -> str:
@@ -270,6 +294,10 @@ def cancel_object_action(token: str, user_id: int) -> bool:
 def cancel_ready_actions(user_id: int) -> None:
     with _connect() as connection:
         connection.execute("UPDATE object_actions SET phase='cancelled' WHERE user_id=? AND phase='ready'", (user_id,))
+        connection.execute("UPDATE task_role_sessions SET state='cancelled' WHERE user_id=? AND state='open'", (user_id,))
+        connection.execute("DELETE FROM personal_task_inputs WHERE user_id=?", (user_id,))
+        connection.execute("DELETE FROM calendar_inputs WHERE user_id=?", (user_id,))
+        connection.execute("DELETE FROM wiki_inputs WHERE user_id=?", (user_id,))
 
 
 def save_object_choice(item_id: str, user_id: int, kind: str, value: dict) -> str:
@@ -354,6 +382,8 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
                 "assignee_uid": None,
                 "assignee_custom": None,
                 "assignee_resolved": not bool(task.get("assignee")),
+                "controllers": [],
+                "controllers_confirmed": not bool(task.get("controller_names")),
             }))
     wiki = draft.get("wiki_draft")
     if isinstance(wiki, dict) and (wiki.get("title") or wiki.get("body")):
@@ -385,6 +415,25 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
             connection.execute('UPDATE materials SET draft_id=?,updated_at=? WHERE id=? AND user_id=?',
                                (draft_id,now,material_id,user_id))
     return draft_id
+
+
+def change_task_controllers(item_id, user_id, expected_version, controllers):
+    import task_index
+    import task_schema
+    controllers = task_schema.people(controllers)
+    with _connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("""SELECT i.payload_json FROM items i JOIN drafts d ON d.id=i.draft_id
+            WHERE i.id=? AND d.user_id=? AND i.kind='task' AND i.status='pending'""", (item_id, user_id)).fetchone()
+        if not row:
+            return False
+        payload = json.loads(row["payload_json"])
+        if task_index.version(payload) != expected_version:
+            return False
+        payload.update(controllers=controllers, controllers_confirmed=True)
+        connection.execute("UPDATE items SET payload_json=?,updated_at=? WHERE id=?",
+                           (json.dumps(payload, ensure_ascii=False), int(time.time()), item_id))
+    return True
 
 
 def _item(row: sqlite3.Row) -> dict:
@@ -429,14 +478,16 @@ def recent_drafts(user_id: int, limit: int = 10) -> list[dict]:
 
 
 def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
-    item = get_item(item_id, user_id)
-    if not item or item["status"] != "pending":
-        return False
-    payload = item["payload"]
-    payload.update(changes)
-    if 'due_date' in changes:
-        payload.update(due_date_error=None, due_date_origin='user')
     with _connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("""SELECT i.payload_json FROM items i JOIN drafts d ON d.id=i.draft_id
+                                    WHERE i.id=? AND d.user_id=? AND i.status='pending'""", (item_id, user_id)).fetchone()
+        if not row:
+            return False
+        payload = json.loads(row["payload_json"])
+        payload.update(changes)
+        if 'due_date' in changes:
+            payload.update(due_date_error=None, due_date_origin='user')
         cursor = connection.execute("""
             UPDATE items SET payload_json=?, updated_at=?
             WHERE id=? AND status='pending'
@@ -445,6 +496,12 @@ def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
 
 
 def set_edit_request(user_id: int, item_id: str, field: str) -> None:
+    import personal_tasks
+    personal_tasks.clear_input(user_id)
+    import calendar_read
+    calendar_read.clear_input(user_id)
+    import wiki_ui
+    wiki_ui.clear_input(user_id)
     with _connect() as connection:
         connection.execute("""
             INSERT INTO edit_requests(user_id,item_id,field,created_at) VALUES(?,?,?,?)
@@ -513,7 +570,7 @@ def commit_edit(user_id: int, item_id: str, token: str) -> bool:
     """Apply only the latest preview, once, to its owner's pending item."""
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute('''SELECT e.field,e.value_json,i.payload_json
+        row = connection.execute('''SELECT e.field,e.value_json,i.payload_json,i.kind
             FROM edit_requests e JOIN items i ON i.id=e.item_id JOIN drafts d ON d.id=i.draft_id
             WHERE e.user_id=? AND e.item_id=? AND e.confirmation_token=? AND e.value_json IS NOT NULL
             AND e.created_at>=? AND d.user_id=? AND i.status='pending' ''',
@@ -522,6 +579,9 @@ def commit_edit(user_id: int, item_id: str, token: str) -> bool:
             return False
         payload = json.loads(row['payload_json'])
         payload[row['field']] = json.loads(row['value_json'])
+        if row['kind'] == 'event':
+            from event_draft import edit
+            payload = edit(payload, row['field'], json.loads(row['value_json']))
         if row['field'] == 'due_date':
             payload.update(due_date_error=None, due_date_origin='user')
         connection.execute('UPDATE items SET payload_json=?,updated_at=? WHERE id=?',
@@ -604,7 +664,7 @@ def citation_valid(item: dict) -> bool:
 
 
 def set_input_mode(user_id: int, mode: str | None) -> None:
-    if mode not in {None, 'card', 'meeting'}:
+    if mode not in {None, 'card', 'meeting', 'event'}:
         raise ValueError('Unknown input mode')
     with _connect() as connection:
         if mode is None:
@@ -635,8 +695,11 @@ def text_by_receipt(user_id: int, submission_key: str) -> dict | None:
     return get_material(row['material_id'],user_id) if row else None
 
 
-def admit_text(user_id: int, submission_key: str, text: str) -> tuple[dict,bool]:
+def admit_text(user_id: int, submission_key: str, text: str, *, kind: str = 'text_card',
+               received_at: int | None = None) -> tuple[dict,bool]:
     """Commit the original text and its Telegram identity in one transaction."""
+    if kind not in {'text_card', 'text_event'}:
+        raise ValueError('Unknown text kind')
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         previous = connection.execute('SELECT material_id FROM text_receipts WHERE submission_key=? AND user_id=?',
@@ -644,12 +707,17 @@ def admit_text(user_id: int, submission_key: str, text: str) -> tuple[dict,bool]
         if previous:
             ident,created = previous['material_id'],False
         else:
-            ident,now,created = _id(),int(time.time()),True
-            connection.execute('''INSERT INTO materials(id,user_id,source_name,kind,status,raw_text,created_at,updated_at)
-                                  VALUES(?,?,?,'text_card','draft',?,?,?)''',
-                               (ident,user_id,('Поручение: '+text.splitlines()[0])[:255],text,now,now))
+            ident,now,created = _id(),int(received_at if received_at is not None else time.time()),True
+            connection.execute('''INSERT INTO materials(id,user_id,source_name,kind,status,raw_text,created_at,updated_at,text_intent)
+                                  VALUES(?,?,?,'text_card','draft',?,?,?,?)''',
+                               (ident,user_id,(('Событие: ' if kind == 'text_event' else 'Поручение: ')+text.splitlines()[0])[:255],
+                                text,now,now,'event' if kind == 'text_event' else 'task'))
             connection.execute('INSERT INTO text_receipts VALUES(?,?,?)',(submission_key,user_id,ident))
     return get_material(ident,user_id),created
+
+
+def is_text_event(material):
+    return bool(material and material['kind'] == 'text_card' and material.get('text_intent') == 'event')
 
 
 def get_material(material_id: str, user_id: int) -> dict | None:
@@ -729,6 +797,10 @@ def recover_interrupted_materials() -> None:
         connection.execute("UPDATE materials SET generation_state='attention' WHERE generation_state='generating'")
     from media_jobs import recover
     recover()
+    from material_checks import recover as recover_checks
+    recover_checks()
+    from project_summary import recover as recover_project_summaries
+    recover_project_summaries()
 
 
 def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *, submission_key: str | None = None) -> str:

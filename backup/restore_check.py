@@ -75,6 +75,25 @@ def run():
     sqlite_rows={table:db.execute('SELECT count(*) FROM "'+table.replace('"','""')+'"').fetchone()[0]
         for table in manifest['sqlite_rows']}
     assert sqlite_rows==manifest['sqlite_rows'],'SQLite history mismatch'
+    # Validate the key against every restored ciphertext in the exact bot image,
+    # offline, without Telegram polling or any Nextcloud/API request.
+    vault_verified=False
+    key=manifest.get('identity_key_relative')
+    encrypted=(('identities' in sqlite_rows and db.execute('SELECT 1 FROM identities WHERE secret IS NOT NULL LIMIT 1').fetchone())
+               or ('identity_flows' in sqlite_rows and db.execute('SELECT 1 FROM identity_flows WHERE poll_secret IS NOT NULL OR credential_secret IS NOT NULL LIMIT 1').fetchone()))
+    if encrypted and not key:
+        raise RuntimeError('Restored identity state is missing its vault key')
+    if key:
+        rel=Path(key)
+        assert rel.parent==Path('identity_secrets') and rel.name not in ('.','..') and key in manifest['files']
+        command(['docker','run','--rm','--network','none',
+                 '--mount','type=bind,src='+str(HOST/'review_state')+',dst=/state',
+                 '--mount','type=bind,src='+str(HOST/'identity_secrets')+',dst=/identity-secrets,readonly',
+                 '-e','REVIEW_DB_PATH=/state/reviews.sqlite3',
+                 '-e','IDENTITY_KEY_FILE=/identity-secrets/'+rel.name,
+                 '--entrypoint','python',manifest['images']['bot'],'-c',
+                 'import identity; identity.verify_vault()'])
+        vault_verified=True
     if not checkpoint.exists():
         digest=hashlib.sha256()
         with ARCHIVE.open('rb') as stream:
@@ -164,6 +183,7 @@ except Exception as error:
             container=json.loads(command(['docker','inspect',name]))[0]
             assert not container['HostConfig']['PortBindings']
         result={'archive_authenticated':True,'all_restored_file_hashes_match':True,'files_verified':len(manifest['files']),
+            'identity_vault_verified':vault_verified,
             'sqlite_integrity':True,'sqlite_history_preserved':True,'mysql_history_preserved':True,'mysql_tables':len(tables),
             'nextcloud_healthy':True,'authenticated_webdav':True,'published_ports':False,
             'production_volumes_mounted':False,'telegram_polling_started':False,'external_api_calls':0,

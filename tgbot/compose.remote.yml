@@ -1,0 +1,98 @@
+# Bot-only VM for an existing HTTPS Nextcloud.
+# Merge after compose.yml; supply a non-secret --env-file remote.profile.env.
+name: ${BOT_RUNTIME_PROJECT:-meetingbot-remote}
+
+services:
+  telegram-bot-api:
+    container_name: !reset null
+    env_file: !override
+      - path: ${BOT_API_ENV_FILE:?Set a private file containing only Telegram API ID and hash}
+        required: true
+        format: raw
+  tgbot:
+    container_name: !reset null
+    env_file: !override
+      - path: ${BOT_RUNTIME_ENV_FILE:?Set the private bot environment file}
+        required: true
+        format: raw
+    networks: !override
+      - default
+      - moderation
+    environment:
+      NEXTCLOUD_BASE_URL: ${TARGET_NEXTCLOUD_URL:?Set the existing HTTPS Nextcloud URL}
+      NEXTCLOUD_PUBLIC_URL: ${TARGET_NEXTCLOUD_URL:?Set the existing HTTPS Nextcloud URL}
+      NEXTCLOUD_OWNER_USER: ${NEXTCLOUD_OWNER_UID:?Set the existing personal owner UID}
+      NEXTCLOUD_CA_FILE: /etc/meetingbot-ca/nextcloud.pem
+      NEXTCLOUD_TLS_SERVER_NAME: ${NEXTCLOUD_CERT_SERVER_NAME:?Set the certificate hostname}
+      REVIEW_DB_PATH: /state/reviews.sqlite3
+      IDENTITY_KEY_FILE: /identity-secrets/vault.key
+    volumes:
+      - type: bind
+        source: ${NEXTCLOUD_CA_PEM:?Set the absolute private CA PEM path on the VM}
+        target: /etc/meetingbot-ca/nextcloud.pem
+        read_only: true
+        bind:
+          create_host_path: false
+  moderator:
+    container_name: !reset null
+    environment:
+      OLLAMA_KEEP_ALIVE: "0"
+
+  asr-preload:
+    profiles: ["prepare"]
+    build: .
+    entrypoint: ["python", "/app/preload_asr.py"]
+    init: true
+    read_only: true
+    environment:
+      ASR_MODEL_DIR: /asr-models
+      HF_HOME: /asr-models/cache
+      XDG_CACHE_HOME: /asr-models/cache
+    tmpfs:
+      - /tmp:size=256m
+    volumes:
+      - gigaam_models:/asr-models
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+
+  ollama-preload:
+    profiles: ["prepare"]
+    image: ollama/ollama:0.34.2
+    init: true
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_KEEP_ALIVE: "0"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - moderation_models:/root/.ollama
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        ollama serve &
+        child=$$!
+        trap 'kill -TERM "$$child" 2>/dev/null || true; wait "$$child" 2>/dev/null || true' EXIT
+        attempt=0
+        until ollama list >/dev/null 2>&1; do
+          kill -0 "$$child" 2>/dev/null || exit 1
+          attempt=$$((attempt + 1))
+          [ "$$attempt" -lt 30 ] || exit 1
+          sleep 1
+        done
+        ollama pull qwen3.5:4b-q4_K_M
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+
+volumes:
+  moderation_models: !override {}
+
+networks:
+  nextcloud: !reset null
+  moderation:
+    name: ${BOT_RUNTIME_PROJECT:-meetingbot-remote}_moderation
+    internal: true

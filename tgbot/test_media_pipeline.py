@@ -37,6 +37,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.info = SimpleNamespace(duration=30.0, language_probability=None)
         original_tempdir = tempfile.TemporaryDirectory
         self.patches = [
+            patch("identity.validate_current", new=AsyncMock()),
             patch("bot.is_allowed", return_value=True),
             patch("bot.get_attachment", return_value=("test-file", "synthetic.wav", 10)),
             patch("bot.tempfile.TemporaryDirectory", side_effect=lambda **kwargs: original_tempdir(prefix=kwargs["prefix"])),
@@ -81,6 +82,18 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.message.answer_document.assert_not_awaited()
         bot.unload_model.assert_awaited_once()
         self.assertEqual(bot.unload_moderator.await_count, 2)
+
+    async def test_revoked_personal_access_stops_queued_work_before_models_and_uploads(self):
+        import identity
+        await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
+        with patch("identity.validate_current", new=AsyncMock(side_effect=identity.IdentityError("Synthetic revocation"))):
+            await bot.resume_media_jobs(self.telegram)
+        material = store.recent_materials(101)[0]
+        self.assertEqual(material['failure_stage'], 'identity')
+        bot.get_model.assert_not_awaited()
+        bot.transcribe_file.assert_not_called()
+        bot.upload_to_nextcloud.assert_not_awaited()
+        bot.create_meeting_draft.assert_not_awaited()
     async def test_silent_meeting_blocks_protocol_and_does_not_moderate_header(self):
         import media_jobs
         bot.transcribe_file.return_value=([],self.info)

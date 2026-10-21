@@ -74,6 +74,21 @@ class MediaRunner:
     async def drain(self, bot):
         async with self.backend.job_lock:
             while True:
+                import material_checks
+                from material_check_ui import process as process_check
+                review = material_checks.claim_next(self.backend.allowed_user_ids())
+                if review:
+                    import identity
+                    with identity.acting_as(review['user_id']):
+                        try:
+                            await identity.validate_current()
+                        except Exception:
+                            from moderation import ModerationResult
+                            material_checks.finish(review, review['candidate'], ModerationResult('review', (), 'unavailable'),
+                                                   error_code='identity')
+                        else:
+                            await process_check(review, self.backend, Messenger(bot, review['chat_id']))
+                    continue
                 job = jobs.claim_next(self.backend.allowed_user_ids())
                 if not job:
                     for ident,(_,status) in list(self.contexts.items()):
@@ -85,7 +100,16 @@ class MediaRunner:
                 if context is None:
                     messenger = Messenger(bot,job['chat_id'])
                     context = messenger, Progress(job,messenger)
-                await self.process(job,*context)
+                import identity
+                with identity.acting_as(job['user_id']):
+                    try:
+                        await identity.validate_current()
+                    except Exception:
+                        jobs.finish(job, 'failed', failure_stage='identity')
+                        await context[0].answer('Личный доступ к Nextcloud не подтверждён. Подключите аккаунт через /account, '
+                                                'затем продолжите обработку в «Моих материалах».')
+                        continue
+                    await self.process(job,*context)
 
     async def serve(self, bot):
         while True:

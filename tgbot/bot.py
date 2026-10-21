@@ -31,6 +31,15 @@ from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router
 from material_ui import router as material_router
 import workflow_store as store
+import identity
+import identity_ui
+import personal_task_ui
+import calendar_ui
+import wiki_ui
+import history_ui
+import report_ui
+import project_ui
+import wiki_answers
 from intake import register
 from telegram_receipts import DurableDispatcher
 from workflow_store import initialize as initialize_review_store
@@ -172,11 +181,8 @@ def write_transcript(filename: str, segments: list, language_probability: float 
 
 
 async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None) -> None:
-    base_url = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
-    username = os.getenv("NEXTCLOUD_USER", "").strip()
-    password = os.getenv("NEXTCLOUD_PASSWORD", "")
-    if not base_url or not username or not password:
-        raise RuntimeError("Nextcloud upload is not configured")
+    credential = identity.credentials()
+    base_url, username, password = credential.base, credential.uid, credential.password
 
     safe_user = quote(username, safe="")
     safe_folder = quote(folder.strip("/"), safe="/")
@@ -184,10 +190,11 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     folder_url = f"{base_url}/remote.php/dav/files/{safe_user}/{safe_folder}"
     file_url = f"{folder_url}/{safe_filename}"
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
-    auth_header = aiohttp.encode_basic_auth(username, password)
+    auth_header = aiohttp.BasicAuth(credential.login, password).encode()
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header}) as response:
+        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header},
+                                   allow_redirects=False, **identity.tls_options()) as response:
             if response.status not in {201, 405}:
                 raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
         content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
@@ -196,15 +203,15 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
                 file_url,
                 data=stream,
                 headers={"Authorization": auth_header, "Content-Type": content_type},
+                allow_redirects=False, **identity.tls_options(),
             ) as response:
                 if response.status not in {200, 201, 204}:
                     raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
 
 
 async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
-    base_url = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
-    username = os.getenv("NEXTCLOUD_USER", "").strip()
-    password = os.getenv("NEXTCLOUD_PASSWORD", "")
+    credential = identity.credentials()
+    base_url, username, password = credential.base, credential.uid, credential.password
     folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
     if not base_url or not username or not password:
         raise RuntimeError("Nextcloud download is not configured")
@@ -215,10 +222,10 @@ async def download_from_nextcloud_recording(remote_name: str, destination: Path)
         f"{quote(folder.strip('/'), safe='/')}/{quote(remote_name, safe='')}"
     )
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
-    headers = {"Authorization": aiohttp.encode_basic_auth(username, password)}
+    headers = {"Authorization": aiohttp.BasicAuth(credential.login, password).encode()}
     written = 0
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, headers=headers) as response:
+        async with session.get(url, headers=headers, allow_redirects=False, **identity.tls_options()) as response:
             if response.status != 200:
                 raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
             with destination.open("wb") as stream:
@@ -323,6 +330,10 @@ async def run() -> None:
     if not allowed_user_ids():
         logging.warning("ALLOWED_TELEGRAM_USER_IDS is empty; media transcription is disabled until access is configured")
     initialize_review_store()
+    identity.initialize_key()
+    identity.verify_vault()
+    identity.recover()
+    wiki_answers.configure(job_lock, unload_moderator)
     store.recover_interrupted_materials()
 
     api_base = os.getenv("TELEGRAM_API_BASE", "http://telegram-bot-api:8081").rstrip("/")
@@ -331,32 +342,51 @@ async def run() -> None:
     session = AiohttpSession(api=api_server)
     bot = Bot(token=token, session=session)
     dispatcher = DurableDispatcher(allowed_user_ids)
+    dispatcher.include_router(identity_ui.router)
+    dispatcher.include_router(personal_task_ui.router)
+    dispatcher.include_router(calendar_ui.router)
+    dispatcher.include_router(wiki_ui.router)
+    dispatcher.include_router(history_ui.router)
+    dispatcher.include_router(report_ui.router)
+    dispatcher.include_router(project_ui.router)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
-    worker_task = polling_task = None
+    worker_task = polling_task = identity_task = None
     try:
         await bot.set_my_commands(
             [
                 BotCommand(command="start", description="Начать и узнать, как пользоваться"),
                 BotCommand(command="help", description="Показать инструкцию"),
                 BotCommand(command="status", description="Проверить доступ и настройки"),
+                BotCommand(command="account", description="Подключить личный Nextcloud"),
                 BotCommand(command="materials", description="Мои встречи и карточки"),
                 BotCommand(command="task", description="Создать черновик из текста"),
+                BotCommand(command="event", description="Создать событие без записи"),
                 BotCommand(command="tasks", description="Просмотр и правка задач Deck"),
+                BotCommand(command="mytasks", description="Мне выполнить"),
+                BotCommand(command="control", description="Мне проверить"),
+                BotCommand(command="agenda", description="Встречи сегодня и за период"),
+                BotCommand(command="free", description="Свободное время для встречи"),
+                BotCommand(command="wiki", description="Задать вопрос по Wiki"),
+                BotCommand(command="history", description="История изменений проектов"),
+                BotCommand(command="report", description="Отчёт проектного офиса"),
+                BotCommand(command="employee", description="Отчёт по сотруднику"),
+                BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
                 BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
                 BotCommand(command="drafts", description="Мои предложения на проверку"),
                 BotCommand(command="cancel", description="Отменить редактирование"),
             ]
         )
         worker_task = asyncio.create_task(serve_media_jobs(bot))
+        identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
         await dispatcher.resume_received(bot)
         polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        done, _ = await asyncio.wait({worker_task,polling_task},return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({worker_task,polling_task,identity_task},return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             await task
     finally:
-        tasks = [task for task in (worker_task,polling_task) if task is not None]
+        tasks = [task for task in (worker_task,polling_task,identity_task) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)

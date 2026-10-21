@@ -155,6 +155,10 @@ class DeckCreationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CollectivesPublishingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import identity
+        self.enterContext(identity.service_scope())
+
     async def test_page_contains_checked_transcript_and_resolved_sources(self):
         item = {
             "id": "safe-item", "source_name": "meeting.md", "source_recording_name": "meeting.ogg",
@@ -194,6 +198,10 @@ class CollectivesPublishingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CalendarPublishingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import identity
+        self.enterContext(identity.service_scope())
+
     async def test_event_is_uploaded_once_with_local_timezone_and_source_links(self):
         item = {
             "id": "event-safe-1", "source_name": "meeting.md", "source_recording_name": "meeting.ogg",
