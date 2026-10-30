@@ -65,6 +65,8 @@ Qwen — эвристическая проверка, а не сертифици
 
 ## Обслуживание
 
+Для развёртывания/обновления на сервере с уже работающим Nextcloud из корня проекта используйте `bash scripts/deploy-existing-nextcloud.sh up`. Он запускает только Telegram Bot API, модератор и бота; существующие Nextcloud, MariaDB, Redis и cron остаются вне его Compose-команд. См. [инструкцию по развёртыванию](../scripts/README.md).
+
 В `/root/nextcloud/tgbot`:
 
 ```bash

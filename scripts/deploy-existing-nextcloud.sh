@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+MODE="${1:-up}"
+case "$MODE" in up|check|status|logs|stop) ;; *)
+  echo "Использование: $0 [up|check|status|logs|stop]" >&2; exit 2 ;;
+esac
+
+command -v docker >/dev/null || { echo "Не найден Docker CLI." >&2; exit 1; }
+BOT_ENV="$ROOT_DIR/tgbot/.env"
+[[ -f "$BOT_ENV" ]] || { echo "Не найден $BOT_ENV. Создайте его на сервере по tgbot/.env.example." >&2; exit 1; }
+
+BOT=(docker compose --project-directory "$ROOT_DIR/tgbot" --env-file "$BOT_ENV" \
+  -f "$ROOT_DIR/tgbot/compose.yml" -f "$ROOT_DIR/tgbot/compose.fast.yml")
+"${BOT[@]}" config --quiet
+mapfile -t SERVICES < <("${BOT[@]}" config --services)
+[[ " ${SERVICES[*]} " == *" tgbot "* && " ${SERVICES[*]} " == *" moderator "* && " ${SERVICES[*]} " == *" telegram-bot-api "* ]] || {
+  echo "Compose бота не содержит ожидаемый набор сервисов." >&2; exit 1;
+}
+for service in nextcloud db redis cron; do
+  [[ " ${SERVICES[*]} " != *" $service "* ]] || { echo "Запрещено запускать инфраструктурный сервис $service." >&2; exit 1; }
+done
+
+case "$MODE" in
+  check)
+    echo "Compose бота корректен. Nextcloud не запускается; доступность сервера проверяется при up." 
+    exit 0
+    ;;
+  status)
+    "${BOT[@]}" ps
+    exit 0
+    ;;
+  logs)
+    "${BOT[@]}" logs --tail=100 tgbot moderator telegram-bot-api
+    exit 0
+    ;;
+esac
+
+command -v flock >/dev/null || { echo "Нужен flock из util-linux для координации с обслуживанием backup." >&2; exit 1; }
+docker info >/dev/null
+mkdir -p -m 700 "$ROOT_DIR/backups/system"
+exec {STATE_LOCK}>"$ROOT_DIR/backups/system/.lock"
+flock -n "$STATE_LOCK" || { echo "Другая установка, резервная копия или восстановление уже выполняется." >&2; exit 1; }
+
+# Compose JSON includes credentials. Pass it only to an isolated helper that
+# returns four validated, non-secret identifiers; never print the JSON.
+PARAMS="$("${BOT[@]}" config --format json | docker run --rm -i --network none \
+  -v "$ROOT_DIR/scripts/deploy-config.py:/deploy-config.py:ro" \
+  python:3.12-slim python /deploy-config.py)"
+mapfile -t VALUES <<< "$PARAMS"
+[[ "${#VALUES[@]}" -eq 4 ]] || { echo "Некорректные параметры развёртывания." >&2; exit 1; }
+NC_NETWORK="${VALUES[0]}"
+MODEL_VOLUME="${VALUES[1]}"
+MODERATOR_IMAGE="${VALUES[2]}"
+MODERATOR_MODEL="${VALUES[3]}"
+
+if [[ "$MODE" == stop ]]; then
+  "${BOT[@]}" stop --timeout 60 tgbot moderator telegram-bot-api
+  exit 0
+fi
+
+docker network inspect "$NC_NETWORK" >/dev/null || {
+  echo "Не найдена сеть работающего Nextcloud: $NC_NETWORK. Скрипт не создаёт и не меняет Nextcloud." >&2
+  exit 1
+}
+
+if ! docker volume inspect "$MODEL_VOLUME" >/dev/null 2>&1; then
+  docker volume create "$MODEL_VOLUME" >/dev/null
+fi
+
+# Fetch only the public Qwen weights into the persistent local model volume.
+# Meeting content is never passed to this one-off provisioning container.
+"${BOT[@]}" pull telegram-bot-api moderator
+if ! docker run --rm --network none -v "$MODEL_VOLUME:/root/.ollama" \
+    -e OLLAMA_NO_CLOUD=1 -e MODEL="$MODERATOR_MODEL" --entrypoint sh "$MODERATOR_IMAGE" -c \
+    'ollama serve >/dev/null 2>&1 & server=$!; trap "kill $server" EXIT; for n in 1 2 3 4 5; do ollama show "$MODEL" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'; then
+  docker run --rm -v "$MODEL_VOLUME:/root/.ollama" \
+    -e OLLAMA_NO_CLOUD=1 -e MODEL="$MODERATOR_MODEL" --entrypoint sh "$MODERATOR_IMAGE" -c \
+    'ollama serve >/dev/null 2>&1 & server=$!; trap "kill $server" EXIT; for n in 1 2 3 4 5 6 7 8 9 10; do ollama list >/dev/null 2>&1 && ready=yes && break; sleep 1; done; test "${ready:-}" = yes; ollama pull "$MODEL"'
+fi
+
+"${BOT[@]}" build tgbot
+"${BOT[@]}" run --rm --no-deps -e HF_HUB_OFFLINE=0 --entrypoint python tgbot preload_asr.py
+"${BOT[@]}" up -d --wait --wait-timeout 300 moderator telegram-bot-api
+"${BOT[@]}" up -d --no-deps --wait --wait-timeout 360 tgbot
+"${BOT[@]}" ps
+echo "Бот и его модели готовы. Основной Nextcloud, его контейнеры и volumes этим скриптом не запускались и не изменялись."
