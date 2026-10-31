@@ -58,7 +58,8 @@ trap cleanup EXIT
 # only validated, non-secret model identifiers; never print the JSON.
 PARAMS="$("${BOT_SOURCE[@]}" config --format json | docker run --rm -i --network none \
   -v "$ROOT_DIR/scripts/deploy-config.py:/deploy-config.py:ro" \
-  -v "$LOCK:/output" python:3.12-slim python /deploy-config.py remote-compose /output/remote-compose.json)"
+  -v "$LOCK:/output" --user "$(id -u):$(id -g)" \
+  python:3.12-slim python /deploy-config.py remote-compose /output/remote-compose.json)"
 mapfile -t VALUES <<< "$PARAMS"
 [[ "${#VALUES[@]}" -eq 3 ]] || { echo "Некорректные параметры развёртывания." >&2; exit 1; }
 MODEL_VOLUME="${VALUES[0]}"
