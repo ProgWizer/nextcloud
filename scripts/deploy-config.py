@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlparse
 
 
 def metadata(config):
@@ -14,6 +15,41 @@ def metadata(config):
     if any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/@-]+', value) for value in names):
         raise ValueError('Invalid deployment identifier')
     return names
+
+
+def remote_compose(config, target):
+    """Write a private Compose config without the same-host Nextcloud network."""
+    services = config.get('services', {})
+    bot = services.get('tgbot', {})
+    environment = bot.get('environment', {})
+    base_url = str(environment.get('NEXTCLOUD_BASE_URL', '')).strip()
+    parsed = urlparse(base_url)
+    if parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username or parsed.password \
+            or parsed.query or parsed.fragment or parsed.hostname.lower() in {'nextcloud', 'localhost'}:
+        raise ValueError('NEXTCLOUD_BASE_URL must be a reachable remote Nextcloud URL')
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError('Invalid Nextcloud URL port') from exc
+
+    networks = bot.get('networks', {})
+    if isinstance(networks, dict):
+        networks.pop('nextcloud', None)
+    elif isinstance(networks, list):
+        bot['networks'] = [name for name in networks if name != 'nextcloud']
+    config.get('networks', {}).pop('nextcloud', None)
+
+    target = Path(target)
+    if target.name != 'remote-compose.json' or target.parent != Path('/output'):
+        raise ValueError('Invalid remote Compose destination')
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+        json.dump(config, stream, separators=(',', ':'))
+    values = [config['volumes']['moderation_models']['name'],
+              config['services']['moderator']['image'],
+              config['services']['tgbot']['environment']['OLLAMA_MODEL']]
+    if any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/@-]+', value) for value in values):
+        raise ValueError('Invalid deployment identifier')
+    return values
 
 
 def backup_startup_timeout(config):
@@ -58,11 +94,18 @@ if __name__ == '__main__':
             if enabled not in {'0','1'}: raise ValueError('BACKUP_ENABLED must be 0 or 1')
             print(enabled)
             sys.exit(0)
+        if len(sys.argv)==3 and sys.argv[1]=='remote-compose':
+            result = remote_compose(config, sys.argv[2])
+            print('\n'.join(result))
+            sys.exit(0)
         if len(sys.argv)==3 and sys.argv[1]=='bootstrap-env':
             bootstrap_environment(config,sys.argv[2])
             sys.exit(0)
         result = metadata(config)
     except (KeyError, ValueError, TypeError):
+        if len(sys.argv) == 3 and sys.argv[1] == 'remote-compose':
+            print('Не удалось подготовить удалённое подключение: задайте доступный NEXTCLOUD_BASE_URL без учётных данных.', file=sys.stderr)
+            sys.exit(1)
         print('Не удалось проверить параметры развёртывания.', file=sys.stderr)
         sys.exit(1)
     print('\n'.join(result))
