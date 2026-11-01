@@ -14,7 +14,7 @@ import workflow_store as store
 router = Router(name='materials')
 CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Обработать встречу', 'Мои материалы', 'Помощь', 'Меню'
 EVENT = 'Создать событие'
-MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Мне выполнить', 'Мне проверить',
+MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Конференции', 'Мне выполнить', 'Мне проверить',
                'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
                'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
 STATUS_LABELS = {'received':'Получено','queued':'В очереди','transcribing':'Распознаю речь',
@@ -40,6 +40,7 @@ def menu_keyboard() -> ReplyKeyboardMarkup:
                                          [KeyboardButton(text='Мне выполнить'),KeyboardButton(text='Мне проверить')],
                                          [KeyboardButton(text='Спросить Wiki'),KeyboardButton(text='История проектов')],
                                          [KeyboardButton(text='Отчёт проектного офиса'),KeyboardButton(text='Отчёт по сотруднику')],
+                                         [KeyboardButton(text='Конференции')],
                                          [KeyboardButton(text=MATERIALS),KeyboardButton(text=HELP)]],
                                resize_keyboard=True,is_persistent=True,
                                input_field_placeholder='Выберите действие или отправьте текст')
@@ -108,6 +109,7 @@ def help_text() -> str:
             '/history — история; /history 2026-10-01 2026-10-20 board=12 — период и доска; '
             '/report — отчёт офиса; /employee — отчёт сотрудника; /direction 12 Название — направление доски; '
             '/project — состояние проекта в Wiki и Deck; '
+            '/conference — комнаты и управление записью Talk; '
             '/materials — материалы; /drafts — предложения; /reprocess — записи без расшифровки; '
             '/account — личный Nextcloud; /status — диагностика; /cancel — отмена ввода.\n'
             '«Меню» или /cancel отменяет текущий ввод. Сохранённые материалы остаются.')

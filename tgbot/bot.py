@@ -39,6 +39,7 @@ import wiki_ui
 import history_ui
 import report_ui
 import project_ui
+import conference_ui
 import wiki_answers
 from intake import register
 from telegram_receipts import DurableDispatcher
@@ -349,6 +350,7 @@ async def run() -> None:
     dispatcher.include_router(history_ui.router)
     dispatcher.include_router(report_ui.router)
     dispatcher.include_router(project_ui.router)
+    dispatcher.include_router(conference_ui.router)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
@@ -373,6 +375,7 @@ async def run() -> None:
                 BotCommand(command="report", description="Отчёт проектного офиса"),
                 BotCommand(command="employee", description="Отчёт по сотруднику"),
                 BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
+                BotCommand(command="conference", description="Комнаты и запись Talk"),
                 BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
                 BotCommand(command="drafts", description="Мои предложения на проверку"),
                 BotCommand(command="cancel", description="Отменить редактирование"),

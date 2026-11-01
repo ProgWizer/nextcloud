@@ -110,6 +110,24 @@ class TalkAPITests(unittest.IsolatedAsyncioTestCase):
             await self.snapshot()
         self.request.assert_not_called()
 
+    async def test_room_read_after_call_end_does_not_claim_active_recording(self):
+        self.room.update(hasCall=False,callStartTime=0,callRecording=0)
+        result = await talk.room_snapshot('abc123')
+        self.assertFalse(result['room']['has_call'])
+        self.assertEqual(result['room']['call_start'],0)
+        self.assertEqual(self.writes,0)
+
+    async def test_room_read_does_not_require_recording_backend_to_be_enabled(self):
+        self.caps['capabilities']['spreed']['config']['call']['recording'] = False
+        result = await talk.room_snapshot('abc123')
+        self.assertFalse(result['capabilities'].recording)
+        self.assertEqual(self.writes,0)
+
+    async def test_room_read_rejects_another_native_actor(self):
+        self.room['actorId'] = 'someone-else'
+        with self.assertRaises(talk.TalkError):await talk.room_snapshot('abc123')
+        self.assertEqual(self.writes,0)
+
     async def test_non_moderator_readonly_guest_federated_and_inactive_are_refused(self):
         original = copy.deepcopy(self.room)
         for changes in ({"participantType": 3}, {"readOnly": 1}, {"actorType": "guests"},

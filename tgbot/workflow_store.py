@@ -230,6 +230,8 @@ def initialize() -> None:
     initialize_project_reports()
     from project_summary import initialize as initialize_project_summary
     initialize_project_summary()
+    from conference_workflow import initialize as initialize_conferences
+    initialize_conferences()
 
 
 def _id() -> str:
@@ -801,6 +803,8 @@ def recover_interrupted_materials() -> None:
     recover_checks()
     from project_summary import recover as recover_project_summaries
     recover_project_summaries()
+    from conference_workflow import recover as recover_conferences
+    recover_conferences()
 
 
 def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *, submission_key: str | None = None) -> str:

@@ -101,6 +101,14 @@ async def rooms():
     return {"capabilities": caps, "rooms": [_room(value, caps) for value in result]}
 
 
+async def room_snapshot(token):
+    """Personal read access, including a room after its call has ended."""
+    token = room_token(token)
+    caps = await capabilities()
+    raw = await nc._json("GET", ROOM_API+"/room/"+token, response_limit=128000)
+    return {'server':caps.server,'uid':caps.uid,'room':_room(raw,caps,token), 'capabilities':caps}
+
+
 async def recording_snapshot(token):
     token = room_token(token)
     caps = await capabilities()
