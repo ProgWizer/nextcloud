@@ -24,4 +24,7 @@ COPY backup/Dockerfile backup/Dockerfile
 COPY backup/*.md backup/
 COPY tgbot/*.md tgbot/
 COPY compose.linux-tests.yml ./
+COPY telegram-api/egress/*.py telegram-api/egress/
+COPY telegram-api/egress/*.md telegram-api/egress/
+COPY telegram-api/egress/Dockerfile telegram-api/egress/Dockerfile
 ENTRYPOINT ["python", "-X", "utf8", "/source/scripts/run_linux_tests.py"]

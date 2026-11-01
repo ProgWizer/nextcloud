@@ -1,7 +1,7 @@
 """Select non-secret deployment metadata from Compose's JSON over stdin."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 from urllib.parse import urlparse
@@ -44,7 +44,7 @@ def remote_compose(config, target):
     ca_file = str(environment.get('NEXTCLOUD_CA_FILE', '')).strip()
     if ca_file:
         ca_source = str(environment.get('NEXTCLOUD_CA_PEM', '')).strip()
-        if any(not value.startswith('/') or '..' in Path(value).parts or '\n' in value
+        if any(not value.startswith('/') or '..' in PurePosixPath(value).parts or any(c in value for c in '\n\r\x00')
                for value in (ca_file, ca_source)):
             raise ValueError('Private CA requires absolute container and host PEM paths')
         bot.setdefault('volumes', []).append({'type': 'bind', 'source': ca_source,
@@ -65,6 +65,52 @@ def remote_compose(config, target):
     project = config.get('name', '')
     if not isinstance(project, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project):
         raise ValueError('A valid Compose project name is required')
+
+    # An optional private file enables a derived API image. The relay and NAT
+    # live in this container's own namespace; bot -> Nextcloud stays direct.
+    # Never substitute TELEGRAM_PROXY: that flag affects outgoing webhooks only.
+    proxy_file = str(environment.pop('TELEGRAM_EGRESS_PROXY_FILE', '')).strip()
+    api_build = '0'
+    if proxy_file:
+        if not proxy_file.startswith('/') or '..' in PurePosixPath(proxy_file).parts \
+                or any(c in proxy_file for c in '\n\r\x00'):
+            raise ValueError('Proxy configuration requires an absolute private host file')
+        if api.get('network_mode') or api.get('privileged'):
+            raise ValueError('Proxy transport requires its own unprivileged network namespace')
+        for name in api.get('networks', {}) or {'default': None}:
+            network = config.get('networks', {}).get(name, {}) or {}
+            if network.get('external') or network.get('driver') in {'host', 'macvlan', 'ipvlan'}:
+                raise ValueError('Proxy transport requires a managed bridge network')
+        build = bot.get('build', {})
+        context = build.get('context', '') if isinstance(build, dict) else build
+        if not isinstance(context, str) or not context.startswith('/') \
+                or '..' in PurePosixPath(context).parts or any(c in context for c in '\n\r\x00'):
+            raise ValueError('Proxy build requires an absolute local bot build context')
+        api['build'] = {'context': str(PurePosixPath(context).parent / 'telegram-api' / 'egress')}
+        api['image'] = project + '-telegram-bot-api-proxy'
+        api['pull_policy'] = 'never'
+        api['entrypoint'] = ['python3', '/opt/telegram-egress/egress_runtime.py']
+        api['command'] = ['/docker-entrypoint.sh']
+        api.setdefault('volumes', []).append({'type': 'bind', 'source': proxy_file,
+            'target': '/run/secrets/telegram-egress.json', 'read_only': True,
+            'bind': {'create_host_path': False}})
+        api.setdefault('tmpfs', []).append('/run/telegram-egress:rw,nosuid,nodev,noexec,mode=0700,size=1m')
+        capabilities = api.setdefault('cap_add', [])
+        if 'NET_ADMIN' not in capabilities:capabilities.append('NET_ADMIN')
+        api.setdefault('sysctls', {}).update({'net.ipv6.conf.all.disable_ipv6': '1',
+                                             'net.ipv6.conf.default.disable_ipv6': '1'})
+        api['environment']['TELEGRAM_EGRESS_REQUIRED'] = '1'
+        api['stop_grace_period'] = '60s'
+        services['telegram-egress-check'] = {
+            'image': api['image'], 'pull_policy': 'never', 'profiles': ['prepare'],
+            'entrypoint': ['python3', '/opt/telegram-egress/egress_runtime.py', '--probe'],
+            'volumes': [api['volumes'][-1]], 'read_only': True, 'cap_drop': ['ALL'],
+            # A private bind may belong to the SSH user rather than UID 0.
+            # Only read access to this one read-only file is required.
+            'cap_add': ['DAC_OVERRIDE'],
+            'security_opt': ['no-new-privileges:true'], 'init': True,
+        }
+        api_build = '1'
     model_mounts = [entry for entry in bot.get('volumes', [])
                     if isinstance(entry, dict) and entry.get('target') == '/asr-models']
     if len(model_mounts) != 1 or model_mounts[0].get('type') != 'volume':
@@ -88,7 +134,7 @@ def remote_compose(config, target):
         json.dump(config, stream, separators=(',', ':'))
     values = [config['volumes']['moderation_models']['name'],
               config['services']['moderator']['image'],
-              config['services']['tgbot']['environment']['OLLAMA_MODEL']]
+              config['services']['tgbot']['environment']['OLLAMA_MODEL'], api_build]
     if any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/@-]+', value) for value in values):
         raise ValueError('Invalid deployment identifier')
     return values

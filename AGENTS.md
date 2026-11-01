@@ -1,5 +1,25 @@
 # Инструкции для работы с проектом
 
+## Прокси Local Bot API — 2 ноября 2026
+
+Добавлен явный TELEGRAM_EGRESS_PROXY_FILE для deploy-existing-nextcloud.sh:
+private JSON 600 вне Git, read-only mount только API и его probe. Производный
+образ telegram-api/egress/ использует отдельный непривилегированный TCP relay
+и NAT только собственного namespace. Host/shared/external network запрещены;
+NET_ADMIN добавляется API, IPv6 отключается только там. Бот → Nextcloud остаётся
+прямым. Прокси проверяется до замены API, затем getMe до polling. TELEGRAM_PROXY
+штатного образа относится к webhooks и не заменяет этот транспорт.
+
+Правила: telegram-api/egress/AGENTS.md, инструкция: telegram-api/egress/README.md.
+Настоящие relay/iptables прошли SOCKS5/HTTP CONNECT, авторизацию со спецсимволами,
+TCP half-close, обход частных назначений и отказ без прямого fallback. Прогон
+изолирован, без внешней сети/секретов/рабочих volumes. Compose 5.6.1 проверен.
+Общий Linux suite: 426, 420 прошли, 6 Windows-only пропусков; все четыре
+обязательные Linux-проверки выполнены, backup 24/24. Миграция копии SQLite 13→36,
+старые столбцы/строки сохранены. evidence/telegram-egress-linux-20261102.json в docs.
+Переданный пользователем прокси пока не отвечает; в live режим не включён,
+Telegram не работает. Не считать синтетический тест приёмкой провайдера.
+
 ## Целевой Nextcloud и Linux-проверка — 20 октября 2026, после Cisco
 
 Позднее уточнение: текущий Windows-набор — 378 тестов, 374 прошли, 4 требуют Linux. Н07 считать частичным: источник подтверждённого участия ещё не реализован, attendance в отчёте пустой. Строгий текущий учёт локальных реализаций — 12 из 16 активных пунктов; это не доля живой приёмки.

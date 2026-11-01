@@ -1,5 +1,10 @@
 # Развёртывание и диагностика
 
+Для existing-nextcloud установки доступен [прокси Local Bot API](../telegram-api/egress/README.md).
+`TELEGRAM_EGRESS_PROXY_FILE` включает отдельный производный образ и проверку
+прокси до переключения API; файлы состояния/моделей и сеть Nextcloud сохраняются.
+Native-проверка с вымышленными реквизитами: `bash scripts/test-telegram-egress.sh`.
+
 ## Проверка Linux без запуска рабочего бота
 
 На Linux x86_64 с Docker Engine и Compose из корня проекта:

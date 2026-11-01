@@ -1,0 +1,95 @@
+{
+  "date": "2026-11-02",
+  "scope": "Optional Local Bot API proxy; isolated Linux suites and migration of a private read-only DB copy",
+  "network_during_unit_tests": false,
+  "production_database_modified": false,
+  "production_deployed": false,
+  "bot": {
+    "suite": "bot",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "838a0e8651f076533c1c6acceec7598df6cc4a5b4e301d34780cde7932b1acf4",
+    "tests_run": 426,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_asr_timeout_cleans_tree_and_temporary_output_directory",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_crashed_owner_closes_job_and_does_not_leave_descendants",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_descendants_are_terminated_even_after_immediate_worker_exit",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_job_termination_stops_real_child_and_grandchild",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_lock_rejects_second_process_and_is_released_after_owner_dies",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_worker_keeps_system_runtime_but_excludes_credentials",
+        "reason": "Native Windows process checks"
+      }
+    ],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "backup": {
+    "suite": "backup",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "838a0e8651f076533c1c6acceec7598df6cc4a5b4e301d34780cde7932b1acf4",
+    "tests_run": 24,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "migration": {
+    "migration_passed": true,
+    "all_existing_columns_and_rows_preserved": true,
+    "old_table_count": 13,
+    "new_total_table_count": 36,
+    "vault_initialized_in_temporary_directory": true,
+    "live_database_changed": false
+  },
+  "source_archive_sha256": "b008547c4842ea0dc714ace23369367ad1e62c514bb066c3e5a1537e46ad8249",
+  "real_compose": {
+    "compose_version": "5.6.1",
+    "remote_config_valid": true,
+    "literal_dollars_preserved": true,
+    "api_secret_allowlist": true,
+    "proxy_preflight_without_api_state": true,
+    "unreachable_proxy_rejected": true,
+    "private_file_owned_by_nonroot_readable": true,
+    "script_syntax_valid": true,
+    "live_services_changed": false
+  },
+  "native_proxy_fixture": {
+    "socks5": "passed",
+    "http_connect": "passed",
+    "literal_credentials": "passed",
+    "authentication_rejection": "passed",
+    "transparent_tcp": "passed",
+    "no_direct_fallback": "passed",
+    "tcp_half_close": "passed",
+    "private_destination_bypass": "passed",
+    "external_network": false,
+    "live_services_changed": false,
+    "image": "meetingbot-telegram-egress:test-20261102",
+    "source_archive_sha256": "b2772ffe6cda298a4b144252aa2d0cb84bebe06b1efc71229bdd11cedea2f3eb",
+    "scope": "Observed successful scripts/test_telegram_egress_linux.py execution; synthetic credentials only; no provider acceptance"
+  }
+}

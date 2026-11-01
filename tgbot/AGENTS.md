@@ -1,5 +1,17 @@
 # Правила Telegram сервиса
 
+## Необязательный proxy egress — 2 ноября 2026
+
+В existing-nextcloud профиле TELEGRAM_EGRESS_PROXY_FILE содержит только путь
+к private JSON 600 вне Git. deploy-config удаляет переменную из окружения бота;
+реальные реквизиты не передаются ему, ASR preload или API env. Прокси работает
+только в namespace Local Bot API, Nextcloud остаётся прямым. Новый образ и
+правила: ../telegram-api/egress/AGENTS.md. Не использовать TELEGRAM_PROXY для
+TDLib: это штатная настройка webhooks. Выполнены native relay/NAT и настоящий
+Compose 5.6.1. Общий Linux suite 426/420 + 6 Windows-only, backup 24/24;
+копия старой SQLite 13→36 с неизменными прежними строками/столбцами. Live proxy
+не включён: текущий провайдер не отвечает. Не запускать второй poller.
+
 ## Целевой TLS, Talk и проверки Linux — 20 октября
 
 Позднее уточнение: Windows suite 378/374 + 4 Linux-only. Н07 partial до источника подтверждённого участия. Подготовлены compose.remote.yml и remote.profile.env.example для отдельной ВМ бота: raw env, CA read-only, отдельные API credentials, preload без секретов бота и изолированный рабочий moderator. config проверен, Linux-сборка/запуск ещё нет; сериализованный config не использовать как env.

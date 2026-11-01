@@ -11,7 +11,13 @@
 
 Переменные: tgbot/.env: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_API_BASE; .env: TELEGRAM_API_CONTAINER, TELEGRAM_API_CPUS, TELEGRAM_API_MEMORY. Заполняйте шаблоны непосредственно на сервере.
 
-telegram-bot-api:8081 внутри ботской сети; исходящий HTTPS к Telegram. API пишет volume telegram_bot_api_data, бот читает. [Схема взаимодействия](../docs/NETWORKING.md).
+telegram-bot-api:8081 внутри ботской сети; исходящий TCP к Telegram, включая
+соединения TDLib. API пишет volume telegram_bot_api_data, бот читает.
+[Схема взаимодействия](../docs/NETWORKING.md).
+
+Для отдельной ВМ с существующим Nextcloud и закрытым прямым доступом к Telegram
+подготовлен [необязательный режим SOCKS5/HTTP CONNECT](egress/README.md).
+Он использует `scripts/deploy-existing-nextcloud.sh`; сеть ВМ не перенастраивает.
 
 ## Пошаговый запуск
 

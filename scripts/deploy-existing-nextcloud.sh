@@ -25,8 +25,7 @@ done
 
 case "$MODE" in
   check)
-    echo "Compose бота корректен. Nextcloud подключается по NEXTCLOUD_BASE_URL; доступность проверяется при up."
-    exit 0
+    # Validate the transformed remote config below as well.
     ;;
   status)
     "${BOT_SOURCE[@]}" ps
@@ -61,12 +60,17 @@ PARAMS="$("${BOT_SOURCE[@]}" config --format json | docker run --rm -i --network
   -v "$LOCK:/output" --user "$(id -u):$(id -g)" \
   python:3.12-slim python /deploy-config.py remote-compose /output/remote-compose.json)"
 mapfile -t VALUES <<< "$PARAMS"
-[[ "${#VALUES[@]}" -eq 3 ]] || { echo "Некорректные параметры развёртывания." >&2; exit 1; }
+[[ "${#VALUES[@]}" -eq 4 && "${VALUES[3]}" =~ ^[01]$ ]] || { echo "Некорректные параметры развёртывания." >&2; exit 1; }
 MODEL_VOLUME="${VALUES[0]}"
 MODERATOR_IMAGE="${VALUES[1]}"
 MODERATOR_MODEL="${VALUES[2]}"
+API_BUILD="${VALUES[3]}"
 BOT=(docker compose --project-directory "$ROOT_DIR/tgbot" -f "$LOCK/remote-compose.json")
 "${BOT[@]}" config --quiet
+if [[ "$MODE" == check ]]; then
+  echo "Удалённая конфигурация корректна. Доступность Nextcloud и Telegram проверяется при up."
+  exit 0
+fi
 
 mkdir -p -m 700 "$ROOT_DIR/backups/system"
 exec {STATE_LOCK}>"$ROOT_DIR/backups/system/.lock"
@@ -78,7 +82,15 @@ fi
 
 # Fetch only the public Qwen weights into the persistent local model volume.
 # Meeting content is never passed to this one-off provisioning container.
-"${BOT[@]}" pull telegram-bot-api moderator
+if [[ "$API_BUILD" == 1 ]]; then
+  "${BOT[@]}" pull moderator
+  "${BOT[@]}" build telegram-bot-api
+  # Probe through the proxy before replacing any working API container. This
+  # helper receives only the proxy file, no API state or service credentials.
+  "${BOT[@]}" run --rm --no-deps telegram-egress-check
+else
+  "${BOT[@]}" pull telegram-bot-api moderator
+fi
 if ! docker run --rm --network none -v "$MODEL_VOLUME:/root/.ollama" \
     -e OLLAMA_NO_CLOUD=1 -e MODEL="$MODERATOR_MODEL" --entrypoint sh "$MODERATOR_IMAGE" -c \
     'ollama serve >/dev/null 2>&1 & server=$!; trap "kill $server" EXIT; for n in 1 2 3 4 5; do ollama show "$MODEL" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'; then

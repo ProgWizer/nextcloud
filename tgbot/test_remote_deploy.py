@@ -15,7 +15,8 @@ spec.loader.exec_module(deploy)
 class RemoteDeployTests(unittest.TestCase):
     def config(self):
         return {'name': 'meeting-test', 'services': {
-            'tgbot': {'environment': {'NEXTCLOUD_BASE_URL': 'https://nextcloud.test',
+            'tgbot': {'build': {'context': '/srv/meetingbot/tgbot'},
+                      'environment': {'NEXTCLOUD_BASE_URL': 'https://nextcloud.test',
                                       'NEXTCLOUD_CA_FILE': '/etc/meetingbot-ca/nextcloud.pem',
                                       'NEXTCLOUD_CA_PEM': '/srv/private/nextcloud.pem',
                                       'NEXTCLOUD_PASSWORD': 'synthetic$$literal$$#value',
@@ -44,7 +45,7 @@ class RemoteDeployTests(unittest.TestCase):
 
     def test_verified_ca_is_readonly_and_no_local_nextcloud_is_required(self):
         metadata, result = self.render(self.config())
-        self.assertEqual(metadata, ['existing_model_volume', 'ollama/ollama:0.34.2', 'qwen3.5:4b-q4_K_M'])
+        self.assertEqual(metadata, ['existing_model_volume', 'ollama/ollama:0.34.2', 'qwen3.5:4b-q4_K_M','0'])
         self.assertNotIn('nextcloud', result['networks'])
         self.assertNotIn('nextcloud', result['services']['tgbot']['networks'])
         mount = next(v for v in result['services']['tgbot']['volumes'] if v['type'] == 'bind')
@@ -90,6 +91,56 @@ class RemoteDeployTests(unittest.TestCase):
             else:value['services']['tgbot']['volumes'] = []
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.render(value)
+
+    def test_explicit_proxy_is_api_only_with_private_mount_and_no_state_in_probe(self):
+        value = self.config()
+        value['services']['tgbot']['environment']['TELEGRAM_EGRESS_PROXY_FILE'] = '/srv/private/proxy.json'
+        value['services']['telegram-bot-api']['volumes'] = [
+            {'type':'volume','source':'telegram_bot_api_data','target':'/var/lib/telegram-bot-api'}]
+        metadata, result = self.render(value)
+        self.assertEqual(metadata[-1],'1')
+        bot = result['services']['tgbot']
+        api = result['services']['telegram-bot-api']
+        self.assertNotIn('TELEGRAM_EGRESS_PROXY_FILE',bot['environment'])
+        self.assertNotIn('cap_add',bot)
+        self.assertNotIn('sysctls',bot)
+        self.assertEqual(api['build']['context'],'/srv/meetingbot/telegram-api/egress')
+        self.assertEqual(api['cap_add'],['NET_ADMIN'])
+        self.assertEqual(api['sysctls']['net.ipv6.conf.all.disable_ipv6'],'1')
+        self.assertEqual(api['volumes'][0]['source'],'telegram_bot_api_data')
+        secret = api['volumes'][-1]
+        self.assertEqual(secret['target'],'/run/secrets/telegram-egress.json')
+        self.assertTrue(secret['read_only'])
+        self.assertFalse(secret['bind']['create_host_path'])
+        self.assertEqual(set(api['environment']),{'TELEGRAM_API_ID','TELEGRAM_API_HASH','TELEGRAM_LOCAL','TELEGRAM_EGRESS_REQUIRED'})
+        probe = result['services']['telegram-egress-check']
+        self.assertEqual(probe['volumes'],[secret])
+        self.assertEqual(probe['cap_drop'],['ALL'])
+        self.assertNotIn('environment',probe)
+        self.assertEqual(probe['cap_add'],['DAC_OVERRIDE'])
+        self.assertNotIn('TELEGRAM_EGRESS_PROXY_FILE',result['services']['asr-preload']['environment'])
+
+    def test_direct_api_keeps_image_and_does_not_gain_proxy_privileges(self):
+        value = self.config()
+        value['services']['telegram-bot-api']['image'] = 'aiogram/telegram-bot-api:10.3'
+        _, result = self.render(value)
+        api = result['services']['telegram-bot-api']
+        self.assertEqual(api['image'],'aiogram/telegram-bot-api:10.3')
+        self.assertNotIn('cap_add',api)
+        self.assertNotIn('telegram-egress-check',result['services'])
+
+    def test_proxy_rejects_host_shared_or_external_networks_and_unsafe_paths(self):
+        for change in ({'network_mode':'host'},{'network_mode':'service:other'},
+                       {'privileged':True},{'networks':{'external':None}}):
+            value = self.config()
+            value['services']['tgbot']['environment']['TELEGRAM_EGRESS_PROXY_FILE'] = '/srv/private/proxy.json'
+            value['services']['telegram-bot-api'].update(change)
+            value['networks']['external'] = {'external':True}
+            with self.subTest(change=change),self.assertRaises(ValueError):self.render(value)
+        for path in ('proxy.json','/srv/../proxy.json','/srv/proxy\n.json'):
+            value = self.config()
+            value['services']['tgbot']['environment']['TELEGRAM_EGRESS_PROXY_FILE'] = path
+            with self.subTest(path=path),self.assertRaises(ValueError):self.render(value)
 
 
 if __name__ == '__main__':

@@ -22,7 +22,7 @@ REQUIRED = {
 
 def source_hash():
     digest = hashlib.sha256()
-    files = sorted(path for folder in ("tgbot", "backup", "scripts") for path in (ROOT/folder).rglob("*")
+    files = sorted(path for folder in ("tgbot", "backup", "scripts", "telegram-api/egress") for path in (ROOT/folder).rglob("*")
                    if path.is_file() and (path.suffix in {".py", ".sh", ".txt", ".md"} or path.name.startswith("Dockerfile")))
     for path in files:
         digest.update(path.relative_to(ROOT).as_posix().encode()+b"\0"+path.read_bytes()+b"\0")

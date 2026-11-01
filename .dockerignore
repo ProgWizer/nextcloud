@@ -13,3 +13,8 @@
 !scripts/*.sh
 !scripts/Dockerfile*
 !compose.linux-tests.yml
+!telegram-api/
+!telegram-api/egress/
+!telegram-api/egress/*.py
+!telegram-api/egress/*.md
+!telegram-api/egress/Dockerfile
