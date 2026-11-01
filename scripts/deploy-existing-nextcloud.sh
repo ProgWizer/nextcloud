@@ -88,6 +88,7 @@ if ! docker run --rm --network none -v "$MODEL_VOLUME:/root/.ollama" \
 fi
 
 "${BOT[@]}" build tgbot
+"${BOT[@]}" run --rm --no-deps --entrypoint python tgbot nextcloud_preflight.py
 "${BOT[@]}" run --rm --no-deps -e HF_HUB_OFFLINE=0 --entrypoint python tgbot preload_asr.py
 "${BOT[@]}" up -d --wait --wait-timeout 300 moderator telegram-bot-api
 "${BOT[@]}" up -d --no-deps --wait --wait-timeout 360 tgbot

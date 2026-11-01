@@ -39,6 +39,27 @@ def remote_compose(config, target):
         bot['networks'] = [name for name in networks if name != 'nextcloud']
     config.get('networks', {}).pop('nextcloud', None)
 
+    # Host-side path is explicit; a missing certificate must never become a
+    # directory or disable certificate/hostname verification.
+    ca_file = str(environment.get('NEXTCLOUD_CA_FILE', '')).strip()
+    if ca_file:
+        ca_source = str(environment.get('NEXTCLOUD_CA_PEM', '')).strip()
+        if any(not value.startswith('/') or '..' in Path(value).parts or '\n' in value
+               for value in (ca_file, ca_source)):
+            raise ValueError('Private CA requires absolute container and host PEM paths')
+        bot.setdefault('volumes', []).append({'type': 'bind', 'source': ca_source,
+                                              'target': ca_file, 'read_only': True,
+                                              'bind': {'create_host_path': False}})
+    environment.pop('NEXTCLOUD_CA_PEM', None)
+
+    # The local Telegram API server needs its own API credentials only.
+    api = services.get('telegram-bot-api', {})
+    allowed_api = {'TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_LOCAL',
+                   'TELEGRAM_HTTP_PORT', 'TELEGRAM_VERBOSITY', 'TELEGRAM_MAX_WEBHOOK_CONNECTIONS'}
+    api['environment'] = {key: value for key, value in api.get('environment', {}).items()
+                          if key in allowed_api}
+    api.pop('env_file', None)
+
     target = Path(target)
     if target.name != 'remote-compose.json' or target.parent != Path('/output'):
         raise ValueError('Invalid remote Compose destination')

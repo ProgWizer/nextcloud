@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import quote, urljoin, urlparse
 
 import aiohttp
+from nextcloud_transport import tls_options
 
 
 class NextcloudError(RuntimeError):
@@ -75,7 +76,8 @@ async def _request(
     headers.update(extra_headers or {})
     timeout = aiohttp.ClientTimeout(total=35, connect=10)
     async with aiohttp.ClientSession(timeout=timeout, auth=aiohttp.BasicAuth(user, password)) as session:
-        async with session.request(method, url, json=json_data, data=data, headers=headers) as response:
+        async with session.request(method, url, json=json_data, data=data, headers=headers,
+                                   allow_redirects=False, **tls_options()) as response:
             payload = await response.read()
             if response.status not in expected:
                 # The response body can contain private server data; never echo it.

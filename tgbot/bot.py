@@ -23,6 +23,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 import nextcloud_objects as nc
+from nextcloud_transport import tls_options
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
 from transcription import TranscriptionSettings, load_transcription_model
 from asr_process import ASRProcess,transcribe_managed as transcribe_file,worker_environment
@@ -187,7 +188,8 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     auth_header = aiohttp.encode_basic_auth(username, password)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header}) as response:
+        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header},
+                                   allow_redirects=False, **tls_options()) as response:
             if response.status not in {201, 405}:
                 raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
         content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
@@ -196,6 +198,7 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
                 file_url,
                 data=stream,
                 headers={"Authorization": auth_header, "Content-Type": content_type},
+                allow_redirects=False, **tls_options(),
             ) as response:
                 if response.status not in {200, 201, 204}:
                     raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
@@ -218,7 +221,7 @@ async def download_from_nextcloud_recording(remote_name: str, destination: Path)
     headers = {"Authorization": aiohttp.encode_basic_auth(username, password)}
     written = 0
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, headers=headers) as response:
+        async with session.get(url, headers=headers, allow_redirects=False, **tls_options()) as response:
             if response.status != 200:
                 raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
             with destination.open("wb") as stream:

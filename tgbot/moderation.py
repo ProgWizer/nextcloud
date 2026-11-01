@@ -10,6 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
+from nextcloud_transport import tls_options
 
 MAX_POLICY_BYTES = 20_000
 CHUNK_CHAR_LIMIT = 7_000
@@ -97,7 +98,7 @@ async def fetch_policy() -> str:
     timeout = aiohttp.ClientTimeout(total=30)
     headers = {"Authorization": aiohttp.encode_basic_auth(username, password)}
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, headers=headers) as response:
+        async with session.get(url, headers=headers, allow_redirects=False, **tls_options()) as response:
             if response.status != 200:
                 raise RuntimeError(f"Moderation policy retrieval failed with HTTP {response.status}")
             content = await response.content.read(MAX_POLICY_BYTES + 1)

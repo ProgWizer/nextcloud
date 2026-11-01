@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -39,7 +40,29 @@ def _check_nextcloud() -> None:
         public.port
     except ValueError as exc:
         raise RuntimeError from exc
-    result = _get_json(base + "/status.php")
+    import aiohttp
+    from nextcloud_transport import tls_options
+
+    async def status():
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8, connect=5)) as session:
+                async with session.get(base + "/status.php", allow_redirects=False,
+                                       **tls_options()) as response:
+                    if response.status != 200:
+                        raise RuntimeError
+                    chunks, size = [], 0
+                    async for chunk in response.content.iter_chunked(8192):
+                        size += len(chunk)
+                        if size > 65536:
+                            raise RuntimeError
+                        chunks.append(chunk)
+                    return json.loads(b"".join(chunks))
+        except aiohttp.ClientError:
+            raise RuntimeError from None
+
+    result = asyncio.run(status())
+    if not isinstance(result, dict):
+        raise RuntimeError
     if not result.get("installed") or result.get("maintenance"):
         raise RuntimeError
 
