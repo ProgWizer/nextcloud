@@ -12,7 +12,8 @@ services:
     cap_drop:
       - ALL
     tmpfs:
-      - /tmp:size=1g,mode=1777
+      # Process fixtures execute synthetic ffprobe/worker scripts in /tmp.
+      - /tmp:rw,exec,size=1g,mode=1777
     volumes:
       - type: bind
         source: ${LINUX_TEST_RESULTS:?Use scripts/test-linux.sh to create a private result directory}

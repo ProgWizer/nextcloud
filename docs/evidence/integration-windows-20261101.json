@@ -1,0 +1,28 @@
+{
+  "tests_run": 385,
+  "errors": 0,
+  "failures": 0,
+  "skipped": [
+    {
+      "test": "test_media_limits.ASRGroupTests.test_close_during_processing_stops_whole_group_and_frees_temp_space",
+      "reason": "Production process-group checks require Linux"
+    },
+    {
+      "test": "test_media_limits.ASRGroupTests.test_timeout_stops_asr_grandchild_and_removes_decoded_audio",
+      "reason": "Production process-group checks require Linux"
+    },
+    {
+      "test": "test_media_limits.ProbeCleanupTests.test_real_hung_probe_is_gone_after_timeout",
+      "reason": "Real probe cleanup requires Linux"
+    },
+    {
+      "test": "test_telegram_receipts.ReceiptTests.test_killed_polling_process_recovers_committed_input",
+      "reason": "Actual SIGKILL recovery requires production Linux"
+    }
+  ],
+  "successful": true,
+  "source": "tgbot",
+  "environment": "Windows Python 3.12; real FFmpeg binary resolved by audit runner",
+  "date": "2026-11-01",
+  "passed": 381
+}
