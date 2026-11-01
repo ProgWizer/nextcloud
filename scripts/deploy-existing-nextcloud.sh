@@ -89,7 +89,7 @@ fi
 
 "${BOT[@]}" build tgbot
 "${BOT[@]}" run --rm --no-deps --entrypoint python tgbot nextcloud_preflight.py
-"${BOT[@]}" run --rm --no-deps -e HF_HUB_OFFLINE=0 --entrypoint python tgbot preload_asr.py
+"${BOT[@]}" run --rm --no-deps asr-preload
 "${BOT[@]}" up -d --wait --wait-timeout 300 moderator telegram-bot-api
 "${BOT[@]}" run --rm --no-deps --entrypoint python tgbot telegram_preflight.py || {
   echo "Local Bot API не отвечает: проверьте исходящий доступ ВМ к Telegram и параметры прокси/VPN." >&2

@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-01",
+  "compose_config_valid": true,
+  "source": "synthetic environment; isolated Compose project",
+  "production_changed": false,
+  "literal_password_roundtrip": true,
+  "preload_no_service_keys": true,
+  "preload_no_state_or_vault": true
+}

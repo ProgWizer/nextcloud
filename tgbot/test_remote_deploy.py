@@ -14,13 +14,16 @@ spec.loader.exec_module(deploy)
 
 class RemoteDeployTests(unittest.TestCase):
     def config(self):
-        return {'services': {
+        return {'name': 'meeting-test', 'services': {
             'tgbot': {'environment': {'NEXTCLOUD_BASE_URL': 'https://nextcloud.test',
                                       'NEXTCLOUD_CA_FILE': '/etc/meetingbot-ca/nextcloud.pem',
                                       'NEXTCLOUD_CA_PEM': '/srv/private/nextcloud.pem',
                                       'NEXTCLOUD_PASSWORD': 'synthetic$$literal$$#value',
                                       'OLLAMA_MODEL': 'qwen3.5:4b-q4_K_M'},
-                       'networks': {'default': None, 'nextcloud': None, 'moderation': None}},
+                       'networks': {'default': None, 'nextcloud': None, 'moderation': None},
+                       'volumes': [{'type': 'volume', 'source': 'gigaam_models', 'target': '/asr-models'},
+                                   {'type': 'volume', 'source': 'review_state', 'target': '/state'},
+                                   {'type': 'volume', 'source': 'identity_secrets', 'target': '/identity-secrets'}]},
             'moderator': {'image': 'ollama/ollama:0.34.2'},
             'telegram-bot-api': {'environment': {'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'synthetic-hash',
                                                  'TELEGRAM_LOCAL': '1', 'BOT_TOKEN': 'synthetic-token',
@@ -44,7 +47,7 @@ class RemoteDeployTests(unittest.TestCase):
         self.assertEqual(metadata, ['existing_model_volume', 'ollama/ollama:0.34.2', 'qwen3.5:4b-q4_K_M'])
         self.assertNotIn('nextcloud', result['networks'])
         self.assertNotIn('nextcloud', result['services']['tgbot']['networks'])
-        mount = result['services']['tgbot']['volumes'][0]
+        mount = next(v for v in result['services']['tgbot']['volumes'] if v['type'] == 'bind')
         self.assertEqual(mount['source'], '/srv/private/nextcloud.pem')
         self.assertEqual(mount['target'], '/etc/meetingbot-ca/nextcloud.pem')
         self.assertTrue(mount['read_only'])
@@ -65,6 +68,27 @@ class RemoteDeployTests(unittest.TestCase):
             value = self.config()
             value['services']['tgbot']['environment']['NEXTCLOUD_CA_PEM'] = host_path
             with self.subTest(host_path=host_path), self.assertRaises(ValueError):
+                self.render(value)
+
+    def test_model_provisioning_does_not_receive_secrets_state_or_identity_key(self):
+        value = self.config()
+        value['services']['tgbot']['environment'].update(BOT_TOKEN='synthetic-token',
+            OPENAI_API_KEY='synthetic-key', ASR_MODEL_DIR='/asr-models', HF_HOME='/asr-models/cache')
+        _, result = self.render(value)
+        preload = result['services']['asr-preload']
+        self.assertEqual(preload['image'], 'meeting-test-tgbot')
+        self.assertEqual(preload['entrypoint'], ['python', '/app/preload_asr.py'])
+        self.assertEqual(preload['volumes'], [{'type': 'volume', 'source': 'gigaam_models', 'target': '/asr-models'}])
+        self.assertEqual(preload['environment'], {'ASR_MODEL_DIR': '/asr-models', 'HF_HOME': '/asr-models/cache', 'HF_HUB_OFFLINE': '0'})
+        self.assertNotIn('env_file', preload)
+        self.assertNotIn('depends_on', preload)
+
+    def test_missing_model_volume_or_project_name_stops_before_provisioning(self):
+        for field in ('project', 'models'):
+            value = self.config()
+            if field == 'project':value.pop('name')
+            else:value['services']['tgbot']['volumes'] = []
+            with self.subTest(field=field), self.assertRaises(ValueError):
                 self.render(value)
 
 

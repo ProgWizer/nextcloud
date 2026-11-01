@@ -60,6 +60,27 @@ def remote_compose(config, target):
                           if key in allowed_api}
     api.pop('env_file', None)
 
+    # Model provisioning has a separate environment and only the public-weight
+    # volume. It must not inherit bot/API keys, state or the identity vault.
+    project = config.get('name', '')
+    if not isinstance(project, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project):
+        raise ValueError('A valid Compose project name is required')
+    model_mounts = [entry for entry in bot.get('volumes', [])
+                    if isinstance(entry, dict) and entry.get('target') == '/asr-models']
+    if len(model_mounts) != 1 or model_mounts[0].get('type') != 'volume':
+        raise ValueError('Exactly one ASR model volume is required')
+    allowed_model = {'ASR_MODEL', 'ASR_MODEL_DIR', 'ASR_CPU_THREADS', 'ASR_MAX_SPEECH_SECONDS',
+                     'ASR_VAD_MIN_SILENCE_MS', 'OMP_NUM_THREADS', 'HF_HOME', 'XDG_CACHE_HOME'}
+    model_env = {key: value for key, value in environment.items() if key in allowed_model}
+    model_env['HF_HUB_OFFLINE'] = '0'
+    services['asr-preload'] = {
+        'image': bot.get('image') or project+'-tgbot',
+        'entrypoint': ['python', '/app/preload_asr.py'], 'profiles': ['prepare'],
+        'environment': model_env, 'volumes': model_mounts,
+        'init': True, 'read_only': True, 'tmpfs': ['/tmp:size=256m'],
+        'security_opt': ['no-new-privileges:true'], 'cap_drop': ['ALL'],
+    }
+
     target = Path(target)
     if target.name != 'remote-compose.json' or target.parent != Path('/output'):
         raise ValueError('Invalid remote Compose destination')
