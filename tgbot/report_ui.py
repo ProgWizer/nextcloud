@@ -9,6 +9,7 @@ import history_ui
 import material_ui as ui
 import project_history as history
 import project_reports as reports
+import conference_attendance as attendance
 
 router = Router(name="project_reports")
 OFFICE, EMPLOYEE = "Отчёт проектного офиса", "Отчёт по сотруднику"
@@ -34,7 +35,16 @@ def parse(text):
 async def people(value):
     snapshot = await reports.snapshot(value.get("board"))
     changes = await history.collect(value["first"], value["last"], board=value.get("board"))
-    return await reports.participants(snapshot, changes["events"])
+    selected = {int(board['id']) for board in snapshot['boards']}
+    if value.get('direction') is not None:
+        labels = reports.directions()
+        selected = {bid for bid in selected if labels.get(bid)==value['direction']}
+    observed = await attendance.collect(value['first'],value['last'],selected)
+    members,warnings = await reports.participants(snapshot,changes['events'])
+    observed['entries'],notes = await attendance.revalidate(observed['entries'])
+    known = {person['uid']:person for person in members}
+    for entry in observed['entries']:known.setdefault(entry['uid'],{'uid':entry['uid'],'name':entry['uid']})
+    return sorted(known.values(),key=lambda value:(value['name'],value['uid'])),warnings+observed['warnings']+notes
 
 
 async def choose_person(message, user, page=0):

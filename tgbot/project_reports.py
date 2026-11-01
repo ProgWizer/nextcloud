@@ -6,6 +6,7 @@ import json
 import time
 
 import identity
+import conference_attendance as attendance
 import nextcloud_objects as nc
 import project_history as history
 import task_control
@@ -117,7 +118,7 @@ async def snapshot(board_id=None):
             "version": fingerprint([(row["board"]["id"], row["stack"]["id"], row["card"]) for row in rows])}
 
 
-async def participants(snapshot, events=()):
+async def participants(snapshot, events=(), attendance_entries=()):
     """Exact account IDs from accessible boards, native roles or visible activity."""
     people, warnings = {}, []
     sem = asyncio.Semaphore(4)
@@ -138,6 +139,8 @@ async def participants(snapshot, events=()):
     for event in events:
         if event["actor_uid"]:
             people.setdefault(event["actor_uid"], {"uid": event["actor_uid"], "name": event["actor_uid"]})
+    for observation in attendance_entries:
+        people.setdefault(observation['uid'],{'uid':observation['uid'],'name':observation['uid']})
     return sorted(people.values(), key=lambda person: (person["name"], person["uid"])), warnings
 
 
@@ -161,15 +164,14 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     owner = history.context()
     current = await snapshot(board)
     changes = await history.collect(first, last, board=board)
-    people, people_notes = await participants(current, changes["events"])
-    if employee is not None and employee not in {person["uid"] for person in people}:
-        raise ValueError("Аккаунт сотрудника не подтверждён доступными участниками, ролями или историей за период.")
     labels = directions()
     selected = {int(entry["id"]) for entry in current["boards"]}
     if direction is not None:
         selected = {ident for ident in selected if labels.get(ident) == direction}
         if not selected:
             raise ValueError("В этом направлении нет доступных досок. Проверьте настройку направления.")
+    observed = await attendance.collect(first,last,selected) if employee is not None else {'entries':[],'warnings':[],'status':''}
+    people, people_notes = await participants(current, changes['events'])
     rows = [row for row in current["tasks"] if int(row["board"]["id"]) in selected and
             (employee is None or related(row, employee))]
     events = [event for event in changes["events"] if
@@ -184,10 +186,16 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     if after["version"] != current["version"] or fingerprint(after["boards"]) != fingerprint(current["boards"]):
         raise ValueError("Карточки или права изменились при сборе отчёта. Повторите запрос.")
     events, history_notes = await history.revalidate(events)
+    observed['entries'],attendance_notes = await attendance.revalidate(observed['entries'])
+    known = {person['uid']:person for person in people}
+    for entry in observed['entries']:known.setdefault(entry['uid'],{'uid':entry['uid'],'name':entry['uid']})
+    people = sorted(known.values(),key=lambda value:(value['name'],value['uid']))
+    if employee is not None and employee not in known:
+        raise ValueError('Аккаунт сотрудника не подтверждён доступными участниками, ролями, историей или наблюдениями Talk за период.')
     await identity.validate_current()
     if history.context() != owner:
         raise ValueError("Личное подключение изменилось. Повторите запрос.")
-    notes = current["warnings"]+after["warnings"]+people_notes+changes["warnings"]+history_notes
+    notes = current["warnings"]+after["warnings"]+people_notes+changes["warnings"]+history_notes+observed['warnings']+attendance_notes
     notes += ["Срез задач показывает состояние на момент запроса и не восстанавливает назначения и статусы на прошлую дату.",
               "В результаты периода входят только завершения с подтверждённой датой в текущем источнике.",
               "Нерешённые вопросы вне карточек и неподтверждённое участие во встречах в выводах не восстанавливаются."]
@@ -203,7 +211,8 @@ async def build(first, last, *, board=None, employee=None, direction=None):
             "as_of": int(time.time()), "results": results, "open": open_tasks, "unassigned": unassigned,
             "events": events, "people": people, "boards": [entry for entry in current["boards"] if int(entry["id"]) in selected],
             "directions": labels, "warnings": list(dict.fromkeys(notes)), "history_since": changes["observed_since"],
-            "attendance": [], "attendance_status": "Нет подключённого подтверждённого источника участия во встречах."}
+            "attendance": [entry for entry in observed['entries'] if entry['uid']==employee],
+            "attendance_status": observed['status']}
 
 
 def render(report):
@@ -254,6 +263,15 @@ def render(report):
                   f'{source(resource["title"], resource["url"])} {event["subject"][:1000]}']
     if report["employee"]:
         lines += ["", "Подтверждённое участие во встречах", report["attendance_status"]]
+        for entry in report['attendance']:
+            first = datetime.fromtimestamp(entry['first_seen'],timezone.utc).isoformat(timespec='seconds')
+            last = datetime.fromtimestamp(entry['last_seen'],timezone.utc).isoformat(timespec='seconds')
+            call = datetime.fromtimestamp(entry['call_start'],timezone.utc).isoformat(timespec='seconds')
+            lines += [f'{entry["room_title"]} · проект: {entry["board_title"]} '
+                      f'{source("Talk: "+entry["room_title"],entry["url"])}\n'
+                      f'  Звонок начался: {call}; подтверждённых наблюдений: {entry["samples"]}.\n'
+                      f'  Первое наблюдение в периоде: {first}; последнее: {last}. '
+                      'Непрерывность и длительность участия не установлены.']
     lines += ["", "Неполнота данных", *report["warnings"]]
     if report["history_since"]:
         lines.append("Начало наблюдений: "+datetime.fromtimestamp(report["history_since"], timezone.utc).isoformat(timespec="seconds"))

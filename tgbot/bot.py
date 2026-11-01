@@ -40,6 +40,8 @@ import history_ui
 import report_ui
 import project_ui
 import conference_ui
+import conference_attendance
+import attendance_ui
 import wiki_answers
 from intake import register
 from telegram_receipts import DurableDispatcher
@@ -351,10 +353,11 @@ async def run() -> None:
     dispatcher.include_router(report_ui.router)
     dispatcher.include_router(project_ui.router)
     dispatcher.include_router(conference_ui.router)
+    dispatcher.include_router(attendance_ui.router)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
-    worker_task = polling_task = identity_task = None
+    worker_task = polling_task = identity_task = attendance_task = None
     try:
         await bot.set_my_commands(
             [
@@ -375,7 +378,7 @@ async def run() -> None:
                 BotCommand(command="report", description="Отчёт проектного офиса"),
                 BotCommand(command="employee", description="Отчёт по сотруднику"),
                 BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
-                BotCommand(command="conference", description="Комнаты и запись Talk"),
+                BotCommand(command="conference", description="Комнаты, запись и учёт участия Talk"),
                 BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
                 BotCommand(command="drafts", description="Мои предложения на проверку"),
                 BotCommand(command="cancel", description="Отменить редактирование"),
@@ -383,13 +386,14 @@ async def run() -> None:
         )
         worker_task = asyncio.create_task(serve_media_jobs(bot))
         identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
+        attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))
         await dispatcher.resume_received(bot)
         polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        done, _ = await asyncio.wait({worker_task,polling_task,identity_task},return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({worker_task,polling_task,identity_task,attendance_task},return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             await task
     finally:
-        tasks = [task for task in (worker_task,polling_task,identity_task) if task is not None]
+        tasks = [task for task in (worker_task,polling_task,identity_task,attendance_task) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)

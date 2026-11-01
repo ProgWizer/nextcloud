@@ -141,6 +141,10 @@ async def action_callback(query: CallbackQuery) -> None:
             from conference_ui import confirm
             await confirm(query, claimed, parts[2])
             return
+        if claimed['kind'] == 'conference_attendance':
+            from attendance_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
         if claimed['kind'] not in {'task_control', 'task_roles', 'edit', 'delete'}:
             store.finish_object_action(parts[2], 'cancelled')
             await query.message.answer('Действие больше не поддерживается. Откройте объект заново.')

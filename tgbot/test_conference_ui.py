@@ -19,7 +19,7 @@ from test_phone_flow import SyntheticSession
 import workflow_store as store
 
 
-class ConferenceUITests(ConferenceFixture, unittest.IsolatedAsyncioTestCase):
+class ConferenceUIFixture(ConferenceFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         env = patch.dict(os.environ,{'ALLOWED_TELEGRAM_USER_IDS':'101,202',
@@ -67,6 +67,7 @@ class ConferenceUITests(ConferenceFixture, unittest.IsolatedAsyncioTestCase):
         await self.send(button=self.button('cf:preview:'))
         return self.button('o:confirm:')
 
+class ConferenceUITests(ConferenceUIFixture, unittest.IsolatedAsyncioTestCase):
     async def test_full_native_route_start_stop_and_repeated_confirmations(self):
         callback = await self.preview()
         self.assertIn('Запустить запись Talk?',self.session.calls[-1].text)

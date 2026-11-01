@@ -25,6 +25,7 @@ PHASES = {'requesting_start':'Отправляю запрос запуска', '
 
 def navigation():
     return [[ui.button('Комнаты Talk','cf:rooms:0'),ui.button('Мои записи Talk','cf:runs:0')],
+            [ui.button('Учёт участия','aw:list:0')],
             [ui.button(ui.HOME,'m:home')]]
 
 
@@ -68,6 +69,8 @@ async def room(message, user, token):
     value = current['room']
     text = value['title']+'\n'+('Звонок активен.' if value['has_call'] else 'Активного звонка нет.')
     rows = [[InlineKeyboardButton(text='Открыть Talk',url=nc._public_url('/call/'+value['token']))]]
+    if value['has_call'] and value['call_start']>0:
+        rows.append([ui.button('Включить учёт участия',f'aw:boards:{token}:0')])
     if not current['capabilities'].recording:
         text += '\nЗапись на сервере не настроена.'
     elif not value['moderator'] or value['read_only']:
