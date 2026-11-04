@@ -10,10 +10,12 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 import conference_ui as app
+import conference_import as imports
 import conference_workflow as flow
 from identity_ui import IdentityMiddleware
 import object_actions
 import talk_api as talk
+import talk_recording_files as files
 from test_conference_workflow import ConferenceFixture
 from test_phone_flow import SyntheticSession
 import workflow_store as store
@@ -68,6 +70,43 @@ class ConferenceUIFixture(ConferenceFixture):
         return self.button('o:confirm:')
 
 class ConferenceUITests(ConferenceUIFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_stored_talk_file_reaches_the_durable_media_queue_once(self):
+        result, _, _ = await self.start_run()
+        ident = result['run_id']
+        staged = await flow.stage_stop(101, ident)
+        token = staged['token']
+        await flow.execute(101, store.claim_object_action(token, 101), token)
+        metadata = {'file_id': 73, 'name': 'recording.ogg', 'size': 4096,
+                    'etag': '"recording-v1"', 'path': '/remote.php/dav/files/alice/recording.ogg'}
+        notice = {'notice_id': 11, 'file_id': 73, 'name': 'recording.ogg',
+                  'published_at': int(datetime.now(timezone.utc).timestamp())}
+        self.install(files, 'notices', AsyncMock(return_value=[notice]))
+        self.install(files, 'selected_notice', AsyncMock(return_value=notice))
+        version = self.install(files, 'file_version', AsyncMock(return_value=metadata))
+        await self.send(button='cf:status:' + ident)
+        await self.send(button=self.button('cf:files:'))
+        await self.send(button=self.button('cf:file:'))
+        confirm = self.button('o:confirm:')
+        self.assertIn(self.room['title'], self.session.calls[-1].text)
+        self.assertEqual(store.recent_materials(101), [])
+        await self.send(button=confirm, user_id=202)
+        self.assertEqual(store.recent_materials(101), [])
+        await self.send(button=confirm)
+        self.assertIn('поставлена в очередь', self.session.calls[-1].text)
+        await self.send(button=confirm)
+        material_id = imports.existing(101, ident)
+        with store._connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM media_jobs').fetchone()[0], 1)
+            job = dict(db.execute('SELECT * FROM media_jobs WHERE material_id=?', (material_id,)).fetchone())
+        self.assertEqual((job['file_id'], job['state']), (imports.SOURCE, 'queued'))
+        self.assertEqual((await imports.source(job))['file_id'], 73)
+        version.return_value = {**metadata, 'etag': '"new-version"'}
+        with self.assertRaisesRegex(ValueError, 'изменилась'):
+            await imports.source(job)
+        self.boards.return_value = []
+        with self.assertRaisesRegex(ValueError, 'Нет доступа'):
+            await imports.source(job)
+
     async def test_full_native_route_start_stop_and_repeated_confirmations(self):
         callback = await self.preview()
         self.assertIn('Запустить запись Talk?',self.session.calls[-1].text)

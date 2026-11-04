@@ -130,6 +130,11 @@ class MediaRunner:
             material = store.get_material(ident,user)
             if not material:
                 raise RuntimeError('Missing local material')
+            import conference_import
+            talk_source = None
+            if job['file_id'] == conference_import.SOURCE:
+                stage = 'access'
+                talk_source = await conference_import.source(job)
             with backend.tempfile.TemporaryDirectory(prefix='meeting-') as temp_dir:
                 directory = Path(temp_dir)
                 source = directory / backend.safe_filename(job['original_filename'])
@@ -140,7 +145,10 @@ class MediaRunner:
                         jobs.checkpoint(job,stage)
                         async with self.stage_status(status,'Получаю запись…'):
                             remote = material['recording_name'] or job['source_recording_name']
-                            if remote:
+                            if talk_source and not remote:
+                                from talk_recording_files import download
+                                await download(talk_source, source)
+                            elif remote:
                                 await backend.download_from_nextcloud_recording(remote,source)
                             else:
                                 telegram_file = await message.bot.get_file(job['file_id'])

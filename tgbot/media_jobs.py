@@ -1,4 +1,5 @@
 """Owner-scoped durable local jobs; no external API consent or publication."""
+from contextlib import nullcontext
 import json
 import os
 import time
@@ -37,11 +38,13 @@ def can_retry(material_id, user_id):
 
 
 def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name, kind,
-            original_filename, stamp, recording_target, source_recording_name='', upload_id=None):
+            original_filename, stamp, recording_target, source_recording_name='', upload_id=None,
+            connection=None):
     """Receipt, material, mode and optional upload choice commit together."""
     now = int(time.time())
-    with store._connect() as db:
-        db.execute('BEGIN IMMEDIATE')
+    with (store._connect() if connection is None else nullcontext(connection)) as db:
+        if connection is None:
+            db.execute('BEGIN IMMEDIATE')
         existing = db.execute('SELECT * FROM media_jobs WHERE submission_key=? AND user_id=?',
                               (submission_key,user_id)).fetchone()
         if existing:

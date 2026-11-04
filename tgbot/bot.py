@@ -26,7 +26,7 @@ import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
 from transcription import TranscriptionSettings, load_transcription_model
 from asr_process import ASRProcess,transcribe_managed as transcribe_file,worker_environment
-from media_limits import MediaLimits
+from media_limits import MediaLimits, safe_filename
 from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router
 from material_ui import router as material_router
@@ -136,20 +136,6 @@ def safe_stem(filename: str) -> str:
     stem = Path(filename).stem
     stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
     return (stem or "meeting")[:80].encode('utf-8')[:180].decode('utf-8',errors='ignore')
-
-
-def safe_filename(filename: str) -> str:
-    """Turn Telegram-controlled names into a bounded basename safe for /tmp and WebDAV."""
-    basename = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
-    basename = re.sub(r"[\x00-\x1f\x7f]", "_", basename)
-    basename = re.sub(r"[^\w.-]+", "_", basename, flags=re.UNICODE).strip("._")
-    basename = basename or 'meeting-recording'
-    suffix = Path(basename).suffix
-    stem = basename[:-len(suffix)] if suffix else basename
-    # Leave room for the persisted timestamp and checked-transcript suffix on
-    # Linux filesystems, whose filename limit is measured in UTF-8 bytes.
-    stem = stem[:max(1,160-len(suffix))].encode('utf-8')[:max(1,224-len(suffix.encode('utf-8')))].decode('utf-8',errors='ignore')
-    return (stem or 'recording') + suffix
 
 
 def display_filename(filename: str) -> str:

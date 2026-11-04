@@ -234,6 +234,8 @@ def initialize() -> None:
     initialize_conferences()
     from conference_attendance import initialize as initialize_attendance
     initialize_attendance()
+    from conference_import import initialize as initialize_import
+    initialize_import()
 
 
 def _id() -> str:
@@ -809,6 +811,8 @@ def recover_interrupted_materials() -> None:
     recover_conferences()
     from conference_attendance import recover as recover_attendance
     recover_attendance()
+    from conference_import import recover as recover_import
+    recover_import()
 
 
 def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *, submission_key: str | None = None) -> str:

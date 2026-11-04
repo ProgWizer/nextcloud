@@ -8,11 +8,14 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton
 
+import conference_import as imports
 import conference_workflow as flow
 import history_ui
 import material_ui as ui
 import nextcloud_objects as nc
 import talk_api as talk
+import talk_recording_files
+import workflow_store as store
 
 router = Router(name='conferences')
 LABEL = 'Конференции'
@@ -135,16 +138,52 @@ async def status(message, user, ident):
     saved,room,board = value['run'],value['room'],value['board']
     zone = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
     start = datetime.fromtimestamp(saved['call_start'],zone).strftime('%d.%m.%Y %H:%M %Z')
-    text = (f'Talk: {room["title"]}\nПроект: {board["title"]}\nЗвонок: {start}\n'
-            +PHASES.get(saved['phase'],'Требуется проверка состояния')+
-            '\n\nФайл записи не считается полученным по одному ответу на запуск или остановку.')
+    material_id = imports.existing(user, ident)
+    phase = 'Файл передан на обработку' if material_id else PHASES.get(saved['phase'], 'Требуется проверка состояния')
+    text = f'Talk: {room["title"]}\nПроект: {board["title"]}\nЗвонок: {start}\n{phase}'
     rows = [[ui.button('Обновить статус',f'cf:status:{ident}')]]
     if saved['phase'] in {'starting','recording'}:
         rows.append([ui.button('Остановить запись',f'cf:stop:{ident}')])
+    if material_id:
+        rows.append([ui.button('Открыть материал', f'm:open:{material_id}')])
+    elif saved['phase'] == 'awaiting_file':
+        rows.append([ui.button('Найти файл записи', f'cf:files:{ident}:0')])
     if saved['phase']=='attention':
         text += '\nПроверьте результат в Talk. Обновление статуса выполняет только чтение; запрос записи не повторяется.'
     rows += [[InlineKeyboardButton(text='Открыть Talk',url=nc._public_url('/call/'+saved['room_token']))],*navigation()]
     await message.answer(text,reply_markup=ui.markup(rows),parse_mode=None)
+
+
+async def recording_files(message, user, ident, page):
+    state, choices = await imports.choices(user, ident)
+    saved = state['run']
+    page, visible = page_range(choices, page)
+    zone = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
+    rows = []
+    for item in visible:
+        when = datetime.fromtimestamp(item['published_at'], zone).strftime('%d.%m %H:%M')
+        rows.append([ui.button(f'{when} · {item["name"][:80]}', f'cf:file:{ident}:{item["notice_id"]}')])
+    if page:
+        rows.append([ui.button('← Назад', f'cf:files:{ident}:{page-1}')])
+    if (page+1)*12 < len(choices):
+        rows.append([ui.button('Дальше →', f'cf:files:{ident}:{page+1}')])
+    text = ('Выберите файл именно этого звонка. Время рядом с именем показывает появление файла в Nextcloud.'
+            if visible else 'Уведомлений о готовой записи пока нет. Проверьте завершение загрузки в Talk.')
+    rows.append([ui.button('Статус записи', f'cf:status:{saved["id"]}')])
+    await message.answer(text, reply_markup=ui.markup(rows), parse_mode=None)
+
+
+async def preview_import(message, user, ident, notice_id):
+    token, value = await imports.stage(user, ident, notice_id)
+    zone = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
+    start = datetime.fromtimestamp(value['call_start'], zone).strftime('%d.%m.%Y %H:%M')
+    file = value['file']
+    text = (f'Файл: {file["name"]} ({file["size"] / 1024**2:.1f} МиБ)\n'
+            f'Комната: {value["room_title"]}\nЗвонок: {start}\nПроект: {value["board"]["title"]}\n\n'
+            'Подтвердите, что это запись выбранного звонка. Бот скачает файл и поставит его в очередь транскрибации.')
+    await message.answer(text, parse_mode=None, reply_markup=ui.markup([
+        [ui.button('Подтвердить импорт', f'o:confirm:{token}'),ui.button('Отмена', f'o:cancel:{token}')],
+        [ui.button('Статус записи', f'cf:status:{ident}')]]))
 
 
 async def runs(message, user, page=0):
@@ -201,6 +240,8 @@ async def callback(query):
         elif parts[1]=='status':await status(query.message,user,parts[2])
         elif parts[1]=='runs':await runs(query.message,user,int(parts[2]))
         elif parts[1]=='stop':await confirmation(query.message,await flow.stage_stop(user,parts[2]))
+        elif parts[1]=='files':await recording_files(query.message,user,parts[2],int(parts[3]))
+        elif parts[1]=='file':await preview_import(query.message,user,parts[2],talk_recording_files.positive_id(parts[3]))
         else:raise ValueError('Откройте конференции заново.')
     except ValueError as exc:
         await query.message.answer(str(exc),reply_markup=ui.markup(navigation()),parse_mode=None)
@@ -221,3 +262,23 @@ async def confirm(query, claimed, token):
         logging.warning('Conference result needs review (%s)',type(exc).__name__)
         await query.message.answer('Результат управления записью требует проверки. Повтор не отправляется.',
                                    reply_markup=ui.markup(navigation()))
+
+
+async def confirm_import(query, claimed, token):
+    user = query.from_user.id
+    try:
+        if not history_ui.allowed(query.message, user):
+            raise ValueError('Импорт доступен только в личном чате владельца.')
+        job = await imports.enqueue(user, query.message.chat.id, claimed, token)
+    except ValueError as exc:
+        store.finish_object_action(token, 'cancelled')
+        await query.message.answer(str(exc), parse_mode=None, reply_markup=ui.markup(navigation()))
+        return
+    except Exception as exc:
+        store.finish_object_action(token, 'cancelled')
+        logging.warning('Talk recording could not be queued (%s)', type(exc).__name__)
+        await query.message.answer('Не удалось подтвердить запись и поставить её в очередь.',
+                                   reply_markup=ui.markup(navigation()))
+        return
+    await query.message.answer('Запись поставлена в очередь транскрибации. Результат появится в «Моих материалах».',
+        reply_markup=ui.markup([[ui.button('Открыть материал', f'm:open:{job["material_id"]}')], *navigation()]))

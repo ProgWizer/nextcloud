@@ -6,7 +6,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import bot
+import conference_import as imports
+import identity
 import media_jobs as jobs
+import talk_recording_files as files
 import workflow_store as store
 import test_media_pipeline as fixtures
 
@@ -28,6 +31,31 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
 
     async def remote_download(self, name, destination):
         Path(destination).write_bytes(b'synthetic-only-media')
+
+    async def test_talk_queue_uses_personal_source_in_the_regular_worker(self):
+        job, _ = jobs.enqueue(101, submission_key='talk:synthetic', chat_id=101,
+            file_id=imports.SOURCE, file_size=32, source_name='talk.ogg', kind='meeting',
+            original_filename='talk.ogg', stamp='synthetic', recording_target='synthetic_talk.ogg')
+        recorded = {'file_id': 99, 'etag': '"fixture"', 'size': 32}
+
+        async def verify_source(queued):
+            self.assertEqual(identity.actor_id(), 101)
+            self.assertEqual(queued['material_id'], job['material_id'])
+            return recorded
+
+        async def download(source, destination):
+            self.assertEqual(identity.actor_id(), 101)
+            self.assertEqual(source, recorded)
+            Path(destination).write_bytes(b'synthetic-only-media')
+
+        with patch.object(imports, 'source', new=AsyncMock(side_effect=verify_source)), \
+             patch.object(files, 'download', new=AsyncMock(side_effect=download)) as transfer:
+            await bot.resume_media_jobs(self.telegram)
+        transfer.assert_awaited_once()
+        self.telegram.get_file.assert_not_awaited()
+        bot.transcribe_file.assert_called_once()
+        self.assertEqual(jobs.get(job['material_id'], 101)['state'], 'done')
+        self.assertEqual(store.get_material(job['material_id'], 101)['recording_name'], 'synthetic_talk.ogg')
 
     async def test_media_intake_returns_while_other_job_holds_worker(self):
         await bot.job_lock.acquire()

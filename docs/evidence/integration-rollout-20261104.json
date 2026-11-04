@@ -1,0 +1,55 @@
+{
+  "date": "2026-11-04",
+  "base_revision": "548e000097cd94676f24d76e4208e21125a9a47e",
+  "base_image": "sha256:e25bf9ad6d8dce5890df3becbafb6afdc71008dde4f4089290c0a97272b511a7",
+  "rollout": {
+    "active_image": "sha256:16fabbd0f9161069f7f9e17d3b513844971c2b65b3c46277ea973497a2d57ae5",
+    "telegram_commands_confirmed": 21,
+    "healthy": true,
+    "polling": true,
+    "old_bot_and_api_on_previous_host_stopped": true,
+    "telegram_proxy_api_and_moderator_preserved": true,
+    "database_integrity": true,
+    "rows": {
+      "materials": 11,
+      "drafts": 10,
+      "telegram_receipts": 100,
+      "identities": 0
+    },
+    "configuration": "/srv/meetingbot-ops/integration-20261104/compose.json",
+    "health_and_polling_verified": true,
+    "host_reboot_verified": false,
+    "post_upgrade_user_scenario_confirmed": false
+  },
+  "restore": {
+    "owner_age_key_used_on_windows": true,
+    "old_database_rows_preserved": true,
+    "synthetic_encrypted_login_restored": true,
+    "wrong_key_rejected": true,
+    "live_sqlite_and_vault_archive_saved_off_vm": true,
+    "live_archive_sha256": "7e46bee1e3bc17da08118603c1f8c843ee02058b62f74a754283dce383ec7dcc",
+    "live_archive_authenticated_and_restored": true,
+    "live_encrypted_logins_at_snapshot": 0,
+    "restored_file_hashes_and_sqlite_counts_match": true,
+    "restore_runtime_network": "none",
+    "production_volumes_mounted_during_restore": false,
+    "full_cold_restore_on_separate_host": false
+  },
+  "talk_import_tests": {
+    "archive_sha256": "16c45b8fc0a8d56b542964757796e1ecb76c049ca867e90b2b55d289579ac56e",
+    "source_sha256": "c08e4e2c34a0b47cddec3b70d2befa56f3ebe75a242c8e8a9704d4f8f24d845a",
+    "bot": {"total": 460, "passed": 454, "windows_only_skipped": 6, "required_linux_skipped": 0},
+    "backup": {"total": 24, "passed": 24},
+    "migration": {"old_tables": 13, "new_tables": 40, "old_columns_and_rows_preserved": true},
+    "live_webdav_file_id_and_version_probe": true,
+    "live_talk_recording_import": false
+  },
+  "nextcloud": {
+    "technical_login_tls_policy_deck_caldav": true,
+    "technical_wiki_sections": 0,
+    "talk_room_list_http": 500,
+    "talk_recording_enabled": false,
+    "notifications_api_available": true,
+    "public_url_certificate_name_matches": false
+  }
+}
