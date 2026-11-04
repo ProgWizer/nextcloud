@@ -26,6 +26,10 @@ class PartialPublishError(NextcloudError):
         self.resource_url = resource_url
 
 
+class SourceLinksUnavailable(NextcloudError):
+    """Source verification refused publication before the first remote write."""
+
+
 def _configuration() -> tuple[str, str, str]:
     import identity
     value = identity.credentials()
@@ -48,6 +52,10 @@ def _public_url(path: str) -> str:
 def validate_public_url() -> None:
     """Fail before writing an object if user-facing links cannot be formed safely."""
     _public_url("/")
+
+
+def browser_file_links_enabled() -> bool:
+    return os.getenv('NEXTCLOUD_BROWSER_FILE_LINKS', '1') != '0'
 
 
 def _unwrap(data: object) -> object:
@@ -714,27 +722,34 @@ async def material_sources(material: dict) -> list[dict]:
 
 async def resolve_source_links(item: dict) -> list[str]:
     """Resolve private source files before publication; never publish a dead link."""
-    links: list[str] = []
-    if item.get("source_kind") == "text":
-        return links
-    source_recording_name = str(item.get("source_recording_name") or "").strip()
-    if item.get('source_kind') in {'meeting', 'voice'} and not source_recording_name:
-        raise NextcloudError('Оригинал записи не сохранён. Отправьте запись заново перед публикацией.')
-    if source_recording_name:
-        recording = await _file_browser_link(
-            os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч"), source_recording_name
-        )
-        if not recording:
-            raise NextcloudError("Оригинал записи недоступен по ссылке. Проверьте его сохранение и доступы.")
-        links.append(f"Оригинальная запись: {recording}")
-    source_name = str(item.get("source_name") or "").strip()
-    if source_name and not source_name.startswith("Текстовая задача "):
-        transcript = await _file_browser_link(
-            os.getenv("NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч"), source_name
-        )
-        if not transcript:
-            raise NextcloudError("Исходная расшифровка недоступна по ссылке. Проверьте её сохранение в Nextcloud.")
-        links.append(f"Расшифровка: {transcript}")
+    source_name = str(item.get('source_name') or '').strip()
+    transcript_name = item.get('source_transcript_name')
+    if item.get('source_kind') == 'text' or (transcript_name is None and source_name.startswith('Текстовая задача ')):
+        return []
+    transcript_name = str(source_name if transcript_name is None else transcript_name).strip()
+    recording_name = str(item.get('source_recording_name') or '').strip()
+    requires_both = item.get('source_kind') in {'meeting','voice'}
+    if requires_both and not recording_name:
+        raise SourceLinksUnavailable('Сохранение оригинала записи в Nextcloud не подтверждено.')
+    if (requires_both or transcript_name) and not transcript_name.lower().endswith('.md'):
+        raise SourceLinksUnavailable('Сохранение исходной расшифровки в Nextcloud не подтверждено.')
+    if (recording_name or transcript_name) and not browser_file_links_enabled():
+        raise SourceLinksUnavailable('Браузерные ссылки на исходники Nextcloud недоступны. Черновик сохранён.')
+
+    links = []
+    for label, setting, folder, filename in (
+        ('Оригинальная запись','NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч',recording_name),
+        ('Расшифровка','NEXTCLOUD_RAW_FOLDER','Транскрибация встреч',transcript_name),
+    ):
+        if not filename:
+            continue
+        try:
+            url = await _file_browser_link(os.getenv(setting,folder),filename)
+        except (NextcloudError, aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise SourceLinksUnavailable(f'Не удалось проверить доступ к файлу «{label}» в Nextcloud.') from exc
+        if not url:
+            raise SourceLinksUnavailable(f'Файл «{label}» недоступен в Nextcloud.')
+        links.append(f'{label}: {url}')
     return links
 
 
@@ -751,7 +766,7 @@ async def create_collective_page(item: dict) -> str:
         raise ValueError("В проверенной копии нет расшифровки для статьи")
     source_links = await resolve_source_links(item)
     if not source_links:
-        raise NextcloudError("Не найдена ссылка на исходную запись и расшифровку")
+        raise SourceLinksUnavailable("Не найдены ссылки на исходную запись и расшифровку")
     from protocol_links import initial_section
     links_section = await initial_section(item)
     full_body = (

@@ -1,0 +1,25 @@
+{
+  "date": "2026-11-04",
+  "regressions": {
+    "known_unavailable_browser_links_rejected": true,
+    "plain_text_sources_can_omit_recording_links": true,
+    "confirmed_transcript_filename_used_instead_of_display_name": true,
+    "source_lost_after_preflight_keeps_draft_pending": true,
+    "no_write_when_source_is_lost_before_publication": true
+  },
+  "verified_source": {
+    "archive_sha256": "1aa4e3537c639af1a10d99bbb5fa842a97a9a32e59ecc5c7aa9a759dcfca4afb",
+    "image_id": "sha256:c5a96be6bbd7806433834a7da348642e21e3a60c267571e3610025a1ea8a49ce",
+    "windows_bot_tests_passed": 498,
+    "windows_bot_tests_skipped_for_linux": 4,
+    "linux_bot_tests_passed": 496,
+    "linux_bot_tests_skipped_for_windows": 6,
+    "linux_backup_tests_passed": 24,
+    "private_copy_migration_preserved_existing_rows": true
+  },
+  "rollout": {
+    "prepared_profile_verified": true,
+    "activation_request_failed_during_ssh_handshake": true,
+    "corporate_vpn_adapter_disconnected_when_rechecked": true
+  }
+}

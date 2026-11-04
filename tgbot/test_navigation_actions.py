@@ -185,6 +185,43 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(results[2]['url'])
         self.assertEqual(results[2]['message'],'Сохранение пока не подтверждено.')
 
+    async def test_disabled_browser_route_blocks_meeting_source_links_only(self):
+        source = {'source_kind':'meeting','source_name':'recording.md','source_recording_name':'recording.wav'}
+        with patch.dict(os.environ,{'NEXTCLOUD_BROWSER_FILE_LINKS':'0'}), \
+             patch.object(nc,'_file_browser_link',new=AsyncMock()) as lookup:
+            with self.assertRaisesRegex(nc.SourceLinksUnavailable,'Браузерные ссылки'):
+                await nc.resolve_source_links(source)
+            self.assertEqual(await nc.resolve_source_links({**source,'source_kind':'text'}),[])
+            lookup.assert_not_awaited()
+
+    async def test_linked_material_requires_its_confirmed_transcript_filename(self):
+        material = store.create_material(101,'display.md','meeting')
+        draft = store.save_draft(101,'display.md','Синтетическая копия',
+            {'wiki_draft':{'title':'Протокол','body':'Итог'}},source_recording_name='fixture.wav',material_id=material)
+        item = store.list_items(draft,101)[0]
+        with patch.object(nc,'_file_browser_link',new=AsyncMock(return_value='https://example.test/file')) as lookup:
+            with self.assertRaisesRegex(nc.SourceLinksUnavailable,'Сохранение исходной расшифровки'):
+                await nc.resolve_source_links(item)
+            lookup.assert_not_awaited()
+            store.update_material(material,101,transcript_name='confirmed.md')
+            await nc.resolve_source_links(store.get_item(item['id'],101))
+        self.assertEqual([call.args[1] for call in lookup.await_args_list],['fixture.wav','confirmed.md'])
+
+    async def test_source_lost_after_preflight_leaves_wiki_pending_without_a_write(self):
+        draft = store.save_draft(101,'fixture.md','Синтетическая копия',
+            {'wiki_draft':{'title':'Протокол','body':'Итог'}},source_recording_name='fixture.wav')
+        item = store.list_items(draft,101)[0]
+        store.change_payload(item['id'],101,{'collective_id':5,'collective_name':'Синтетика'})
+        query = self.query(f'r:publish:{item["id"]}')
+        with patch.object(nc,'list_collectives',new=AsyncMock(return_value=[{'id':5}])), \
+             patch.object(nc,'_file_browser_link',new=AsyncMock(side_effect=[
+                 'https://example.test/recording','https://example.test/transcript',None])), \
+             patch.object(nc,'_json',new=AsyncMock()) as request:
+            await review.publish_callback(query)
+        request.assert_not_awaited()
+        self.assertEqual(store.get_item(item['id'],101)['status'],'pending')
+        self.assertIn('Оригинальная запись',query.message.answer.await_args.args[0])
+
     async def test_all_destination_pages_and_empty_stack_have_navigation(self):
         from card_draft import draft_from_text
         draft=store.save_draft(101,'Синтетическое поручение','Подготовить баннер',draft_from_text('Подготовить баннер'),source_kind='text')

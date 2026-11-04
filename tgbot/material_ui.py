@@ -510,7 +510,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
     elif action == 'sources':
         import nextcloud_objects as nc
         sources = await nc.material_sources(item)
-        browser_links = os.getenv('NEXTCLOUD_BROWSER_FILE_LINKS', '1') != '0'
+        browser_links = nc.browser_file_links_enabled()
         lines = ['Файлы встречи в Nextcloud',
                  'Для открытия войдите в Nextcloud под своей учётной записью.' if browser_links else
                  'Браузерный адрес Nextcloud сейчас недоступен. Файлы можно скачать в личном чате.']

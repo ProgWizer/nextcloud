@@ -1307,11 +1307,6 @@ async def _preflight(item: dict) -> str | None:
                     return "Контролирующий больше не имеет доступа к доске. Выберите его заново."
             except (ValueError, KeyError):
                 return "Откройте выбор контролирующих заново."
-        if not str(item.get("source_name", "")).startswith("Текстовая задача "):
-            try:
-                await nc.resolve_source_links(item)
-            except nc.NextcloudError as exc:
-                return str(exc)
     elif item["kind"] == "wiki":
         if not payload.get("collective_id"):
             return "Выберите раздел Wiki."
@@ -1320,10 +1315,6 @@ async def _preflight(item: dict) -> str | None:
         collectives = await nc.list_collectives()
         if not any(int(c["id"]) == int(payload["collective_id"]) for c in collectives):
             return "Выбранный раздел Wiki недоступен боту."
-        try:
-            await nc.resolve_source_links(item)
-        except nc.NextcloudError as exc:
-            return str(exc)
     else:
         if payload.get('draft_origin') == 'local_event':
             from event_draft import problems
@@ -1343,10 +1334,12 @@ async def _preflight(item: dict) -> str | None:
         calendars = await nc.list_calendars()
         if not any(c["url_path"] == payload["calendar_url"] for c in calendars):
             return "Выбранный календарь недоступен боту."
-        try:
-            await nc.resolve_source_links(item)
-        except nc.NextcloudError as exc:
-            return str(exc)
+    try:
+        sources = await nc.resolve_source_links(item)
+    except nc.NextcloudError as exc:
+        return str(exc)
+    if item['kind'] == 'wiki' and not sources:
+        return 'Не найдены ссылки на исходную запись и расшифровку.'
     return None
 
 
@@ -1424,6 +1417,9 @@ async def publish_callback(query: CallbackQuery) -> None:
             await offer_updates(query.message, updated)
         except Exception as exc:
             logging.warning("Protocol link reminder unavailable (%s)", type(exc).__name__)
+    except nc.SourceLinksUnavailable as exc:
+        store.release_unstarted_publish(item_id,query.from_user.id)
+        await query.message.answer(str(exc))
     except nc.PartialPublishError as exc:
         store.mark_attention(item_id, str(exc), exc.resource_url)
         await query.message.answer(f"{exc} Ссылка: {exc.resource_url}. Повторное создание заблокировано.")

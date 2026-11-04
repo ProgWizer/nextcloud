@@ -453,7 +453,9 @@ def _item(row: sqlite3.Row) -> dict:
 def get_item(item_id: str, user_id: int) -> dict | None:
     with _connect() as connection:
         row = connection.execute("""
-            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind
+            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind,
+                (SELECT m.transcript_name FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1)
+                AS source_transcript_name
             FROM items i JOIN drafts d ON d.id=i.draft_id
             WHERE i.id=? AND d.user_id=?
         """, (item_id, user_id)).fetchone()
@@ -463,7 +465,9 @@ def get_item(item_id: str, user_id: int) -> dict | None:
 def list_items(draft_id: str, user_id: int) -> list[dict]:
     with _connect() as connection:
         rows = connection.execute("""
-            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind
+            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind,
+                (SELECT m.transcript_name FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1)
+                AS source_transcript_name
             FROM items i JOIN drafts d ON d.id=i.draft_id
             WHERE d.id=? AND d.user_id=? ORDER BY i.kind, i.position
         """, (draft_id, user_id)).fetchall()
@@ -648,6 +652,13 @@ def complete_publish(item_id: str, resource_url: str) -> None:
             UPDATE items SET status='done',resource_url=?,updated_at=?
             WHERE id=? AND status='publishing'
         """, (resource_url, int(time.time()), item_id))
+
+
+def release_unstarted_publish(item_id: str, user_id: int) -> None:
+    """Release a claim when publication stopped before any remote write."""
+    with _connect() as connection:
+        connection.execute("""UPDATE items SET status='pending',updated_at=? WHERE id=? AND status='publishing'
+            AND draft_id IN (SELECT id FROM drafts WHERE user_id=?)""", (int(time.time()),item_id,user_id))
 
 
 def mark_attention(item_id: str, hint: str, resource_url: str | None = None) -> None:
