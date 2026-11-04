@@ -229,6 +229,24 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ui.PROTOCOL_REGION_UNAVAILABLE,ui.material_text(material))
         self.assertEqual(material['raw_text'],'Исходник')
 
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture','OPENAI_EGRESS_PROXY_FILE':'/private/proxy.json'}), \
+             patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
+            self.assertIn('Подготовить протокол заново',
+                          [button.text for row in ui.material_buttons(material).inline_keyboard for button in row])
+            await bot.approve_gpt_handler(query)
+            cloud.assert_not_awaited()
+            retry_version = store.generation_version(material)
+            self.assertNotEqual(retry_version,version)
+            query.data = f'gpt:{ident}:{retry_version}'
+            await bot.approve_gpt_handler(query)
+            await bot.approve_gpt_handler(query)
+            cloud.assert_awaited_once_with('Копия')
+            current = store.get_material(ident,101)
+            self.assertNotEqual(store.generation_version(current),retry_version)
+            self.assertIsNotNone(store.claim_generation(ident,101,store.generation_version(current)))
+            store.generation_attention(ident,101)
+            self.assertFalse(store.can_retry_generation(store.get_material(ident,101)))
+
     async def test_reading_raw_text_does_not_replace_running_progress_message(self):
         ident = store.create_material(101,'Тест','meeting')
         store.update_material(ident,101,status='checking',raw_text='Синтетическая расшифровка')

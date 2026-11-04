@@ -197,6 +197,8 @@ def initialize() -> None:
             connection.execute("ALTER TABLE materials ADD COLUMN text_intent TEXT NOT NULL DEFAULT 'task'")
         if 'failure_stage' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN failure_stage TEXT')
+        if 'generation_nonce' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN generation_nonce TEXT')
         if 'cloud_access' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN cloud_access INTEGER NOT NULL DEFAULT 0')
         for name in ('recording_name','transcript_name','checked_name'):
@@ -763,16 +765,36 @@ def material_version(item: dict) -> str:
     return hashlib.sha256((item['checked_text'] + '\0' + (item['policy_hash'] or '')).encode('utf-8')).hexdigest()[:12]
 
 
+def can_retry_generation(item: dict) -> bool:
+    if item['generation_state'] != 'attention':
+        return False
+    stage = item.get('failure_stage')
+    return stage == 'openai_auth' or (stage == 'openai_region' and bool(os.getenv('OPENAI_EGRESS_PROXY_FILE', '').strip()))
+
+
+def generation_version(item: dict) -> str:
+    version = material_version(item)
+    if can_retry_generation(item):
+        nonce = item.get('generation_nonce') or ''
+        return hashlib.sha256(f'{version}:{item["failure_stage"]}:{nonce}'.encode()).hexdigest()[:12]
+    return version
+
+
 def claim_generation(material_id: str, user_id: int, version: str) -> dict | None:
     """A durable, owner-bound consent and one-time claim for a passed copy."""
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         current = connection.execute('SELECT * FROM materials WHERE id=? AND user_id=?',(material_id,user_id)).fetchone()
-        if not current or material_version(dict(current)) != version:
+        if not current:
             return None
-        cursor = connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?
+        current = dict(current)
+        if (current['generation_state'] != 'ready' and not can_retry_generation(current)
+                or generation_version(current) != version):
+            return None
+        cursor = connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?,
+            failure_stage=CASE WHEN failure_stage IN ('openai_region','openai_auth') THEN NULL ELSE failure_stage END
             WHERE id=? AND user_id=? AND status='passed' AND checked_text!='' AND policy_hash IS NOT NULL
-            AND generation_state='ready'""", (int(time.time()),material_id,user_id))
+            AND generation_state=?""", (int(time.time()),material_id,user_id,current['generation_state']))
         if cursor.rowcount != 1:
             return None
         row = connection.execute('SELECT * FROM materials WHERE id=?', (material_id,)).fetchone()
@@ -786,10 +808,12 @@ def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: s
 
 
 def generation_attention(material_id: str, user_id: int, *, failure_stage: str | None = None) -> None:
+    nonce = secrets.token_hex(6) if failure_stage in {'openai_region','openai_auth'} else None
     with _connect() as connection:
         connection.execute("""UPDATE materials SET generation_state='attention',failure_stage=COALESCE(?,failure_stage),
+                              generation_nonce=COALESCE(?,generation_nonce),
                               updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'""",
-                           (failure_stage,int(time.time()),material_id,user_id))
+                           (failure_stage,nonce,int(time.time()),material_id,user_id))
 
 
 def recover_interrupted_materials() -> None:

@@ -52,6 +52,16 @@ def remote_compose(config, target):
                                               'bind': {'create_host_path': False}})
     environment.pop('NEXTCLOUD_CA_PEM', None)
 
+    openai_proxy = str(environment.pop('OPENAI_EGRESS_PROXY_FILE', '')).strip()
+    if openai_proxy:
+        if not openai_proxy.startswith('/') or '..' in PurePosixPath(openai_proxy).parts \
+                or any(c in openai_proxy for c in '\n\r\x00'):
+            raise ValueError('OpenAI proxy requires an absolute private host file')
+        destination = '/run/secrets/openai-egress.json'
+        environment['OPENAI_EGRESS_PROXY_FILE'] = destination
+        bot.setdefault('volumes', []).append({'type': 'bind', 'source': openai_proxy,
+            'target': destination, 'read_only': True, 'bind': {'create_host_path': False}})
+
     # The local Telegram API server needs its own API credentials only.
     api = services.get('telegram-bot-api', {})
     allowed_api = {'TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_LOCAL',

@@ -54,6 +54,22 @@ class RemoteDeployTests(unittest.TestCase):
         self.assertTrue(mount['read_only'])
         self.assertFalse(mount['bind']['create_host_path'])
 
+    def test_openai_proxy_mount_is_private_to_the_bot(self):
+        config = self.config()
+        source = '/srv/private/openai-proxy.json'
+        setting = 'OPENAI_EGRESS_PROXY_FILE'
+        config['services']['tgbot']['environment'][setting] = source
+        _, result = self.render(config)
+        services = result['services']
+        target = services['tgbot']['environment'][setting]
+        self.assertEqual(target, '/run/secrets/openai-egress.json')
+        self.assertIn({'type': 'bind', 'source': source, 'target': target, 'read_only': True,
+                       'bind': {'create_host_path': False}}, services['tgbot']['volumes'])
+        for name, service in services.items():
+            if name != 'tgbot':
+                self.assertNotIn(setting, service.get('environment', {}))
+                self.assertNotIn(source, json.dumps(service.get('volumes', [])))
+
     def test_serialized_dollars_are_preserved_until_compose_loads_the_file(self):
         _, result = self.render(self.config())
         self.assertEqual(result['services']['tgbot']['environment']['NEXTCLOUD_PASSWORD'], 'synthetic$$literal$$#value')

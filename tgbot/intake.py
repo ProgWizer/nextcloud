@@ -21,7 +21,7 @@ import media_jobs as jobs
 import material_checks
 from media_runner import MediaRunner
 from card_draft import draft_from_text
-from openai_pipeline import UnsupportedOpenAIRegion
+from openai_pipeline import InvalidOpenAIKey, UnsupportedOpenAIRegion
 
 
 def register(router, backend):
@@ -356,6 +356,10 @@ def register(router, backend):
             logging.warning('OpenAI rejected protocol generation from the deployment region')
             store.generation_attention(claimed['id'],query.from_user.id,failure_stage='openai_region')
             await progress.edit_text(ui.PROTOCOL_REGION_UNAVAILABLE)
+        except InvalidOpenAIKey:
+            logging.warning('OpenAI rejected the configured API key')
+            store.generation_attention(claimed['id'],query.from_user.id,failure_stage='openai_auth')
+            await progress.edit_text(ui.PROTOCOL_KEY_UNAVAILABLE)
         except Exception:
             logging.exception('User-approved protocol request failed; automatic repeat blocked')
             store.generation_attention(claimed['id'],query.from_user.id)

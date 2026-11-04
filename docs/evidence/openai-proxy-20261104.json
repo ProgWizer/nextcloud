@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-04",
+  "direct_models_get_without_key": {
+    "http_status": 403,
+    "provider_error_code": "unsupported_country_region_territory"
+  },
+  "proxied_models_get_with_installed_key": {
+    "tls_certificate_and_hostname_verified": true,
+    "http_status": 401,
+    "provider_error_code": "invalid_api_key",
+    "meeting_content_sent": false
+  },
+  "candidate_responses_check": {
+    "archive_sha256": "c54c6de6577114e9958a1d911ad7ec255ced4430d21600cdf220185049774b2a",
+    "image_id": "sha256:bd519658ec2a1cda34f4a35d03c4675e1727a5d6ab047fbd3e3d5ed04f9c286b",
+    "synthetic_meeting_only": true,
+    "isolated_sqlite": true,
+    "authorized_external_calls": 1,
+    "http_status": 401,
+    "failure_stage": "openai_auth",
+    "manual_retry_available": true,
+    "review_preview_other_owner_stale_and_repeat_blocked": true,
+    "protocol_saved": false,
+    "nextcloud_objects_written": false,
+    "telegram_messages_sent": false,
+    "linux_bot_tests_passed": 481,
+    "linux_bot_tests_skipped_for_windows": 6,
+    "linux_backup_tests_passed": 24,
+    "windows_bot_tests_passed": 483,
+    "windows_bot_tests_skipped_for_linux": 4,
+    "private_database_copy_migration_preserved_existing_rows": true
+  },
+  "installed": {
+    "activated_at_utc": "2026-11-04T17:47:01.473616+00:00",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "installed_profile_valid": true,
+    "existing_personal_bindings_authenticated": 1,
+    "persistent_volumes_and_database_rows_preserved": true,
+    "private_proxy_mount_read_only": true,
+    "process_wide_proxy_absent": true,
+    "bot_healthy": true,
+    "restart_count_at_verification": 0,
+    "proxied_models_get_http_status": 401,
+    "proxied_models_get_provider_error_code": "invalid_api_key"
+  }
+}

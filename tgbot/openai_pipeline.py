@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 from asyncio import IncompleteReadError
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 MAX_INPUT_CHARS = 100_000
@@ -14,6 +17,40 @@ MAX_OUTPUT_TOKENS = 3_000
 
 class UnsupportedOpenAIRegion(RuntimeError):
     """The provider explicitly refused admission from the deployment's region."""
+
+
+class InvalidOpenAIKey(RuntimeError):
+    """The provider rejected authentication for the request."""
+
+
+def proxy_options():
+    path = os.getenv("OPENAI_EGRESS_PROXY_FILE", "").strip()
+    if not path:
+        return {}
+    try:
+        with Path(path).open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or (os.name == "posix" and info.st_mode & 0o077):
+                raise ValueError
+            raw = stream.read(16385)
+        value = json.loads(raw) if len(raw) <= 16384 else None
+        if not isinstance(value, dict) or set(value) - {"type", "host", "port", "username", "password"}:
+            raise ValueError
+        host, port = value["host"], value["port"]
+        if (value.get("type") != "http-connect" or not isinstance(host, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", host)
+                or type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError
+        user, password = value.get("username", ""), value.get("password", "")
+        if (any(not isinstance(part, str) or len(part) > 255
+                or any(not 32 <= ord(char) < 127 for char in part) for part in (user, password))
+                or ":" in user or bool(user) != bool(password)):
+            raise ValueError
+    except (OSError, ValueError, KeyError):
+        raise RuntimeError("Invalid private OpenAI HTTP CONNECT proxy configuration") from None
+    import aiohttp
+
+    return {"proxy": f"http://{host}:{port}", "proxy_auth": aiohttp.BasicAuth(user, password) if user else None}
 
 
 NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
@@ -164,13 +201,18 @@ async def create_meeting_draft(approved_text: str, mode: str = "meeting") -> tup
             }
         },
     }
+    options = proxy_options()
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(
             "https://api.openai.com/v1/responses",
             headers=headers,
             json=payload,
+            allow_redirects=False,
+            **options,
         ) as response:
             if response.status != 200:
+                if response.status == 401:
+                    raise InvalidOpenAIKey("OpenAI rejected API authentication")
                 if response.status == 403 and response.content_type == "application/json":
                     # Inspect only a bounded error object. Never log the body.
                     try:
@@ -181,7 +223,8 @@ async def create_meeting_draft(approved_text: str, mode: str = "meeting") -> tup
                         except ValueError:
                             payload_error = None
                         error = payload_error.get("error") if isinstance(payload_error, dict) else None
-                        if isinstance(error, dict) and error.get("code") == "unsupported_country_region_territory":
+                        code = error.get("code") if isinstance(error, dict) else None
+                        if code == "unsupported_country_region_territory":
                             raise UnsupportedOpenAIRegion("OpenAI denied access from this region") from None
                 # Do not log or return response body: it can echo submitted data.
                 raise RuntimeError(f"OpenAI API returned HTTP {response.status}")

@@ -20,6 +20,8 @@ CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Об�
 EVENT = 'Создать событие'
 PROTOCOL_REGION_UNAVAILABLE = ('OpenAI отклонил запрос из региона, где работает бот. Расшифровка сохранена. '
                                'Администратору нужно проверить условия доступа к генератору.')
+PROTOCOL_KEY_UNAVAILABLE = ('OpenAI отклонил ключ API. Расшифровка сохранена. '
+                            'Повторите подготовку протокола после замены ключа администратором.')
 MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Конференции', 'Мне выполнить', 'Мне проверить',
                'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
                'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
@@ -210,8 +212,9 @@ def material_text(item: dict) -> str:
     if item['generation_state'] == 'generating':
         text += '\n\nГотовлю протокол. Дождитесь сообщения о готовности.'
     elif item['generation_state'] == 'attention':
-        text += '\n\n' + (PROTOCOL_REGION_UNAVAILABLE if item.get('failure_stage') == 'openai_region' else
-                          'Получение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.')
+        reason = {'openai_region': PROTOCOL_REGION_UNAVAILABLE, 'openai_auth': PROTOCOL_KEY_UNAVAILABLE}
+        text += '\n\n' + reason.get(item.get('failure_stage'),
+                    'Получение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.')
     elif item['generation_state'] == 'done':
         text += '\n\nПротокол и предложения готовы к просмотру.'
     elif item['kind'] == 'meeting' and item['status'] == 'passed' and not os.getenv('OPENAI_API_KEY','').strip():
@@ -251,9 +254,11 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
     if item['protocol_text']:
         rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
     elif (item['kind'] == 'meeting' and item['status'] == 'passed'
-          and item['generation_state'] == 'ready' and os.getenv('OPENAI_API_KEY','').strip()
+          and (item['generation_state'] == 'ready' or store.can_retry_generation(item))
+          and os.getenv('OPENAI_API_KEY','').strip()
           and len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
-        rows.append([button('Подготовить протокол',f'm:consent:{ident}')])
+        label = 'Подготовить протокол заново' if store.can_retry_generation(item) else 'Подготовить протокол'
+        rows.append([button(label,f'm:consent:{ident}')])
     if item['raw_text'] or item['recording_name']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
     if item['kind'] not in {'text_card', 'text_event'}:
@@ -496,14 +501,13 @@ async def navigation_callback(query: CallbackQuery) -> None:
         document = BufferedInputFile(item[fields[parts[3]]].encode('utf-8'),filename=f'{stem}_{suffix}.md')
         await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
     elif action == 'consent':
-        if item['status'] != 'passed' or item['generation_state'] != 'ready':
+        if item['status'] != 'passed' or (item['generation_state'] != 'ready' and not store.can_retry_generation(item)):
             await present(query,material_text(item),material_buttons(item))
             return
-        from workflow_store import material_version
         await present(query,'Подготовить протокол?\n\nПроверенная копия будет отправлена во внешний сервис OpenAI. '
                       'Исходная запись не отправляется. Локальная проверка может пропустить чувствительные данные. '
                       'Отключение хранения ответа не исключает журналы безопасности сервиса.\n\n'
                       'Объекты Nextcloud будут создаваться только после отдельного подтверждения.',
                       markup([[button('Посмотреть копию',f'm:view:{item["id"]}:checked:0')],
-                              [button('Согласен, подготовить',f'gpt:{item["id"]}:{material_version(item)}')],
+                              [button('Согласен, подготовить',f'gpt:{item["id"]}:{store.generation_version(item)}')],
                               [button('Назад',f'm:open:{item["id"]}')]]))
