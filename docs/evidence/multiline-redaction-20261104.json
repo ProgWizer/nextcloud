@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-04",
+  "baseline_reproduction": {
+    "synthetic_text_only": true,
+    "exact_multiline_quote_received": true,
+    "rendering_raised_value_error": true,
+    "status_after_rendering_error": "review",
+    "synthetic_key_parts_still_visible": 2
+  },
+  "regressions": {
+    "source_and_model_input_positions_agree": true,
+    "first_line_timecode_verified": true,
+    "exact_multiline_quote_masked_on_all_lines": true,
+    "unrelated_matching_occurrence_and_other_findings_handled": true,
+    "generated_timecodes_blank_lines_and_surrounding_text_preserved": true,
+    "wrong_timecode_keeps_external_generation_blocked": true
+  },
+  "verified_source": {
+    "archive_sha256": "1c298cdc30fe57fee50c0441db72e8b2faba9cd02e42dcae389668c573c88dcd",
+    "image_id": "sha256:d71f18aa0f9d31881a7b08a046eca7878b6a05ce5215f2be5de6745c6ef5c7f9",
+    "windows_bot_tests_passed": 489,
+    "windows_bot_tests_skipped_for_linux": 4,
+    "linux_bot_tests_passed": 487,
+    "linux_bot_tests_skipped_for_windows": 6,
+    "linux_backup_tests_passed": 24,
+    "private_copy_migration_preserved_existing_rows": true
+  },
+  "installed": {
+    "activated_at_utc": "2026-11-04T18:11:18.015977+00:00",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "existing_binding_authenticated": true,
+    "persistent_volumes_and_database_rows_preserved": true,
+    "encrypted_profile_archive_sha256": "0a64097bdcd1f1909b769df3d2c3501e9ae7231522275939acc27733c3846e06",
+    "backup_file_hashes_and_database_integrity_verified": true
+  },
+  "working_qwen": {
+    "synthetic_text_only": true,
+    "status": "flagged",
+    "separate_findings": 2,
+    "synthetic_key_parts_still_visible": 0,
+    "timecodes_preserved": true,
+    "neutral_task_preserved": true,
+    "elapsed_seconds": 108.86,
+    "external_generation_called": false
+  }
+}

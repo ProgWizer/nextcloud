@@ -150,6 +150,24 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(decision.findings), 1)
         self.assertNotIn(quote, render_processed_copy(text, decision, "Synthetic overlap"))
 
+    async def test_multiline_quote_is_verified_against_its_first_timecode(self):
+        first = "- **00:00:01.000–00:00:02.000** До "
+        second = "- **00:00:02.000–00:00:03.000** "
+        quote = "TEST-ALPHA\n"+second+"TEST-BRAVO"
+        text = first+quote+" после.\n"
+        self.result = {"status": "flagged", "confidence": .99, "findings": [
+            {"category": "Конфиденциальная информация о клиентах", "quote": quote,
+             "timecode": "00:00:01.000", "reason": "Synthetic"}]}
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(decision.status, "flagged")
+        marker = "[СКРЫТО: Конфиденциальная информация о клиентах]"
+        expected = first+marker+"\n"+second+marker+" после.\n"
+        self.assertTrue(render_processed_copy(text, decision, "fixture").endswith(expected))
+        self.result["findings"][0]["timecode"] = "00:09:00.000"
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(decision.status, "review")
+        self.assertTrue(render_processed_copy(text, decision, "fixture").endswith(expected))
+
 
 class TranscriptChunkTests(unittest.TestCase):
     def test_single_long_line_is_bounded_without_losing_words_or_boundary_values(self):
@@ -201,6 +219,19 @@ class MaskingTests(unittest.TestCase):
         result, count = mask_transcript(self.transcript, (finding,))
         self.assertEqual(count, 1)
         self.assertNotIn("TEST-ONLY-SECRET-12345", result)
+
+    def test_multiline_quote_masks_only_the_selected_occurrence_and_preserves_other_findings(self):
+        text = ("- **00:00:01.000–00:00:02.000** Первый TEST-ALPHA\r\n\r\nTEST-BRAVO.\r\n"
+                "- **00:00:03.000–00:00:04.000** Второй TEST-ALPHA\r\n\r\nTEST-BRAVO.\r\n"
+                "- **00:00:04.000–00:00:05.000** Секрет TEST-CHARLIE.\r\n")
+        findings = (Finding("Пароли и ключи", "TEST-ALPHA\n\nTEST-BRAVO", "00:00:03.000", "тест"),
+                    Finding("Пароли и ключи", "TEST-CHARLIE", "00:00:04.000", "тест"))
+        result, count = mask_transcript(text, findings)
+        marker = "[СКРЫТО: Пароли и ключи]"
+        self.assertEqual(count, 2)
+        self.assertIn("Первый TEST-ALPHA\n\nTEST-BRAVO.", result)
+        self.assertIn(f"Второй {marker}\n\n{marker}.", result)
+        self.assertIn(f"00:00:04.000–00:00:05.000** Секрет {marker}.", result)
 
     def test_manual_review_stays_blocked_and_redacts_known_finding(self):
         finding = Finding("Пароли и ключи", "TEST-ONLY-SECRET-12345", "00:00:01.000", "тест")
