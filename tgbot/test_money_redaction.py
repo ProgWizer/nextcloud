@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from local_check import check_copy
-from moderation import ModerationResult, render_processed_copy
+from moderation import Finding, ModerationResult, render_processed_copy
 from monetary_redaction import MARKER, mask_money
 
 
@@ -18,6 +18,12 @@ class MoneyTests(unittest.TestCase):
             '250 USD', '300 евро', 'две тысячи тенге', '50 копеек',
             'сто рублей и пятьдесят копеек',
             '100руб', '100–200₽', 'USD100', 'KZT 250', 'двадцать рублей',
+            'миллион рублей', 'миллионом рублей', 'полмиллиона рублей',
+            'пол-миллиона рублей', 'пол миллиона рублей', 'тысяча евро',
+            'от тысячи до двух тысяч рублей', 'от миллиона до полутора миллионов рублей',
+            'с пятисот до тысячи рублей', '1 млн 250 тыс. руб.', '250тыс. руб.',
+            'два миллиона 200 тысяч рублей', 'от 1 млн ₽ до 2 млн ₽', '1 млн ₽ – 2 млн ₽',
+            'два миллиона 200 рублей',
         ]
         for amount in examples:
             with self.subTest(amount=amount):
@@ -40,6 +46,8 @@ class MoneyTests(unittest.TestCase):
             '- **00:00:01.000–00:00:02.000** Код 125000.',
             'Цена изменилась на 10%. Скидка двадцать процентов.',
             'Проверить 15 задач, срок 2026-10-21.',
+            'Тысяча участников, полмиллиона записей и от миллиона до двух миллионов заявок.',
+            'Рост от тысячи до двух тысяч процентов. Срок с 10:00 до 11:00.',
             'Бюджет: [СКРЫТО: Денежные суммы]',
         ]
         for text in examples:
@@ -50,6 +58,13 @@ class MoneyTests(unittest.TestCase):
         text, hits = mask_money('Заплатили 100 рублей.')
         self.assertEqual(hits, 1)
         self.assertEqual(mask_money(text), (text, 0))
+
+    def test_previously_partially_masked_range_loses_the_remaining_bound(self):
+        self.assertEqual(mask_money(f'Бюджет от тысячи до {MARKER}.'), (f'Бюджет {MARKER}.', 1))
+
+    def test_price_on_the_same_line_as_a_time_keeps_the_time(self):
+        self.assertEqual(mask_money('В 14:00 — 200 рублей.'), (f'В 14:00 — {MARKER}.', 1))
+        self.assertEqual(mask_money('Цена:100 рублей.'), (f'Цена:{MARKER}.', 1))
 
     def test_markers_never_exempt_nearby_values_or_values_inserted_inside_a_marker(self):
         for text in (MARKER+"; ещё 75 000 рублей.", "[СКРЫТО: Денежные суммы 75 000 рублей]"):
@@ -62,15 +77,26 @@ class MoneyTests(unittest.TestCase):
         # A full input-size numeric run must be handled without suffix retries.
         text = 'сто ' * 25_000
         self.assertEqual(mask_money(text), (text, 0))
+        text = '1 млн ' * 16_000
+        self.assertEqual(mask_money(text), (text, 0))
 
 
 class LocalMoneyCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_model_hit_covers_the_entire_original_range(self):
+        finding = Finding('Денежные суммы', 'двух тысяч рублей', '', 'Денежная сумма')
+        backend = SimpleNamespace(fetch_policy=AsyncMock(return_value='test-policy'),
+                                  moderate_transcript=AsyncMock(return_value=ModerationResult('flagged', (finding,), 'test', 1)),
+                                  unload_moderator=AsyncMock(), render_processed_copy=render_processed_copy)
+        cleaned, result = await check_copy(backend, 'Цена от тысячи до двух тысяч рублей. Встреча в 12:30.', 'synthetic')
+        self.assertEqual(result.status, 'flagged')
+        self.assertIn(f'Цена {MARKER}. Встреча в 12:30.', cleaned)
+
     async def test_model_miss_is_masked_but_stays_blocked(self):
         backend = SimpleNamespace(fetch_policy=AsyncMock(return_value='test-policy'),
                                   moderate_transcript=AsyncMock(return_value=ModerationResult('passed', (), 'test', 1)),
                                   unload_moderator=AsyncMock(), render_processed_copy=render_processed_copy)
-        cleaned, result = await check_copy(backend, 'Цена сто тысяч рублей.', 'synthetic')
+        cleaned, result = await check_copy(backend, 'Цена от тысячи до двух тысяч рублей.', 'synthetic')
         self.assertEqual(result.status, 'review')
         self.assertIn(MARKER, cleaned)
-        self.assertNotIn('сто тысяч', cleaned)
+        self.assertNotIn('тысяч', cleaned)
         self.assertIn('Нужна ручная проверка', cleaned)

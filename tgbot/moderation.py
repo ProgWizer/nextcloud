@@ -10,7 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
-from monetary_redaction import mask_money
+from monetary_redaction import MARKER as MONEY_MARKER, mask_money, money_spans
 
 MAX_POLICY_BYTES = 20_000
 CHUNK_CHAR_LIMIT = 7_000
@@ -325,12 +325,13 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
 
 
 def mask_transcript(text: str, findings: tuple[Finding, ...]) -> tuple[str, int]:
-    """Mask only model-provided exact quotes on matching timestamped lines.
+    """Mask exact quotes on their original lines, expanding partial money hits.
 
     A quote that cannot be located unambiguously is a review condition, never
     a reason to forward the unmodified text as approved.
     """
     lines = text.splitlines()
+    replacements = {}
     masked = 0
     for finding in findings:
         matching = [
@@ -342,11 +343,28 @@ def mask_transcript(text: str, findings: tuple[Finding, ...]) -> tuple[str, int]
         if not matching:
             raise ValueError("A finding could not be matched to any transcript line")
         for index in matching:
-            lines[index] = lines[index].replace(
-                finding.quote,
-                f"[СКРЫТО: {finding.category}]",
-            )
+            spans = replacements.setdefault(index, [])
+            spans.extend((match.start(), match.end(), f"[СКРЫТО: {finding.category}]", True)
+                         for match in re.finditer(re.escape(finding.quote), lines[index]))
         masked += len(matching)
+    for index, spans in replacements.items():
+        line = lines[index]
+        spans.extend((start, end, MONEY_MARKER, False) for start, end in money_spans(line))
+        merged = []
+        for start, end, marker, finding in sorted(spans):
+            if merged and start < merged[-1][1]:
+                left, right, previous, found = merged[-1]
+                label = MONEY_MARKER if MONEY_MARKER in (previous, marker) else previous
+                merged[-1] = (left, max(right, end), label, found or finding)
+            else:
+                merged.append((start, end, marker, finding))
+        parts, last = [], 0
+        for start, end, marker, found in merged:
+            if found:
+                parts.extend((line[last:start], marker))
+                last = end
+        parts.append(line[last:])
+        lines[index] = ''.join(parts)
     return "\n".join(lines) + ("\n" if text.endswith("\n") else ""), masked
 
 

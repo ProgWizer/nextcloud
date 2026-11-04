@@ -336,7 +336,12 @@ def register(router, backend):
             or len(material['checked_text'])>int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
             await query.answer('Протокол сейчас недоступен.',show_alert=True)
             return
-        claimed = store.claim_generation(parts[1],query.from_user.id,parts[2])
+        try:
+            claimed = store.claim_generation(parts[1],query.from_user.id,parts[2])
+        except store.MaterialNeedsLocalReview:
+            await query.answer('В очищенной копии остались денежные суммы. Откройте встречу в «Моих материалах» '
+                               'и нажмите «Проверить очищенный текст».', show_alert=True)
+            return
         if not claimed:
             await query.answer('Подтверждение устарело или запрос уже выполнялся. Откройте итог встречи.',show_alert=True)
             return

@@ -780,25 +780,36 @@ def generation_version(item: dict) -> str:
     return version
 
 
+class MaterialNeedsLocalReview(Exception):
+    """A newer local guard found missed data in the previously approved copy."""
+
+
 def claim_generation(material_id: str, user_id: int, version: str) -> dict | None:
     """A durable, owner-bound consent and one-time claim for a passed copy."""
+    from monetary_redaction import money_spans
+
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         current = connection.execute('SELECT * FROM materials WHERE id=? AND user_id=?',(material_id,user_id)).fetchone()
         if not current:
             return None
         current = dict(current)
-        if (current['generation_state'] != 'ready' and not can_retry_generation(current)
+        if (current['status'] != 'passed' or not current['checked_text'] or current['policy_hash'] is None
+                or (current['generation_state'] != 'ready' and not can_retry_generation(current))
                 or generation_version(current) != version):
             return None
-        cursor = connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?,
-            failure_stage=CASE WHEN failure_stage IN ('openai_region','openai_auth') THEN NULL ELSE failure_stage END
-            WHERE id=? AND user_id=? AND status='passed' AND checked_text!='' AND policy_hash IS NOT NULL
-            AND generation_state=?""", (int(time.time()),material_id,user_id,current['generation_state']))
-        if cursor.rowcount != 1:
-            return None
-        row = connection.execute('SELECT * FROM materials WHERE id=?', (material_id,)).fetchone()
-    return dict(row)
+        now = int(time.time())
+        if money_spans(current['checked_text']):
+            connection.execute("""UPDATE materials SET status='review',generation_state='ready',
+                failure_stage=NULL,generation_nonce=NULL,updated_at=?
+                WHERE id=? AND user_id=? AND draft_id IS NULL""", (now,material_id,user_id))
+        else:
+            connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?,
+                failure_stage=CASE WHEN failure_stage IN ('openai_region','openai_auth') THEN NULL ELSE failure_stage END
+                WHERE id=? AND user_id=?""", (now,material_id,user_id))
+            row = connection.execute('SELECT * FROM materials WHERE id=?', (material_id,)).fetchone()
+            return dict(row)
+    raise MaterialNeedsLocalReview
 
 
 def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> None:

@@ -208,6 +208,24 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(material['generation_state'],'done')
         self.assertEqual(material['protocol_text'],'Синтетический протокол')
 
+    async def test_previously_passed_copy_with_missed_amount_stays_local(self):
+        ident = store.create_material(101,'Тест','meeting')
+        text = 'Бюджет полмиллиона рублей.'
+        store.update_material(ident,101,status='passed',checked_text=text,policy_hash='old-policy')
+        version = store.generation_version(store.get_material(ident,101))
+        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,
+                                data=f'gpt:{ident}:{version}',answer=AsyncMock())
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture'}), \
+             patch('bot.create_meeting_draft',new=AsyncMock()) as cloud:
+            await bot.approve_gpt_handler(query)
+        cloud.assert_not_awaited()
+        self.assertIn('Проверить очищенный текст',query.answer.await_args.args[0])
+        material = store.get_material(ident,101)
+        self.assertEqual(material['checked_text'],text)
+        self.assertEqual((material['status'],material['generation_state']),('review','ready'))
+        self.assertIn('Проверить очищенный текст',
+                      [button.text for row in ui.material_buttons(material).inline_keyboard for button in row])
+
     async def test_region_denial_is_persisted_and_confirmation_cannot_repeat(self):
         from openai_pipeline import UnsupportedOpenAIRegion
 

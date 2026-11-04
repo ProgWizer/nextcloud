@@ -12,18 +12,21 @@ WORDS = (
     r"десять|одиннадцать|двенадцать|тринадцать|четырнадцать|пятнадцать|шестнадцать|"
     r"семнадцать|восемнадцать|девятнадцать|двадцать|тридцать|сорок|пятьдесят|"
     r"шестьдесят|семьдесят|восемьдесят|девяносто|сто|двести|триста|четыреста|"
-    r"пятьсот|шестьсот|семьсот|восемьсот|девятьсот|полтора|полторы|"
+    r"пятьсот|шестьсот|семьсот|восемьсот|девятьсот|полтора|полторы|полутора|"
     r"одного|одной|двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|"
     r"десяти|одиннадцати|двенадцати|тринадцати|четырнадцати|пятнадцати|"
     r"шестнадцати|семнадцати|восемнадцати|девятнадцати|двадцати|тридцати|"
     r"сорока|пятидесяти|шестидесяти|семидесяти|восьмидесяти|девяноста|"
     r"ста|двухсот|тр[её]хсот|четыр[её]хсот|пятисот|шестисот|семисот|восьмисот|девятисот"
 )
-SCALE = r"(?:тысяч(?:а|и|у)?|миллион(?:а|ов)?|миллиард(?:а|ов)?|триллион(?:а|ов)?|тыс\.?|млн\.?|млрд\.?)"
-TOKEN = rf"(?:{WORDS}|{SCALE})"
-WORD_NUMBER = rf"(?:{WORDS})(?:{SEP}(?:{TOKEN}|с{SEP}половиной|целых|десятых|сотых|и))*"
-NUMBER = rf"(?:{DIGITS}(?:{SEP}{SCALE})?|{WORD_NUMBER})"
-RANGE = rf"(?:от{SEP})?{NUMBER}(?:{GAP}(?:[-–—]|до){GAP}{NUMBER})?"
+SCALE = (rf"(?:пол(?:{SEP}|-)?(?:тысячи|миллиона|миллиарда|триллиона)|"
+         r"тысяч(?:а|и|у|е|ей|ам|ами|ах)?|(?:миллион|миллиард|триллион)(?:а|ов|у|ом|е|ы|ам|ами|ах)?|"
+         r"тыс\.?|млн\.?|млрд\.?|трлн\.?)(?!\w)")
+NUMBER_PART = rf"(?:{DIGITS}{GAP}{SCALE}|(?:{WORDS})(?!\w)|{SCALE})"
+COMPOUND_NUMBER = (rf"{NUMBER_PART}(?:{SEP}(?:(?:и{SEP})?{NUMBER_PART}|с{SEP}половиной|целых|десятых|сотых))*"
+                   rf"(?:{SEP}{DIGITS})?")
+NUMBER = rf"(?:{COMPOUND_NUMBER}|{DIGITS})"
+RANGE = rf"(?:(?:от|с){SEP})?{NUMBER}(?:{GAP}(?:[-–—−]|до){GAP}{NUMBER})?"
 CURRENCY = (
     r"(?:руб(?:\.|лей|ля|ль)?|р\.|коп(?:\.|еек|ейки|ейка|ейку)?|"
     r"доллар(?:ов|а)?|евро|юан(?:ь|я|ей)|тенге|фунт(?:ов|а)?|"
@@ -32,9 +35,10 @@ CURRENCY = (
 # Scan numeric runs once, then check the neighbouring currency. Requiring a
 # trailing currency inside the repeated number expression would retry every
 # suffix of a long number-only transcript (quadratic runtime).
-_AMOUNTS = re.compile(rf"(?<![\w.,]){RANGE}(?:(?!\w)|(?={CURRENCY}(?!\w)))", re.IGNORECASE)
+_AMOUNTS = re.compile(rf"(?<![\w.,])(?<!\d:){RANGE}(?:(?!\w)|(?={CURRENCY}(?!\w)))", re.IGNORECASE)
 _SUFFIX = re.compile(rf"{GAP}{CURRENCY}(?!\w)", re.IGNORECASE)
-_PREFIX_AMOUNTS = re.compile(rf"(?<!\w)(?:USD|EUR|RUB|CNY|KZT|GBP|BYN|₽|\$|€|£|¥){GAP}{RANGE}(?!\w)", re.IGNORECASE)
+_MASKED_SUFFIX = re.compile(rf"{GAP}до{SEP}{re.escape(MARKER)}", re.IGNORECASE)
+_PREFIX_AMOUNTS = re.compile(rf"(?<!\w)(?:USD|EUR|RUB|CNY|KZT|GBP|BYN|₽|\$|€|£|¥){GAP}{RANGE}(?!\w|:\d)", re.IGNORECASE)
 # Without currency, require both an explicit monetary label and a scale. Bare
 # numbers, percentages, dates, headcounts and timecodes are left to the model.
 _CONTEXT = re.compile(
@@ -45,11 +49,11 @@ _CONTEXT = re.compile(
 _HAS_SCALE = re.compile(rf"\b{SCALE}(?!\w)", re.IGNORECASE)
 
 
-def mask_money(text: str) -> tuple[str, int]:
-    """Mask full explicit amounts/ranges, merging overlapping matches."""
+def money_spans(text: str) -> list[tuple[int, int]]:
+    """Locate full amounts and ranges in the original text."""
     spans = [match.span() for match in _PREFIX_AMOUNTS.finditer(text)]
     for match in _AMOUNTS.finditer(text):
-        suffix = _SUFFIX.match(text, match.end())
+        suffix = _SUFFIX.match(text, match.end()) or _MASKED_SUFFIX.match(text, match.end())
         if suffix:
             spans.append((match.start(), suffix.end()))
     for match in _CONTEXT.finditer(text):
@@ -57,10 +61,19 @@ def mask_money(text: str) -> tuple[str, int]:
             spans.append(match.span("amount"))
     merged = []
     for start, end in sorted(spans):
-        if merged and (start <= merged[-1][1] or text[merged[-1][1]:start].strip() == "и"):
+        if merged and (start <= merged[-1][1] or text[merged[-1][1]:start].strip().casefold() in {"и", "до", "-", "–", "—", "−"}):
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
             merged.append((start, end))
-    for start, end in reversed(merged):
-        text = text[:start] + MARKER + text[end:]
-    return text, len(merged)
+    return merged
+
+
+def mask_money(text: str) -> tuple[str, int]:
+    """Mask full explicit amounts/ranges, merging overlapping matches."""
+    spans = money_spans(text)
+    parts, last = [], 0
+    for start, end in spans:
+        parts.extend((text[last:start], MARKER))
+        last = end
+    parts.append(text[last:])
+    return ''.join(parts), len(spans)
