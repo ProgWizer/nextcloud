@@ -82,6 +82,18 @@ class TalkAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mutations[0][1], talk.RECORDING_API+"/recording/abc123")
         self.assertNotIn("json_data", mutations[0][2])
 
+    async def test_stop_waits_for_delayed_backend_confirmation_with_one_delete(self):
+        self.room["callRecording"] = self.after_state = 2
+
+        async def recording_stops(_delay):
+            self.after_state = 0
+
+        with patch.object(talk.asyncio, "sleep", side_effect=recording_stops) as wait:
+            result = await talk.stop_recording("abc123", (await self.snapshot())["version"])
+        self.assertEqual(result["phase"], "awaiting_file")
+        wait.assert_awaited_once()
+        self.assertEqual(self.writes, 1)
+
     async def test_backend_failure_is_reported_as_failed_and_not_retried(self):
         self.after_state = 5
         result = await talk.start_recording("abc123", "audio", (await self.snapshot())["version"])

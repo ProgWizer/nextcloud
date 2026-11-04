@@ -35,5 +35,43 @@
     "candidate_image_manifest": "sha256:00c6c56aa9243a27b5da31a01653f627cace9e653208df9bf28b620916dfa0b5",
     "working_db_copy_migration_preserved_existing_columns_and_rows": true,
     "candidate_deployed_to_working_bot": false
+  },
+  "isolated_nextcloud_acceptance": {
+    "nextcloud_version": "32.0.15",
+    "talk_version": "22.0.19",
+    "deck_version": "1.16.9",
+    "network_internal": true,
+    "published_ports": 0,
+    "production_credentials_used": false,
+    "real_browser_login_flow_v2_bindings": 2,
+    "verified_restored_app_passwords_from_sqlite_and_key_copy": 2,
+    "unbound_actor_denied": true,
+    "private_deck_board_excluded_from_second_user_list": true,
+    "private_talk_room_hidden_and_direct_read_denied_before_invitation": true,
+    "invited_user_sees_room_without_moderator_rights": true,
+    "corporate_accounts_tested": false,
+    "live_talk": {
+      "headed_chromium_participants": 2,
+      "native_local_session_id_length": 255,
+      "participants_observed_after_format_fix": 2,
+      "nonmoderator_recording_control_denied": true,
+      "native_audio_recording_started_and_stopped": true,
+      "stop_readback_allows_delayed_confirmation": true,
+      "stop_repeats_mutation": false,
+      "personal_notification_and_versioned_webdav_download_verified": true,
+      "download_size_bytes": 265061,
+      "audible_audio_duration_seconds": 18.16,
+      "corporate_call_tested": false
+    },
+    "updated_candidate_checks": {
+      "linux_bot_tests_passed": 470,
+      "linux_bot_windows_only_skipped": 6,
+      "linux_backup_tests_passed": 24,
+      "all_required_linux_tests_passed": true,
+      "working_db_copy_migration_preserved_existing_columns_and_rows": true,
+      "candidate_archive_sha256": "21fcf90afae7d9047e07f397796fd0e242623b828ac792a9fd090bfd2a7d62ad",
+      "candidate_image_id": "sha256:541bb27b678c735a63b0733c71dd55cdbecf8673ac089adebc173db3c79333ca",
+      "candidate_deployed_to_working_bot": false
+    }
   }
 }

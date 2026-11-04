@@ -43,12 +43,14 @@ class ParticipantTests(unittest.IsolatedAsyncioTestCase):
         return await talk.participant_snapshot('room123',9,self.now-600)
 
     async def test_only_native_uid_live_session_and_in_call_bit_confirm_presence(self):
-        self.rows += [self.person('invited',inCall=0),self.person('audio_only_bit',inCall=2),
+        self.rows += [self.person('local',sessionIds=['fixture_SESSION_'+'Z'*(255-16)]),
+            self.person('invited',inCall=0),self.person('audio_only_bit',inCall=2),
             self.person('guest',actorType='guests'),self.person('federated',remoteServer='https://other.test'),
             self.person('stale',lastPing=self.now-61),self.person('future',lastPing=self.now+6),
             self.person('no_session',sessionIds=[]),self.person('bad_session',sessionIds=['0'])]
         result = await self.read()
-        self.assertEqual(result['people'],[{'uid':'bob','in_call':3,'last_ping':self.now-2}])
+        self.assertEqual(result['people'],[{'uid':uid,'in_call':3,'last_ping':self.now-2}
+                                           for uid in ('bob','local')])
         self.assertNotIn('fixture_SESSION_',repr(result))
         self.assertNotIn('Секретное имя',repr(result))
         self.assertEqual(self.rooms.await_count,2)

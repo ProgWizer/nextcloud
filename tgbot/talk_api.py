@@ -4,6 +4,7 @@ The official Talk recording backend joins the media call; a POST to /call alone
 does not capture audio. Call mutations only from a durable, confirmed action.
 This module never retries writes, acquires recordings, or invents attendance.
 """
+import asyncio
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
@@ -179,7 +180,9 @@ async def participant_snapshot(token, room_id, call_start):
         if type(flags) is not int or not 0<=flags<=15 or type(ping) is not int or not isinstance(sessions,list):
             incomplete = True
             continue
-        live_session = (0<len(sessions)<=50 and all(isinstance(value,str) and len(value)==512
+        # Talk 22 generates 255-character local sessions. The v4 API also
+        # documents 512-character session IDs.
+        live_session = (0<len(sessions)<=50 and all(isinstance(value,str) and len(value) in {255,512}
                         and not any(ord(c)<33 or ord(c)==127 for c in value) for value in sessions))
         if flags&1 and live_session and call_start<=ping<=source_at+5 and source_at-60<=ping:
             people[uid] = {'uid':uid,'last_ping':ping,'in_call':flags}
@@ -238,11 +241,19 @@ async def _change(token, expected_version, *, mode=None):
     except Exception:
         raise TalkUncertain("Результат запроса записи не подтверждён. Проверьте Talk; повтор не отправлен.") from None
     try:
-        after = await recording_snapshot(token)
-        if (after["server"] != current["server"] or after["uid"] != current["uid"]
-                or after["room"]["id"] != room["id"] or after["room"]["call_start"] != room["call_start"]):
-            raise TalkError("Звонок сменился.")
-        state = after["room"]["recording"]
+        # Talk can acknowledge DELETE before the recorder reports that it stopped.
+        delays = (0, 0.5, 1, 2, 4) if mode is None else (0,)
+        async with asyncio.timeout(10):
+            for delay in delays:
+                if delay:
+                    await asyncio.sleep(delay)
+                after = await recording_snapshot(token)
+                if (after["server"] != current["server"] or after["uid"] != current["uid"]
+                        or after["room"]["id"] != room["id"] or after["room"]["call_start"] != room["call_start"]):
+                    raise TalkError("Звонок сменился.")
+                state = after["room"]["recording"]
+                if mode is not None or state != room["recording"]:
+                    break
         if mode is None:
             if state != 0:
                 raise TalkError("Остановка ещё не подтверждена.")
