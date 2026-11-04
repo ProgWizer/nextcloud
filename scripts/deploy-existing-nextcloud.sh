@@ -5,8 +5,13 @@ umask 077
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-up}"
 case "$MODE" in up|check|status|logs|stop) ;; *)
-  echo "Использование: $0 [up|check|status|logs|stop]" >&2; exit 2 ;;
+  echo "Использование: $0 [up|check|status|logs|stop] [--installed-profile /путь/profile.json]" >&2; exit 2 ;;
 esac
+
+if [[ $# == 3 && $2 == --installed-profile ]]; then
+  exec python3 "$ROOT_DIR/scripts/deploy-installed-bot.py" "$MODE" "$3"
+fi
+[[ $# -le 1 ]] || { echo "Укажите режим и при необходимости --installed-profile." >&2; exit 2; }
 
 command -v docker >/dev/null || { echo "Не найден Docker CLI." >&2; exit 1; }
 BOT_ENV="$ROOT_DIR/tgbot/.env"

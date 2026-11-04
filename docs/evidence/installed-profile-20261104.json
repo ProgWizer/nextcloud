@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-04",
+  "active_profile": {
+    "manifest_on_vm": "/srv/meetingbot-ops/installed-20261104/profile.json",
+    "managed_services": ["telegram-bot-api", "moderator", "telemost-recorder", "tgbot"],
+    "compose_hashes_match_existing_containers": true,
+    "wrong_image_and_published_port_rejected": true,
+    "shared_backup_lock_respected": true
+  },
+  "repeat_deploy": {
+    "checked_utc": "2026-11-04T14:42:00.982004+00:00",
+    "compose_up_passes": 2,
+    "proxy_preflight_passes": 2,
+    "telegram_getme_passes": 2,
+    "container_ids_images_mounts_and_start_times_preserved": true,
+    "talk_hpb_preserved": true,
+    "sqlite_integrity": true,
+    "rows_preserved": {"materials": 11, "drafts": 10, "telegram_receipts": 101, "identities": 0}
+  },
+  "restart": {
+    "checked_utc": "2026-11-04T14:39:42.571152+00:00",
+    "docker_autostart_enabled": true,
+    "restart_policy_verified": "unless-stopped",
+    "idle_check_passed": true,
+    "bot_only_restart": true,
+    "polling_and_health_returned": true,
+    "telegram_getme_passed": true,
+    "telegram_conflict": false,
+    "other_container_ids_and_start_times_preserved": true,
+    "time_to_health_and_verification_seconds": 10.4,
+    "host_reboot_tested": false
+  },
+  "encrypted_profile_snapshot": {
+    "archive_sha256": "5112ba5728ad0c1e0509023a58c4e3d9d70e4c4eab05afbe6c179b7b5da631b4",
+    "files": 10,
+    "sqlite_tables": 41,
+    "includes_active_compose_and_proxy_settings": true,
+    "includes_sqlite_and_identity_key": true,
+    "saved_off_vm": true,
+    "owner_age_authentication_and_file_hashes_verified": true,
+    "sqlite_integrity_and_all_table_counts_verified": true,
+    "includes_current_runtime_images": false,
+    "includes_external_nextcloud": false
+  }
+}
