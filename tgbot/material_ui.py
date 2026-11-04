@@ -18,6 +18,8 @@ import workflow_store as store
 router = Router(name='materials')
 CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Обработать встречу', 'Мои материалы', 'Помощь', 'Меню'
 EVENT = 'Создать событие'
+PROTOCOL_REGION_UNAVAILABLE = ('OpenAI отклонил запрос из региона, где работает бот. Расшифровка сохранена. '
+                               'Администратору нужно проверить условия доступа к генератору.')
 MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Конференции', 'Мне выполнить', 'Мне проверить',
                'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
                'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
@@ -208,7 +210,8 @@ def material_text(item: dict) -> str:
     if item['generation_state'] == 'generating':
         text += '\n\nГотовлю протокол. Дождитесь сообщения о готовности.'
     elif item['generation_state'] == 'attention':
-        text += '\n\nПолучение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.'
+        text += '\n\n' + (PROTOCOL_REGION_UNAVAILABLE if item.get('failure_stage') == 'openai_region' else
+                          'Получение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.')
     elif item['generation_state'] == 'done':
         text += '\n\nПротокол и предложения готовы к просмотру.'
     elif item['kind'] == 'meeting' and item['status'] == 'passed' and not os.getenv('OPENAI_API_KEY','').strip():

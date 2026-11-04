@@ -785,10 +785,11 @@ def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: s
                            (draft_id,protocol,int(time.time()),material_id,user_id))
 
 
-def generation_attention(material_id: str, user_id: int) -> None:
+def generation_attention(material_id: str, user_id: int, *, failure_stage: str | None = None) -> None:
     with _connect() as connection:
-        connection.execute("UPDATE materials SET generation_state='attention',updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
-                           (int(time.time()),material_id,user_id))
+        connection.execute("""UPDATE materials SET generation_state='attention',failure_stage=COALESCE(?,failure_stage),
+                              updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'""",
+                           (failure_stage,int(time.time()),material_id,user_id))
 
 
 def recover_interrupted_materials() -> None:

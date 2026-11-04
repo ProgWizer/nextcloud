@@ -21,6 +21,7 @@ import media_jobs as jobs
 import material_checks
 from media_runner import MediaRunner
 from card_draft import draft_from_text
+from openai_pipeline import UnsupportedOpenAIRegion
 
 
 def register(router, backend):
@@ -351,6 +352,10 @@ def register(router, backend):
             await progress.edit_text('Протокол готов. Проверьте предложения перед созданием.')
             await ui.send_material(query.message,claimed['id'],query.from_user.id)
             logging.info('Protocol completed: model=%s input_tokens=%s output_tokens=%s',usage.get('model'),usage.get('input_tokens'),usage.get('output_tokens'))
+        except UnsupportedOpenAIRegion:
+            logging.warning('OpenAI rejected protocol generation from the deployment region')
+            store.generation_attention(claimed['id'],query.from_user.id,failure_stage='openai_region')
+            await progress.edit_text(ui.PROTOCOL_REGION_UNAVAILABLE)
         except Exception:
             logging.exception('User-approved protocol request failed; automatic repeat blocked')
             store.generation_attention(claimed['id'],query.from_user.id)

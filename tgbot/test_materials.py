@@ -208,6 +208,27 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(material['generation_state'],'done')
         self.assertEqual(material['protocol_text'],'Синтетический протокол')
 
+    async def test_region_denial_is_persisted_and_confirmation_cannot_repeat(self):
+        from openai_pipeline import UnsupportedOpenAIRegion
+
+        ident = store.create_material(101,'Тест','meeting')
+        store.update_material(ident,101,status='passed',raw_text='Исходник',checked_text='Копия',policy_hash='p')
+        version = store.material_version(store.get_material(ident,101))
+        progress = SimpleNamespace(edit_text=AsyncMock())
+        self.message.answer.return_value = progress
+        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,
+                                data=f'gpt:{ident}:{version}',answer=AsyncMock())
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture'}), \
+             patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
+            await bot.approve_gpt_handler(query)
+            await bot.approve_gpt_handler(query)
+        cloud.assert_awaited_once_with('Копия')
+        progress.edit_text.assert_awaited_with(ui.PROTOCOL_REGION_UNAVAILABLE)
+        material = store.get_material(ident,101)
+        self.assertEqual((material['generation_state'],material['failure_stage']),('attention','openai_region'))
+        self.assertIn(ui.PROTOCOL_REGION_UNAVAILABLE,ui.material_text(material))
+        self.assertEqual(material['raw_text'],'Исходник')
+
     async def test_reading_raw_text_does_not_replace_running_progress_message(self):
         ident = store.create_material(101,'Тест','meeting')
         store.update_material(ident,101,status='checking',raw_text='Синтетическая расшифровка')

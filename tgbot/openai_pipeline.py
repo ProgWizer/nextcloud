@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+from asyncio import IncompleteReadError
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 MAX_INPUT_CHARS = 100_000
 MAX_OUTPUT_TOKENS = 3_000
+
+
+class UnsupportedOpenAIRegion(RuntimeError):
+    """The provider explicitly refused admission from the deployment's region."""
+
 
 NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
@@ -165,6 +171,18 @@ async def create_meeting_draft(approved_text: str, mode: str = "meeting") -> tup
             json=payload,
         ) as response:
             if response.status != 200:
+                if response.status == 403 and response.content_type == "application/json":
+                    # Inspect only a bounded error object. Never log the body.
+                    try:
+                        await response.content.readexactly(4097)
+                    except IncompleteReadError as exc:
+                        try:
+                            payload_error = json.loads(exc.partial)
+                        except ValueError:
+                            payload_error = None
+                        error = payload_error.get("error") if isinstance(payload_error, dict) else None
+                        if isinstance(error, dict) and error.get("code") == "unsupported_country_region_territory":
+                            raise UnsupportedOpenAIRegion("OpenAI denied access from this region") from None
                 # Do not log or return response body: it can echo submitted data.
                 raise RuntimeError(f"OpenAI API returned HTTP {response.status}")
             result = await response.json()

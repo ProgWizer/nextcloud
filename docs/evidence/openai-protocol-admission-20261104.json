@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-04",
+  "working_container_test": {
+    "synthetic_meeting_only": true,
+    "isolated_sqlite": true,
+    "review_preview_other_owner_stale_and_repeat_blocked": true,
+    "authorized_fixture_api_calls": 1,
+    "responses_http_status": 403,
+    "generation_state_after_denial": "attention",
+    "protocol_saved": false,
+    "nextcloud_objects_written": false,
+    "telegram_messages_sent": false,
+    "models_get_without_key_http_status": 403,
+    "models_get_provider_error_code": "unsupported_country_region_territory",
+    "models_get_meeting_payload_sent": false
+  },
+  "candidate": {
+    "known_region_denial_persisted_and_shown": true,
+    "same_confirmation_cannot_replay": true,
+    "other_forbidden_errors_keep_existing_handling": true,
+    "raw_response_body_omitted_from_messages_and_logs": true,
+    "archive_sha256": "5baf0a633cfff96a82d03cb168a1486bcd10f592850b1adfa4fd949fc034d87a",
+    "image_id": "sha256:8f294143f86e44b146e1bdd1c52fb239f0b7de67d30064c556c44812bf8e86eb",
+    "linux_bot_tests_run": 483,
+    "linux_bot_tests_passed": 477,
+    "linux_backup_tests_passed": 24,
+    "windows_bot_tests_run": 483,
+    "windows_bot_tests_passed": 479,
+    "existing_owner_file_download_verified_in_same_candidate": true,
+    "deployment_profile_prepared": true,
+    "candidate_deployed_to_working_bot": false
+  }
+}
