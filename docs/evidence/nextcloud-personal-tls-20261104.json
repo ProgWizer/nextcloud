@@ -95,6 +95,32 @@
     "control_words_recognized": true,
     "actual_telegram_upload_verified": false
   },
+  "isolated_wiki_answer_fixture": {
+    "nextcloud_version": "32.0.15",
+    "collectives_version": "4.7.1",
+    "real_browser_bindings": 2,
+    "local_model": "qwen3.5:4b-q4_K_M",
+    "ollama_version": "0.34.2",
+    "model_files_read_only": true,
+    "isolated_internal_network": true,
+    "current_article_exact_quote_and_file_link_verified": true,
+    "archive_excluded": true,
+    "missing_instruction_reported": true,
+    "second_actor_read_shared_current_article_before_revocation": true,
+    "revoked_membership_withheld_selected_quote_and_source_link": true,
+    "new_read_denied_after_revocation": true,
+    "corporate_wiki_used": false
+  },
+  "prior_runtime_image_archive_copy": {
+    "archive_bytes": 5318410205,
+    "first_local_prefix_bytes": 186580992,
+    "local_prefix_hash_matched_the_encrypted_file_on_vm": true,
+    "bounded_resume_extended_existing_copy": true,
+    "docker_save_actual_proxy_image_id_uses_oci_descriptor": true,
+    "updated_verifier_accepted_exact_native_docker_save_image_id": true,
+    "background_transfer_progress_observed_bytes": 205979648,
+    "complete_archive_off_vm_verified": false
+  },
   "isolated_nextcloud_acceptance": {
     "nextcloud_version": "32.0.15",
     "talk_version": "22.0.19",
