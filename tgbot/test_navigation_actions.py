@@ -159,18 +159,31 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(posts),1)
             self.assertEqual(posts[0].kwargs['json_data']['permissions'],1)
             self.assertEqual(posts[0].kwargs['json_data']['shareType'],0)
-        props=b'<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><oc:fileid>123</oc:fileid></d:multistatus>'
+        path = '/remote.php/dav/files/testbot/'+nc._safe_path('Записи встреч','synthetic.ogg')
+        props=(f'<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response><d:href>{path}</d:href>'
+               '<d:propstat><d:prop><oc:fileid>123</oc:fileid><d:resourcetype/></d:prop>'
+               '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>').encode()
         with patch.object(nc,'_request',new=AsyncMock(return_value=(207,props))), \
-             patch.object(nc,'source_folder_access',new=AsyncMock(return_value=False)):
-            with self.assertRaises(nc.NextcloudError):
+             patch.object(nc,'source_folder_access',new=AsyncMock(return_value=False)) as access:
+            with self.assertRaisesRegex(nc.NextcloudError,'доступ владельцу'):
                 await nc._file_browser_link('Записи встреч','synthetic.ogg')
+            access.assert_awaited_once_with('Записи встреч')
 
     async def test_sources_show_each_result_without_inventing_missing_file(self):
         with patch.object(nc,'_file_browser_link',new=AsyncMock(side_effect=[None,'http://synthetic.invalid/file/2',nc.NextcloudError('Нет доступа')])):
-            results=await nc.material_sources({'recording_name':'synthetic.ogg','transcript_name':'synthetic.md'})
+            results=await nc.material_sources({'recording_name':'synthetic.ogg','transcript_name':'synthetic.md','cloud_saved':1})
         self.assertIsNone(results[0]['url'])
         self.assertTrue(results[1]['url'])
         self.assertEqual(results[2]['message'],'Нет доступа')
+
+    async def test_failed_new_checked_copy_does_not_link_an_old_version(self):
+        with patch.object(nc,'_file_browser_link',new=AsyncMock(return_value='http://synthetic.invalid/file/1')) as lookup:
+            results = await nc.material_sources({'transcript_name':'synthetic.md','checked_name':'','cloud_saved':0,
+                                                'failure_stage':'review_save'})
+        lookup.assert_awaited_once()
+        self.assertEqual(lookup.await_args.args[1], 'synthetic.md')
+        self.assertIsNone(results[2]['url'])
+        self.assertEqual(results[2]['message'],'Сохранение пока не подтверждено.')
 
     async def test_all_destination_pages_and_empty_stack_have_navigation(self):
         from card_draft import draft_from_text

@@ -5,10 +5,66 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from xml.sax.saxutils import escape
+
+from aiohttp import web
 
 import bot
 import workflow_store as store
 from moderation import ModerationResult
+
+
+class NextcloudUploadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_put_requires_dav_confirmation_for_the_exact_uploaded_file(self):
+        import identity
+        import nextcloud_objects as nc
+
+        content = b'synthetic-only'
+        verification = 'confirmed'
+        events = []
+
+        async def dav(request):
+            events.append((request.method, request.path))
+            if request.method == 'MKCOL':
+                return web.Response(status=405)
+            if request.method == 'PUT':
+                self.assertEqual(await request.read(), content)
+                return web.Response(status=200, headers={'ETag':'"uploaded"'})
+            self.assertEqual(request.method, 'PROPFIND')
+            self.assertEqual(request.headers['Depth'], '0')
+            if verification == 'missing':
+                return web.Response(status=404)
+            href = request.raw_path + ('.old' if verification == 'wrong_path' else '')
+            length = len(content) + (verification == 'wrong_size')
+            etag = 'previous' if verification == 'old_version' else 'uploaded'
+            status = '404 Not Found' if verification == 'failed_propstat' else '200 OK'
+            kind = '<d:collection/>' if verification == 'folder' else ''
+            return web.Response(status=207, text=(
+                f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>{escape(href)}</d:href><d:propstat>'
+                f'<d:prop><d:resourcetype>{kind}</d:resourcetype><d:getcontentlength>{length}</d:getcontentlength>'
+                f'<d:getetag>"{etag}"</d:getetag></d:prop><d:status>HTTP/1.1 {status}</d:status>'
+                '</d:propstat></d:response></d:multistatus>'))
+
+        app = web.Application()
+        app.router.add_route('*','/{path:.*}',dav)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner,'127.0.0.1',0)
+        await site.start()
+        port = runner.addresses[0][1]
+        settings = {'NEXTCLOUD_BASE_URL':f'http://127.0.0.1:{port}/cloud',
+                    'NEXTCLOUD_USER':'synthetic','NEXTCLOUD_PASSWORD':'fixture'}
+        with patch.dict(os.environ,settings,clear=True), identity.service_scope(), tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)/'local.md'
+            source.write_bytes(content)
+            folder, filename = 'Контрольные встречи', 'Сохранённая версия.md'
+            await bot.upload_to_nextcloud(source,folder,remote_name=filename)
+            target = '/cloud/remote.php/dav/files/synthetic/'+folder+'/'+filename
+            self.assertEqual(events,[('MKCOL',target.rsplit('/',1)[0]),('PUT',target),('PROPFIND',target)])
+            for verification in ('missing','wrong_path','wrong_size','old_version','failed_propstat','folder'):
+                with self.subTest(verification=verification), self.assertRaisesRegex(nc.NextcloudError,'не подтверждено'):
+                    await bot.upload_to_nextcloud(source,folder,remote_name=filename)
 
 
 class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
@@ -133,7 +189,20 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(material['raw_text'])
         self.assertTrue(material['checked_text'])
         self.assertEqual(material['cloud_saved'],0)
-        self.assertIn('сохранение в Nextcloud не подтверждено',self.status.edit_text.call_args.args[0])
+        self.assertIn('Сохранение в Nextcloud не подтверждено',self.status.edit_text.call_args.args[0])
+
+    async def test_failed_checked_upload_keeps_partial_progress_and_local_copy(self):
+        async def upload(source, folder, **kwargs):
+            if source.name.endswith('.checked.md'):
+                raise RuntimeError('synthetic upload failure')
+            await self.upload(source, folder, **kwargs)
+
+        bot.upload_to_nextcloud.side_effect = upload
+        await self.submit(self.message, self.telegram, selected_mode='meeting')
+        material = store.recent_materials(101)[0]
+        self.assertTrue(material['recording_name'] and material['transcript_name'] and material['checked_text'])
+        self.assertFalse(material['checked_name'] or material['cloud_saved'])
+        self.assertIn('сохранение 2 из 3 файлов',self.status.edit_text.call_args.args[0])
 
     async def test_unselected_recording_is_not_downloaded_until_owner_chooses(self):
         await self.submit(self.message, self.telegram)

@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-04",
+  "existing_meeting_before_and_after_rollout": {
+    "existing_personal_binding_used": true,
+    "recording_http_status": 200,
+    "raw_transcript_http_status": 200,
+    "checked_transcript_http_status": 200,
+    "all_three_file_ids_resolved_after_rollout": true
+  },
+  "transport_regressions": {
+    "successful_put_requires_matching_dav_metadata": true,
+    "missing_file_wrong_href_collection_and_failed_property_rejected": true,
+    "wrong_size_and_stale_etag_rejected": true,
+    "partial_save_reports_two_of_three": true,
+    "failed_recheck_does_not_link_an_old_checked_copy": true,
+    "legacy_confirmed_checked_filename_remains_resolvable": true
+  },
+  "verified_source": {
+    "archive_sha256": "c348b13ace1d08b770c53e469f78549efdd370729a05d81650790efae725870e",
+    "image_id": "sha256:6a0afd92a6ed5d8065931d07169ecf49b2ae3bf741727b1d616000a733d8eaa9",
+    "windows_bot_tests_passed": 492,
+    "windows_bot_tests_skipped_for_linux": 4,
+    "linux_bot_tests_passed": 490,
+    "linux_bot_tests_skipped_for_windows": 6,
+    "linux_backup_tests_passed": 24,
+    "private_copy_migration_preserved_existing_rows": true
+  },
+  "installed": {
+    "activated_at_utc": "2026-11-04T18:22:52.425366+00:00",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "existing_binding_authenticated": true,
+    "persistent_volumes_and_database_rows_preserved": true,
+    "encrypted_profile_archive_sha256": "033cb277e18e309f35d291a521d4cce62eec28a41ff6b2da259b390c43e4e64a",
+    "backup_file_hashes_and_database_integrity_verified": true
+  },
+  "working_nextcloud_fixture": {
+    "only_synthetic_content": true,
+    "isolated_owner_folder_created": true,
+    "server_dav_href_size_and_etag_match": true,
+    "new_upload_function_verified": true,
+    "new_dav_file_id_lookup_verified": true,
+    "readback_bytes_matched": true,
+    "isolated_folder_removed": true
+  }
+}

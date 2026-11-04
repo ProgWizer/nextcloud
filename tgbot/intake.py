@@ -164,7 +164,8 @@ def register(router, backend):
         store.update_material(material_id,user_id,status='checking',raw_text=raw_text)
         from local_check import check_copy
         checked, result = await check_copy(backend, raw_text, source_name)
-        store.update_material(material_id,user_id,status='saving',checked_text=checked,policy_hash=result.policy_hash)
+        store.update_material(material_id,user_id,status='saving',checked_text=checked,policy_hash=result.policy_hash,
+                              transcript_name='',checked_name='',cloud_saved=0,cloud_access=0)
         return checked, result.status
 
     async def save_local_card(material_id,user_id,text,timecode='',*,evidence_quote=None):

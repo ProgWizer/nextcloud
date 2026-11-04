@@ -9,7 +9,7 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import aiohttp
 
@@ -585,27 +585,58 @@ async def download_recording(remote_name: str, destination: Path) -> None:
         raise ValueError("Stored recording is empty")
 
 
-async def _file_browser_link(folder: str, filename: str) -> str | None:
-    """Return a Nextcloud Files URL for a file the bot account can read."""
-    _, user, _ = _configuration()
+async def _file_properties(folder: str, filename: str) -> dict[str, ET.Element]:
+    """Read successful DAV properties for the exact file under the current account."""
+    base, user, _ = _configuration()
     path = f"/remote.php/dav/files/{quote(user, safe='')}/{_safe_path(folder, filename)}"
     body = (
         b'<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
-        b'<d:prop><oc:fileid/></d:prop></d:propfind>'
+        b'<d:prop><oc:fileid/><d:resourcetype/><d:getcontentlength/><d:getetag/></d:prop></d:propfind>'
     )
     status, raw = await _request(
         "PROPFIND", path, data=body,
         extra_headers={"Depth": "0", "Content-Type": "application/xml"},
-        expected=(207, 404),
+        expected=(207, 404), response_limit=65536,
     )
     if status == 404:
-        return None
+        return {}
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
-        raise NextcloudError("Не удалось получить ссылку на исходный файл") from exc
-    file_id = root.findtext(".//{http://owncloud.org/ns}fileid")
-    if not file_id or not file_id.isdigit():
+        raise NextcloudError("Не удалось проверить свойства файла Nextcloud") from exc
+    dav = "{DAV:}"
+    if root.tag != dav + 'multistatus':
+        return {}
+    expected_path = unquote(urlparse(base).path.rstrip('/') + path)
+    properties = {}
+    for response in root.findall(dav + 'response'):
+        href = response.findtext(dav + 'href') or ''
+        if unquote(urlparse(href).path) != expected_path:
+            continue
+        for propstat in response.findall(dav + 'propstat'):
+            status_line = (propstat.findtext(dav + 'status') or '').split()
+            props = propstat.find(dav + 'prop')
+            if len(status_line) >= 2 and status_line[0].startswith('HTTP/') and status_line[1] == '200' and props is not None:
+                properties.update((prop.tag, prop) for prop in props)
+    kind = properties.get(dav + 'resourcetype')
+    return properties if kind is not None and kind.find(dav + 'collection') is None else {}
+
+
+async def verify_uploaded_file(folder: str, filename: str, size: int, etag: str | None) -> None:
+    props = await _file_properties(folder, filename)
+    length = props.get('{DAV:}getcontentlength')
+    version = props.get('{DAV:}getetag')
+    if (length is None or length.text != str(size)
+            or (etag and (version is None or version.text != etag))):
+        raise NextcloudError('Сохранение файла в Nextcloud не подтверждено')
+
+
+async def _file_browser_link(folder: str, filename: str) -> str | None:
+    """Return a Nextcloud Files URL for a file the bot account can read."""
+    props = await _file_properties(folder, filename)
+    file_id_property = props.get('{http://owncloud.org/ns}fileid')
+    file_id = file_id_property.text if file_id_property is not None else None
+    if not file_id or not file_id.isascii() or not file_id.isdigit():
         return None
     if not await source_folder_access(folder):
         raise NextcloudError('Файл сохранён, но доступ владельцу Nextcloud не подтверждён. Обратитесь к администратору.')
@@ -656,7 +687,8 @@ async def ensure_source_access(folder: str) -> None:
 
 async def material_sources(material: dict) -> list[dict]:
     raw_name = material.get('transcript_name') or ''
-    checked_name = material.get('checked_name') or (raw_name[:-3] + '.checked.md' if raw_name.endswith('.md') else '')
+    checked_name = material.get('checked_name') or (
+        raw_name[:-3] + '.checked.md' if material.get('cloud_saved') and raw_name.endswith('.md') else '')
     rows = []
     for label, key, default, name in [
         ('Оригинальная запись', 'NEXTCLOUD_RECORDINGS_FOLDER', 'Записи встреч', material.get('recording_name')),

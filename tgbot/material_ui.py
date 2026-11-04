@@ -177,7 +177,13 @@ def material_text(item: dict) -> str:
                 text += ('Кнопка «Подготовить протокол» появится после завершения.'
                          if item['kind'] == 'meeting' else 'Затем покажу черновик карточки.')
             else:
-                text += '\nТексты сохранены в Nextcloud.' if item['cloud_saved'] else '\nКопия доступна здесь; сохранение в Nextcloud не подтверждено.'
+                confirmed = sum(bool(item.get(field)) for field in ('recording_name','transcript_name','checked_name'))
+                if item['cloud_saved']:
+                    text += '\nЗапись и обе расшифровки сохранены в Nextcloud.'
+                elif confirmed:
+                    text += f'\nВ Nextcloud подтверждено сохранение {confirmed} из 3 файлов. Тексты можно скачать здесь.'
+                else:
+                    text += '\nКопия доступна здесь. Сохранение в Nextcloud не подтверждено.'
                 if item['cloud_saved'] and not item.get('cloud_access'):
                     text += '\nДоступ в Nextcloud проверьте через «Файлы и ссылки Nextcloud».'
     if item['status'] in {'flagged','review'}:

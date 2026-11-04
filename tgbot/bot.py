@@ -178,8 +178,11 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     base_url, username, password = credential.base, credential.uid, credential.password
 
     safe_user = quote(username, safe="")
-    safe_folder = quote(folder.strip("/"), safe="/")
-    safe_filename = quote(remote_name or source.name, safe="")
+    safe_folder = nc._safe_path(folder)
+    filename = remote_name or source.name
+    if filename in {'.', '..'} or '/' in filename or '\\' in filename:
+        raise ValueError('Invalid upload filename')
+    safe_filename = quote(filename, safe="")
     folder_url = f"{base_url}/remote.php/dav/files/{safe_user}/{safe_folder}"
     file_url = f"{folder_url}/{safe_filename}"
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
@@ -193,6 +196,7 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
                 raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
         content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         with source.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
             async with session.put(
                 file_url,
                 data=stream,
@@ -201,6 +205,8 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
             ) as response:
                 if response.status not in {200, 201, 204}:
                     raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
+                etag = response.headers.get('ETag')
+    await nc.verify_uploaded_file(folder, filename, size, etag)
 
 
 async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
