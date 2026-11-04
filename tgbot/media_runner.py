@@ -132,14 +132,19 @@ class MediaRunner:
                 raise RuntimeError('Missing local material')
             import conference_import
             import telemost_jobs
+            import zoom_jobs
             talk_source = None
             telemost_source = None
+            zoom_source = None
             if job['file_id'] == conference_import.SOURCE:
                 stage = 'access'
                 talk_source = await conference_import.source(job)
             elif job['file_id'] == telemost_jobs.SOURCE:
                 stage = 'access'
                 telemost_source = await telemost_jobs.source(job)
+            elif job['file_id'] == zoom_jobs.SOURCE:
+                stage = 'access'
+                zoom_source = await zoom_jobs.source(job)
             with backend.tempfile.TemporaryDirectory(prefix='meeting-') as temp_dir:
                 directory = Path(temp_dir)
                 source = directory / backend.safe_filename(job['original_filename'])
@@ -157,6 +162,8 @@ class MediaRunner:
                                 await backend.download_from_nextcloud_recording(remote,source)
                             elif telemost_source is not None:
                                 await asyncio.to_thread(telemost_jobs.copy_recording, telemost_source, source, job['file_size'])
+                            elif zoom_source is not None:
+                                await asyncio.to_thread(zoom_jobs.copy_recording, zoom_source, source, job['file_size'])
                             else:
                                 telegram_file = await message.bot.get_file(job['file_id'])
                                 if not telegram_file.file_path:

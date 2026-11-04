@@ -149,6 +149,10 @@ async def action_callback(query: CallbackQuery) -> None:
             from telemost_ui import confirm
             await confirm(query, claimed, parts[2])
             return
+        if claimed['kind'] == 'zoom_recording':
+            from zoom_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
         if claimed['kind'] == 'conference_attendance':
             from attendance_ui import confirm
             await confirm(query, claimed, parts[2])

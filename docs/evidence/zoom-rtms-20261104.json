@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-04",
+  "source_archive_sha256": "027a42af994c6e0b9cf5ab464c1f08b91d18a780a6ff24abd88c531c58ce13f4",
+  "linux_test_source_sha256": "ea6b91dee4e5b24870eb102690ce8219aef8dde6df7ee2936efd953747c96c77",
+  "built_image": "sha256:21b37176089902c3973e2b0d33db6ac5f130965c1dbf4a9042b0d275683c5b4d",
+  "linux": {
+    "bot_total": 473,
+    "bot_passed": 467,
+    "windows_only_skipped": 6,
+    "required_linux_skipped": 0,
+    "backup_passed": 24,
+    "zoom_checks": 10
+  },
+  "synthetic_zoom": {
+    "real_aiogram_confirmation_and_owner_check": true,
+    "local_signed_webhook_and_two_websockets": true,
+    "mixed_wav_and_gap_verified": true,
+    "one_media_job_on_duplicate_event": true,
+    "rejected_wrong_operator_and_account": true,
+    "rejected_expired_signature": true,
+    "silence_interruption_and_revocation_rejected": true,
+    "interrupted_confirmation_recovered": true,
+    "project_access_rechecked_at_source": true,
+    "surface_controls_checked_with_stub_zoom_sdk": true
+  },
+  "isolated_container": {
+    "compose_rendered": true,
+    "nonroot_worker_uid_gid": "1000:1000",
+    "network": "none",
+    "public_ports": 0,
+    "app_assets_served": true,
+    "signed_crc_challenge": true,
+    "unsigned_request_rejected": true,
+    "second_worker_rejected": true,
+    "isolated_zoom_secret_mounts": true,
+    "current_database_copy_tables_before": 41,
+    "current_database_copy_tables_after": 42,
+    "all_existing_rows_preserved": true,
+    "live_services_modified": false
+  },
+  "live": {
+    "corporate_zoom_app_configured": false,
+    "approved_public_https_route_configured": false,
+    "real_zoom_meeting_accepted": false,
+    "automatic_api_start_implemented": false,
+    "attendance_integration_implemented": false
+  }
+}

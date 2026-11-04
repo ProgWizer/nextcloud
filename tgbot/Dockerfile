@@ -12,8 +12,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY *.py ./
+COPY --chmod=0644 *.py ./
 
 COPY moderation_policy.md .
+COPY --chmod=0644 zoom-app/index.html zoom-app/app.js ./zoom-app/
+RUN chmod 0755 ./zoom-app
 
 CMD ["python", "bot.py"]

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Транскрибатор для Zoom</title>
+  <script defer src="https://appssdk.zoom.us/sdk.js"></script>
+  <script defer src="/zoom/app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Транскрибатор</h1>
+    <p>Сначала подтвердите запрос <code>/zoom</code> и проект в личном чате с ботом.</p>
+    <p>Запустите передачу звука. Если Zoom запросит разрешение, дождитесь согласия организатора.</p>
+    <button type="button" id="start" disabled>Запустить передачу звука</button>
+    <button type="button" id="stop" disabled>Завершить передачу</button>
+    <p id="notice" role="status">Откройте приложение в активной встрече Zoom.</p>
+  </main>
+</body>
+</html>

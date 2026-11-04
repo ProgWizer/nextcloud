@@ -1,0 +1,47 @@
+# Optional overlay for an approved HTTPS ingress and a configured Zoom RTMS app.
+services:
+  tgbot:
+    environment:
+      ZOOM_SPOOL: /zoom-spool
+      ZOOM_OPERATORS: "${ZOOM_OPERATORS:?Set the Telegram to Zoom user mapping}"
+    volumes:
+      - type: bind
+        source: ${ZOOM_SPOOL_PATH:?Set a private setgid directory on the VM}
+        target: /zoom-spool
+        bind:
+          create_host_path: false
+  zoom-recorder:
+    build:
+      context: .
+    entrypoint: ["python", "-m", "zoom_worker"]
+    user: "${ZOOM_UID:-1000}:${ZOOM_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ZOOM_SPOOL: /zoom-spool
+      ZOOM_ACCOUNT_ID: "${ZOOM_ACCOUNT_ID:?Set the approved Zoom account ID}"
+      ZOOM_CLIENT_ID: "${ZOOM_CLIENT_ID:?Set the Zoom RTMS app Client ID}"
+    secrets: [zoom_client_secret, zoom_webhook_secret]
+    volumes:
+      - type: bind
+        source: ${ZOOM_SPOOL_PATH:?Set a private setgid directory on the VM}
+        target: /zoom-spool
+        bind:
+          create_host_path: false
+    expose: ["8090"]
+    networks: [zoom-egress, zoom-ingress]
+networks:
+  zoom-egress: {}
+  zoom-ingress:
+    external: true
+    name: ${ZOOM_INGRESS_NETWORK:?Set the network of the existing HTTPS reverse proxy}
+secrets:
+  zoom_client_secret:
+    file: ${ZOOM_CLIENT_SECRET_FILE:?Set the private Client Secret file}
+  zoom_webhook_secret:
+    file: ${ZOOM_WEBHOOK_SECRET_FILE:?Set the private webhook token file}
