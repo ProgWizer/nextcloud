@@ -145,6 +145,10 @@ async def action_callback(query: CallbackQuery) -> None:
             from conference_ui import confirm_import
             await confirm_import(query, claimed, parts[2])
             return
+        if claimed['kind'] == 'telemost_recording':
+            from telemost_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
         if claimed['kind'] == 'conference_attendance':
             from attendance_ui import confirm
             await confirm(query, claimed, parts[2])

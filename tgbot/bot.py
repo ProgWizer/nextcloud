@@ -41,6 +41,8 @@ import report_ui
 import project_ui
 import conference_ui
 import conference_attendance
+import telemost_jobs
+import telemost_ui
 import attendance_ui
 import wiki_answers
 from intake import register
@@ -324,6 +326,18 @@ async def run() -> None:
     identity.recover()
     wiki_answers.configure(job_lock, unload_moderator)
     store.recover_interrupted_materials()
+    telemost_enabled = bool(os.getenv("TELEMOST_SPOOL"))
+    if telemost_enabled:
+        try:
+            telemost_jobs.spool()
+        except ValueError:
+            telemost_enabled = False
+            logging.error("Папка записи Телемоста недоступна.")
+        else:
+            telemost_jobs.initialize()
+            with store._connect() as db:
+                db.execute("UPDATE object_actions SET phase='cancelled' WHERE kind=? AND phase IN ('running','attention')",
+                           (telemost_jobs.KIND,))
 
     api_base = os.getenv("TELEGRAM_API_BASE", "http://telegram-bot-api:8081").rstrip("/")
     api_is_local = os.getenv('TELEGRAM_API_IS_LOCAL','true').lower() not in {'0','false','no'}
@@ -339,11 +353,12 @@ async def run() -> None:
     dispatcher.include_router(report_ui.router)
     dispatcher.include_router(project_ui.router)
     dispatcher.include_router(conference_ui.router)
+    dispatcher.include_router(telemost_ui.router)
     dispatcher.include_router(attendance_ui.router)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
-    worker_task = polling_task = identity_task = attendance_task = None
+    worker_task = polling_task = identity_task = attendance_task = telemost_task = None
     try:
         await bot.set_my_commands(
             [
@@ -365,6 +380,8 @@ async def run() -> None:
                 BotCommand(command="employee", description="Отчёт по сотруднику"),
                 BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
                 BotCommand(command="conference", description="Комнаты, запись и учёт участия Talk"),
+                *([BotCommand(command="telemost", description="Подключиться к встрече и записать её")]
+                  if telemost_enabled else []),
                 BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
                 BotCommand(command="drafts", description="Мои предложения на проверку"),
                 BotCommand(command="cancel", description="Отменить редактирование"),
@@ -373,13 +390,18 @@ async def run() -> None:
         worker_task = asyncio.create_task(serve_media_jobs(bot))
         identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
         attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))
+        if telemost_enabled:
+            telemost_task = asyncio.create_task(telemost_jobs.serve(bot, allowed_user_ids))
         await dispatcher.resume_received(bot)
         polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        done, _ = await asyncio.wait({worker_task,polling_task,identity_task,attendance_task},return_when=asyncio.FIRST_COMPLETED)
+        tasks = {worker_task, polling_task, identity_task, attendance_task}
+        if telemost_task is not None:
+            tasks.add(telemost_task)
+        done, _ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             await task
     finally:
-        tasks = [task for task in (worker_task,polling_task,identity_task,attendance_task) if task is not None]
+        tasks = [task for task in (worker_task,polling_task,identity_task,attendance_task,telemost_task) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)

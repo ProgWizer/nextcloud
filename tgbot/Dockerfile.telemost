@@ -1,0 +1,11 @@
+FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+
+ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN python -m pip install --no-cache-dir playwright==1.64.1 \
+    && python -c "import urllib.request; urllib.request.urlretrieve('https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb', '/tmp/chrome.deb')" \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/chrome.deb ffmpeg pulseaudio \
+    && rm -f /tmp/chrome.deb \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /recorder
+COPY telemost_bridge.py telemost_browser.py telemost_worker.py ./

@@ -1,0 +1,49 @@
+# Optional overlay applied after compose.yml and compose.remote.yml.
+services:
+  tgbot:
+    environment:
+      TELEMOST_SPOOL: /telemost-spool
+    volumes:
+      - type: bind
+        source: ${TELEMOST_SPOOL_PATH:?Set a private setgid directory on the VM}
+        target: /telemost-spool
+        bind:
+          create_host_path: false
+  telemost-recorder:
+    build:
+      context: .
+      dockerfile: Dockerfile.telemost
+    user: "${TELEMOST_UID:-1000}:${TELEMOST_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    shm_size: 512m
+    mem_limit: 4g
+    pids_limit: 512
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${TELEMOST_CHROME_SECCOMP:?Set the isolated Chrome seccomp profile}
+    environment:
+      HOME: /tmp
+      XDG_RUNTIME_DIR: /tmp/runtime-telemost
+      TELEMOST_SPOOL: /telemost-spool
+    tmpfs:
+      - /tmp:size=1536m,mode=1777
+    volumes:
+      - type: bind
+        source: ${TELEMOST_SPOOL_PATH:?Set a private setgid directory on the VM}
+        target: /telemost-spool
+        bind:
+          create_host_path: false
+    networks: [telemost-egress]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 007
+        mkdir -m 700 -p "$$XDG_RUNTIME_DIR"
+        pulseaudio --start --exit-idle-time=-1 --log-target=stderr
+        exec xvfb-run -a -s "-screen 0 1280x800x24" python -m telemost_worker
+networks:
+  telemost-egress: {}

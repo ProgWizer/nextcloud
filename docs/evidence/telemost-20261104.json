@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-04",
+  "live_test": {
+    "environment": "isolated Chrome container on the test VM",
+    "browser": "Google Chrome 157.0.8103.38",
+    "guest_join": true,
+    "recorder_camera_and_microphone_off": true,
+    "synthetic_speaker": true,
+    "native_recording_start_and_stop": true,
+    "worker_downloaded_recording": true,
+    "recording_size_bytes": 5088727,
+    "audio_duration_seconds": 39.66,
+    "gigaam_matched_control_keywords": ["зеленый", "поезд", "станци"],
+    "gigaam_inference_seconds": 9.07
+  },
+  "vm_deployment": {
+    "bot_healthy": true,
+    "recorder_running": true,
+    "telegram_command_registered": true,
+    "existing_state_preserved": true,
+    "bot_image": "sha256:b7526d1ffdc141eef12a5bb0685677a163d86abb675cee9488624d002a07bd56"
+  },
+  "linux_bot_tests": {
+    "total": 463,
+    "passed": 457,
+    "windows_only_skipped": 6,
+    "telemost_checks": [
+      "private chat and owner checks",
+      "confirmed recording and single durable media job",
+      "owner-only stop and failure without an import"
+    ]
+  }
+}
