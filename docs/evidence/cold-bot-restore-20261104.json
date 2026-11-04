@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-04",
+  "environment": {
+    "independent_kvm_guest": true,
+    "docker_version": "29.8.2",
+    "initial_images": 0,
+    "initial_containers": 0,
+    "initial_volumes": 0,
+    "public_ports": 0,
+    "production_volumes_mounted": false,
+    "restored_container_network": "none",
+    "telegram_polling_started": false,
+    "plaintext_state_held_in_guest_tmpfs": true
+  },
+  "archives": {
+    "sqlite_and_vault_sha256": "7e46bee1e3bc17da08118603c1f8c843ee02058b62f74a754283dce383ec7dcc",
+    "runtime_archive_saved_off_vm_sha256": "89ea73fc4a799bdee1b62343cfea31824613d561386e0ce72c9cb7d92ca28994",
+    "authenticated_image_payload_sha256": "10fb7fdddce962ca7bd1255dd7ec3a0274ead126aaa1e27590eae751f11ff882",
+    "owner_key_authentication_verified": true,
+    "owner_archive_and_guest_payload_match": true,
+    "archive_checksum_and_age_verified_before_image_import": true,
+    "exact_loaded_image": "sha256:16fabbd0f9161069f7f9e17d3b513844971c2b65b3c46277ea973497a2d57ae5"
+  },
+  "restoration": {
+    "sqlite_tables_in_backup": 39,
+    "sqlite_tables_after_migration": 40,
+    "integrity_file_hashes_and_all_previous_rows_verified": true,
+    "materials": 11,
+    "drafts": 10,
+    "telegram_receipts": 100,
+    "live_bindings_in_source": 0,
+    "synthetic_bindings_restored": 2,
+    "unbound_user_denied": true,
+    "wrong_vault_key_rejected": true,
+    "includes_external_nextcloud": false
+  },
+  "cleanup": {
+    "guest_tmpfs_and_ephemeral_key_removed": true,
+    "rehearsal_guest_removed": true,
+    "one_time_production_image_export_removed": true,
+    "production_bot_healthy": true,
+    "old_bot_stopped": true,
+    "old_nextcloud_still_running": true
+  }
+}

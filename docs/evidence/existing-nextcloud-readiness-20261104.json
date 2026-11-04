@@ -1,0 +1,29 @@
+{
+  "date": "2026-11-04",
+  "repeat_deployment": {
+    "checked_utc": "2026-11-04T13:45:58.098912+00:00",
+    "deployed_source_archive_prefix": "16c45b8fc0a8",
+    "deploy_existing_nextcloud_check_passed": true,
+    "fixture_credentials_used": true,
+    "production_proxy_path_rendered_read_only": true,
+    "rendered_volumes_match_live": {
+      "bot": ["/asr-models", "/var/lib/telegram-bot-api", "/state", "/identity-secrets"],
+      "local_bot_api": ["/var/lib/telegram-bot-api"],
+      "moderator": ["/root/.ollama"]
+    },
+    "compose_project_matches_live": false,
+    "up_tested": false,
+    "live_containers_and_start_times_unchanged": true
+  },
+  "automatic_start": {
+    "checked_utc": "2026-11-04T13:44:40.973039+00:00",
+    "docker_service_enabled": true,
+    "docker_service_active": true,
+    "restart_policy_for_bot_local_api_and_moderator": "unless-stopped",
+    "bot_and_moderator_healthy": true,
+    "local_bot_api_running": true,
+    "live_compose_config_valid": true,
+    "previous_bot_disabled": true,
+    "host_reboot_tested": false
+  }
+}
