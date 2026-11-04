@@ -144,12 +144,13 @@ async def download(source, destination):
         raise MediaProcessingError("space")
     timeout = aiohttp.ClientTimeout(total=1800, connect=20, sock_read=90)
     headers = {"If-Match": current["etag"], "Accept-Encoding": "identity"}
+    url = actor.base + current["path"]
     created = False
     try:
         async with aiohttp.ClientSession(timeout=timeout, auth=aiohttp.BasicAuth(actor.login, actor.password),
                                          auto_decompress=False) as session:
-            async with session.get(actor.base + current["path"], headers=headers, allow_redirects=False,
-                                   **identity.tls_options(personal=True)) as response:
+            async with session.get(url, headers=headers, allow_redirects=False,
+                                   **identity.tls_options(personal=True, url=url)) as response:
                 if (response.status != 200 or response.headers.get("ETag") != current["etag"]
                         or response.headers.get("Content-Encoding", "identity").lower() != "identity"
                         or response.content_length not in (None, current["size"])):

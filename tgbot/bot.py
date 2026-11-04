@@ -184,7 +184,7 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     file_url = f"{folder_url}/{safe_filename}"
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
     auth_header = aiohttp.BasicAuth(credential.login, password).encode()
-    tls = identity.tls_options(personal=identity.actor_id() is not None)
+    tls = identity.tls_options(personal=identity.actor_id() is not None, url=folder_url)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header},
@@ -220,7 +220,7 @@ async def download_from_nextcloud_recording(remote_name: str, destination: Path)
     written = 0
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(url, headers=headers, allow_redirects=False,
-                               **identity.tls_options(personal=identity.actor_id() is not None)) as response:
+                               **identity.tls_options(personal=identity.actor_id() is not None, url=url)) as response:
             if response.status != 200:
                 raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
             with destination.open("wb") as stream:

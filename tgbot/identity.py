@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -136,18 +137,30 @@ def checked_url(value, server, *, root=False):
     return value
 
 
-def tls_options(*, personal=False):
+def _uses_private_personal_endpoint(url):
+    if not url or os.getenv("NEXTCLOUD_PERSONAL_PRIVATE_TLS") != "1":
+        return False
+    base = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+    try:
+        if base != server_url() or not ip_address(urlparse(base).hostname).is_private:
+            return False
+        checked_url(url, base)
+    except (IdentityError, ValueError):
+        return False
+    return True
+
+
+def tls_options(*, personal=False, url=None):
     ca = os.getenv("NEXTCLOUD_CA_FILE", "").strip()
-    if personal:
-        # Login links and app passwords belong to the public HTTPS origin. Its
-        # certificate must match that URL, independently of an internal SNI override.
+    hostname = os.getenv("NEXTCLOUD_TLS_SERVER_NAME", "").strip()
+    if personal and not (ca and hostname and _uses_private_personal_endpoint(url)):
+        # Verify the requested HTTPS origin independently of technical TLS.
         if not ca:
             return {"ssl": True}
         context = ssl.create_default_context()
         context.load_verify_locations(cafile=ca)
         return {"ssl": context}
     options = {"ssl": ssl.create_default_context(cafile=ca) if ca else True}
-    hostname = os.getenv("NEXTCLOUD_TLS_SERVER_NAME", "").strip()
     if hostname:
         options["server_hostname"] = hostname
     return options
@@ -209,7 +222,7 @@ async def request_json(method, url, *, credentials=None, data=None, expected=(20
     auth = aiohttp.BasicAuth(credentials.login, credentials.password) if credentials else None
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35, connect=10), auth=auth) as session:
         async with session.request(method, url, data=data, headers=headers, allow_redirects=False,
-                                   **tls_options(personal=True)) as response:
+                                   **tls_options(personal=True, url=url)) as response:
             if response.status not in expected:
                 raise IdentityError(f"Nextcloud не подтвердил запрос (HTTP {response.status}).")
             if response.status == 404:

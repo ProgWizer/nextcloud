@@ -80,7 +80,7 @@ async def _request(
     async with aiohttp.ClientSession(timeout=timeout, auth=aiohttp.BasicAuth(user, password)) as session:
         async with session.request(method, url, json=json_data, data=data, headers=headers,
                                    allow_redirects=False,
-                                   **identity.tls_options(personal=identity.actor_id() is not None)) as response:
+                                   **identity.tls_options(personal=identity.actor_id() is not None, url=url)) as response:
             if response.status not in expected:
                 # The response body can contain private server data; never echo it.
                 raise NextcloudError(f"Nextcloud {method} вернул HTTP {response.status}", status=response.status)
