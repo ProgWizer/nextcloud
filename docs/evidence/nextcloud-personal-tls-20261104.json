@@ -1,0 +1,39 @@
+{
+  "date": "2026-11-04",
+  "target_observations": {
+    "nextcloud_version": "32.0.15",
+    "technical_https_status": 200,
+    "technical_authenticated_capabilities_status": 200,
+    "talk_room_api_version": 4,
+    "talk_recording_advertised": true,
+    "talk_recording_enabled": false,
+    "compact_room_list_http_status": 500,
+    "compact_room_list_seconds": 25.52,
+    "compact_room_list_request_id": "Xzf6E4LOCbpaHqP72sfR",
+    "room_list_error_cause_confirmed": false,
+    "local_hpb_welcome_version": "2.1.1~docker",
+    "browser_and_signaling_hostnames_resolve_inside_hpb": true,
+    "browser_and_signaling_hostnames_resolve_inside_bot": false,
+    "proxy_certificate_matches_nextcloud_hostname": false,
+    "proxy_certificate_matches_signaling_hostname": false,
+    "proxy_nextcloud_certificate_has_only_parent_and_parent_wildcard_san": true,
+    "proxy_signaling_certificate_is_self_signed_for_another_domain": true,
+    "diagnostics_changed_working_nextcloud_or_proxy_configuration": false
+  },
+  "candidate_checks": {
+    "technical_ip_access_with_expected_server_name_preserved": true,
+    "personal_https_verifies_its_own_origin": true,
+    "personal_ip_with_mismatched_certificate_rejected_before_http": true,
+    "windows_focused_tests_passed": 25,
+    "linux_bot_tests_passed": 469,
+    "linux_bot_windows_only_skipped": 6,
+    "linux_backup_tests_passed": 24,
+    "all_required_linux_tests_passed": true,
+    "compose_version": "5.6.1",
+    "compose_split_url_and_legacy_fallback_verified": true,
+    "candidate_archive_sha256": "31dd89468ed5d99bc63a76f6f62fed029999888f4b61be17a3d8c4f5b6309ea2",
+    "candidate_image_manifest": "sha256:00c6c56aa9243a27b5da31a01653f627cace9e653208df9bf28b620916dfa0b5",
+    "working_db_copy_migration_preserved_existing_columns_and_rows": true,
+    "candidate_deployed_to_working_bot": false
+  }
+}

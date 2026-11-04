@@ -136,8 +136,16 @@ def checked_url(value, server, *, root=False):
     return value
 
 
-def tls_options():
+def tls_options(*, personal=False):
     ca = os.getenv("NEXTCLOUD_CA_FILE", "").strip()
+    if personal:
+        # Login links and app passwords belong to the public HTTPS origin. Its
+        # certificate must match that URL, independently of an internal SNI override.
+        if not ca:
+            return {"ssl": True}
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=ca)
+        return {"ssl": context}
     options = {"ssl": ssl.create_default_context(cafile=ca) if ca else True}
     hostname = os.getenv("NEXTCLOUD_TLS_SERVER_NAME", "").strip()
     if hostname:
@@ -200,7 +208,8 @@ async def request_json(method, url, *, credentials=None, data=None, expected=(20
     headers = {"OCS-APIRequest": "true", "Accept": "application/json", "User-Agent": "Meeting Bot personal connection"}
     auth = aiohttp.BasicAuth(credentials.login, credentials.password) if credentials else None
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35, connect=10), auth=auth) as session:
-        async with session.request(method, url, data=data, headers=headers, allow_redirects=False, **tls_options()) as response:
+        async with session.request(method, url, data=data, headers=headers, allow_redirects=False,
+                                   **tls_options(personal=True)) as response:
             if response.status not in expected:
                 raise IdentityError(f"Nextcloud не подтвердил запрос (HTTP {response.status}).")
             if response.status == 404:

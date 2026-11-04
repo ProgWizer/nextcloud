@@ -20,7 +20,7 @@ services:
       - moderation
     environment:
       NEXTCLOUD_BASE_URL: ${TARGET_NEXTCLOUD_URL:?Set the existing HTTPS Nextcloud URL}
-      NEXTCLOUD_PUBLIC_URL: ${TARGET_NEXTCLOUD_URL:?Set the existing HTTPS Nextcloud URL}
+      NEXTCLOUD_PUBLIC_URL: ${TARGET_NEXTCLOUD_PUBLIC_URL:-${TARGET_NEXTCLOUD_URL}}
       NEXTCLOUD_OWNER_USER: ${NEXTCLOUD_OWNER_UID:?Set the existing personal owner UID}
       NEXTCLOUD_CA_FILE: /etc/meetingbot-ca/nextcloud.pem
       NEXTCLOUD_TLS_SERVER_NAME: ${NEXTCLOUD_CERT_SERVER_NAME:?Set the certificate hostname}

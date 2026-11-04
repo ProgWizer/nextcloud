@@ -149,7 +149,7 @@ async def download(source, destination):
         async with aiohttp.ClientSession(timeout=timeout, auth=aiohttp.BasicAuth(actor.login, actor.password),
                                          auto_decompress=False) as session:
             async with session.get(actor.base + current["path"], headers=headers, allow_redirects=False,
-                                   **identity.tls_options()) as response:
+                                   **identity.tls_options(personal=True)) as response:
                 if (response.status != 200 or response.headers.get("ETag") != current["etag"]
                         or response.headers.get("Content-Encoding", "identity").lower() != "identity"
                         or response.content_length not in (None, current["size"])):
