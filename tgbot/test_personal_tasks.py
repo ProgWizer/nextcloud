@@ -215,8 +215,9 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
         accept = await self.stage("approve", 202)
         await self.confirm(accept, 202)
         self.assertEqual(control.state(self.cards[1]), "accepted")
-        for key in ("owner", "order", "assignedUsers", "duedate", "stackId"):
+        for key in ("owner", "order", "assignedUsers", "stackId"):
             self.assertEqual(self.cards[1][key], original[key])
+        self.assertEqual(self.cards[1]["duedate"], "2026-10-20T09:00:00+00:00")
         with store._connect() as db:
             history = db.execute("SELECT actor_uid,action FROM task_control_history ORDER BY confirmed_at,rowid").fetchall()
         self.assertEqual([tuple(row) for row in history], [("worker", "submit"), ("reviewer-a", "approve")])
@@ -229,6 +230,19 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(control.state(self.cards[1]), "accepted")
         with store._connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM task_control_history").fetchone()[0], 1)
+
+    async def test_legacy_submission_remains_valid_when_deck_reformats_the_same_deadline(self):
+        submitted = apply_transition(self.cards[1], "worker", "submit")
+        _, _, meta = schema.parse(submitted["description"])
+        meta["control"]["content_hash"] = control.content_hash(submitted, meta, legacy=True)
+        submitted["description"] = schema.render(submitted["description"], submitted, meta)
+        self.cards[1] = submitted
+        self.assertEqual(control.state(submitted), "review")
+
+        updated = await nc.update_card(1, 2, submitted, {})
+        self.assertEqual(updated["duedate"], "2026-10-20T09:00:00+00:00")
+        self.assertEqual(control.state(updated), "review")
+        self.assertEqual(control.state({**updated, "duedate": "2026-10-20T09:01:00+00:00"}), "changed")
 
     async def test_changed_task_or_removed_role_cancels_prepared_approval(self):
         self.cards[1] = apply_transition(self.cards[1], "worker", "submit")

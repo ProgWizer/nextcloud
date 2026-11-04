@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 import tempfile
@@ -18,7 +19,11 @@ from transcription import transcribe_file
 
 class MediaLimitTests(unittest.TestCase):
     def setUp(self):
-        self.environment=patch.dict(os.environ,{},clear=True);self.environment.start();self.addCleanup(self.environment.stop)
+        ffmpeg = shutil.which('ffmpeg')
+        path = str(Path(ffmpeg).parent) if ffmpeg else os.defpath
+        self.environment = patch.dict(os.environ, {'PATH': path}, clear=True)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup);self.root=Path(self.directory.name)
         self.source=self.root/'synthetic.wav'
         with wave.open(str(self.source),'wb') as audio:

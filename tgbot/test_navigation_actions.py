@@ -234,7 +234,7 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(nc,'_json',new=AsyncMock(return_value=card)) as request:
             await nc.update_card(1,2,card,{'title':'Новое название'})
         self.assertEqual(request.await_args.kwargs['json_data']['owner'],'testbot')
-        self.assertEqual(request.await_args.kwargs['json_data']['duedate'],card['duedate'])
+        self.assertEqual(request.await_args.kwargs['json_data']['duedate'], '2026-10-14T21:00:00+00:00')
 
     async def test_legacy_foreign_host_cannot_target_current_server_by_same_id(self):
         item={'status':'done','kind':'task','payload':{'board_id':1,'stack_id':2},

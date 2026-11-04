@@ -10,6 +10,7 @@
     "compact_room_list_http_status": 500,
     "compact_room_list_seconds": 25.52,
     "compact_room_list_request_id": "Xzf6E4LOCbpaHqP72sfR",
+    "repeat_compact_room_list": {"http_status": 500, "seconds": 25.53, "request_id": "fQbozVEdWJrIHGbrYeXb"},
     "room_list_error_cause_confirmed": false,
     "local_hpb_welcome_version": "2.1.1~docker",
     "browser_and_signaling_hostnames_resolve_inside_hpb": true,
@@ -63,6 +64,63 @@
       "audible_audio_duration_seconds": 18.16,
       "corporate_call_tested": false
     },
+    "full_recording_workflow": {
+      "live_browser_call": true,
+      "attendance_saved_for_selected_project": 2,
+      "one_shot_start_and_import_confirmation": true,
+      "other_account_denied_confirmation_and_recording_source": true,
+      "start_and_stop_through_saved_conference_session": true,
+      "personal_notification_and_matching_file_version": true,
+      "single_durable_media_job_for_selected_project": true,
+      "worker_claimed_and_downloaded_expected_version": true,
+      "download_size_bytes": 339173,
+      "audio_duration_seconds": 23.89,
+      "corporate_talk_used": false,
+      "recognized_recording_repeat": {
+        "input_sha256": "6961fe77b64a67226b3a9874222eb61518f2ad6b7b4ee78a573b08dc68b8ee1d",
+        "seconds": 24.56,
+        "segments_on_linux_and_windows": 4,
+        "control_keyword_stems_matched_on_linux_and_windows": ["зелен", "поезд", "станц"],
+        "initial_synthetic_audio_also_returned_no_speech_before_the_call": true,
+        "control_speech_verified_before_recording": true,
+        "recognition_runtime_changed_for_repeat": false
+      }
+    },
+    "native_publication_fixture": {
+      "nextcloud_version": "32.0.15",
+      "deck_version": "1.16.9",
+      "calendar_version": "6.6.4",
+      "collectives_version": "4.7.1",
+      "deck_reproduced_offset_error_minutes": 180,
+      "deck_due_before_fix_moscow": "20:20",
+      "deck_due_expected_and_after_fix_moscow": "17:20",
+      "deck_due_edit_verified_by_readback": true,
+      "unrelated_deck_edit_preserved_due_instant": true,
+      "legacy_control_hash_remained_valid_after_native_deck_write": true,
+      "actual_deadline_change_invalidates_review": true,
+      "task_published_once_with_expected_assignee": true,
+      "calendar_event_published_once_with_expected_start_and_end": true,
+      "wiki_page_preserved_approved_text_source_links_and_native_card_link": true,
+      "second_account_denied_private_board_calendar_wiki_and_recording": true,
+      "other_account_and_repeated_publication_claims_denied": true,
+      "corporate_publications_used": false,
+      "focused_bot_tests_passed": 92,
+      "final_windows_bot_tests_passed": 473,
+      "final_windows_linux_only_skipped": 4,
+      "final_linux_bot_tests_passed": 471,
+      "final_linux_windows_only_skipped": 6,
+      "final_linux_backup_tests_passed": 24,
+      "final_candidate_archive_sha256": "78a11ec9e9fd71e28c2b4681f98100522c495ae9c43a272bd871a9ae9bec268c",
+      "final_candidate_image_id": "sha256:e1f3c9313e4dbe7326c15b2f7e94c8ea978a04202e91012581a7fd1e9a25b3d2",
+      "final_candidate_ready_against_live_services_without_polling": true
+    },
+    "local_moderation": {
+      "model": "qwen3.5:4b-q4_K_M",
+      "synthetic_clean_text_passed": true,
+      "two_control_amounts_detected_and_masked": true,
+      "cleaned_copy_body_rechecked_successfully": true,
+      "external_generation_called": false
+    },
     "updated_candidate_checks": {
       "linux_bot_tests_passed": 470,
       "linux_bot_windows_only_skipped": 6,
@@ -71,7 +129,22 @@
       "working_db_copy_migration_preserved_existing_columns_and_rows": true,
       "candidate_archive_sha256": "21fcf90afae7d9047e07f397796fd0e242623b828ac792a9fd090bfd2a7d62ad",
       "candidate_image_id": "sha256:541bb27b678c735a63b0733c71dd55cdbecf8673ac089adebc173db3c79333ca",
-      "candidate_deployed_to_working_bot": false
+      "candidate_deployed_to_working_bot": false,
+      "candidate_readiness_with_working_services": {
+        "telegram_getme": true,
+        "technical_nextcloud_authentication": true,
+        "sqlite_copy_and_models": true,
+        "second_polling_started": false,
+        "working_container_unchanged": true
+      },
+      "windows_regression": {
+        "test_fixtures_preserve_ffmpeg_directory_after_sanitizing_environment": true,
+        "bot_tests_passed": 472,
+        "linux_only_skipped": 4,
+        "linux_recheck_passed": 470,
+        "backup_tests_passed": 24,
+        "recheck_archive_sha256": "83741d99f33177c76ed4f49d8a7f4ece8e622d47cd6d0baf538fba8d513fe2d1"
+      }
     }
   }
 }

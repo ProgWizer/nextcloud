@@ -181,11 +181,13 @@ async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *
             meta = task_schema.metadata(project=str(board.get("title") or ""), stage=str(stack.get("title") or ""))
         meta["result"] = str(changes["task_result"])
     if meta:
+        from task_control import rebase_legacy_content_hash
+        rebase_legacy_content_hash(card, meta)
         description = task_schema.render(description, {**card, **changes}, meta)
     fields = {
         "title": str(changes.get("title", card.get("title") or "")).strip(),
         "description": description,
-        "duedate": changes.get("duedate", card.get("duedate")),
+        "duedate": deck_due_date(changes.get("duedate", card.get("duedate"))),
         "type": str(card.get("type") or "plain"),
         "order": int(card.get("order", 999)),
         "owner": str(owner or _configuration()[1]),
@@ -439,6 +441,15 @@ def normalise_due_date(value: str | None, *, timezone_name: str = "Europe/Moscow
     return parsed.isoformat(timespec="seconds")
 
 
+def deck_due_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    parsed = parse_human_datetime(value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"),
+                                  date_only_end=True)
+    # Deck stores the supplied wall-clock fields as UTC. Send UTC explicitly.
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
 async def create_card(item: dict) -> str:
     payload = item["payload"]
     board_id = int(payload["board_id"])
@@ -446,7 +457,7 @@ async def create_card(item: dict) -> str:
     title = str(payload.get("title") or "").strip()
     if not title or len(title) > 255:
         raise ValueError("Название карточки должно содержать от 1 до 255 символов")
-    due = normalise_due_date(payload.get("due_date"), timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+    due = deck_due_date(payload.get("due_date"))
     source_name = str(item.get("source_name") or "")
     source_line = (
         "Источник: письменное поручение."

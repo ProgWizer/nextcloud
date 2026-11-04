@@ -4,6 +4,7 @@ import json
 import re
 from datetime import datetime, timezone
 
+from nextcloud_objects import deck_due_date
 import task_schema
 
 LABELS = {
@@ -48,17 +49,30 @@ def validate_control(value):
     return dict(value)
 
 
-def content_hash(card, meta):
+def content_hash(card, meta, *, legacy=False):
     """Ignore generated table/timestamps, retain the task and all semantic roles."""
     prefix, suffix, _ = task_schema.parse(card.get("description"))
+    due = card.get("duedate")
+    if not legacy:
+        try:
+            due = deck_due_date(due)
+        except (TypeError, ValueError):
+            pass
     value = {
         "id": card.get("id"), "title": card.get("title"), "text": prefix.strip() + "\n" + suffix.strip(),
-        "due": card.get("duedate"), "stack": card.get("stackId"), "result": meta.get("result", ""),
+        "due": due, "stack": card.get("stackId"), "result": meta.get("result", ""),
         "assignees": sorted(p["uid"] for p in task_schema.assignees(card)),
         "controllers": sorted(p["uid"] for p in meta["controllers"]),
         "sources": meta.get("sources", []),
     }
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def rebase_legacy_content_hash(card, meta):
+    """Upgrade a matching old hash before an edit can reformat the Deck date."""
+    control = meta.get("control")
+    if control and control["content_hash"] == content_hash(card, meta, legacy=True):
+        meta["control"] = {**control, "content_hash": content_hash(card, meta)}
 
 
 def state(card, meta=None):
@@ -69,7 +83,8 @@ def state(card, meta=None):
     control = (meta or {}).get("control")
     if not control:
         return "done" if card.get("done") else "work"
-    if control["content_hash"] != content_hash(card, meta):
+    if (control["content_hash"] != content_hash(card, meta)
+            and control["content_hash"] != content_hash(card, meta, legacy=True)):
         return "changed"
     if control["state"] in {"accepted", "completed"}:
         return control["state"] if card.get("done") else "changed"

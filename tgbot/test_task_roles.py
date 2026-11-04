@@ -180,15 +180,16 @@ class AdapterTests(StoreFixture, unittest.IsolatedAsyncioTestCase):
         meta = schema.parse(payload["description"])[2]
         self.assertEqual(meta["result"], "Новый результат")
         self.assertEqual(meta["controllers"], USERS)
-        self.assertEqual(payload["duedate"], CARD["duedate"])
+        self.assertEqual(payload["duedate"], "2026-10-21T09:00:00+00:00")
         self.assertEqual(payload["done"], CARD["done"])
 
     async def test_role_update_preserves_native_state_and_old_description(self):
         with patch.object(nc, "_json", new=AsyncMock(return_value={})) as remote:
             await nc.update_card(1, 3, CARD, {}, task_metadata=schema.metadata(USERS, project="Проект", stage="В работе"))
         payload = remote.await_args.kwargs["json_data"]
-        for field in ("title", "duedate", "order", "done", "archived"):
+        for field in ("title", "order", "done", "archived"):
             self.assertEqual(payload[field], CARD[field])
+        self.assertEqual(payload["duedate"], "2026-10-21T09:00:00+00:00")
         self.assertEqual(payload["owner"], "owner")
         self.assertTrue(payload["description"].startswith(CARD["description"]))
         self.assertEqual(schema.parse(payload["description"])[2]["controllers"], USERS)
@@ -206,13 +207,15 @@ class AdapterTests(StoreFixture, unittest.IsolatedAsyncioTestCase):
     async def test_creation_contains_table_and_only_assigns_the_executor(self):
         item = copy.deepcopy(self.item)
         item["payload"].update(controllers=USERS, assignee_uid="worker", assignee_name="Исполнитель",
-                               board_name="Проект", stack_name="В работе")
+                               board_name="Проект", stack_name="В работе", due_date="2026-11-10T17:20:00+03:00")
         with patch.object(nc, "_json", new=AsyncMock(side_effect=[{"id": 17}, {}])) as remote, \
              patch.object(nc, "resolve_source_links", new=AsyncMock(return_value=["[Источник](https://example.test/source)"])), \
              patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "https://example.test"}):
             url = await nc.create_card(item)
         self.assertIn("/card/17", url)
-        body = remote.await_args_list[0].kwargs["json_data"]["description"]
+        payload = remote.await_args_list[0].kwargs["json_data"]
+        self.assertEqual(payload["duedate"], "2026-11-10T14:20:00+00:00")
+        body = payload["description"]
         self.assertEqual(schema.parse(body)[2]["controllers"], USERS)
         self.assertIn("[Источник](https://example.test/source)", body)
         self.assertEqual(remote.await_args_list[1].kwargs["json_data"], {"userId": "worker"})

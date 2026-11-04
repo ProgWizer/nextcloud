@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +16,9 @@ from transcription import TranscriptionSettings, load_transcription_model, trans
 
 class TranscriptionTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict(os.environ, {}, clear=True)
+        ffmpeg = shutil.which('ffmpeg')
+        path = str(Path(ffmpeg).parent) if ffmpeg else os.defpath
+        self.env = patch.dict(os.environ, {'PATH': path}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.temp = tempfile.TemporaryDirectory()
