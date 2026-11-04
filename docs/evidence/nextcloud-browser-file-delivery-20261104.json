@@ -10,6 +10,7 @@
     "windows_system_tls_validation_failed": true,
     "advertised_corporate_name_resolved_from_vm": false
   },
+  "combined_update_installed_on_working_bot": "telegram-link-preview-recovery-20261104.json",
   "candidate": {
     "archive_sha256": "149fe6e49e0e5c23728d6925f02848a5ba33ea2d47e11de5e8016330fa819a00",
     "image_id": "sha256:f88d7334c3245e340b81033f8b864cc21fd5fc0144e84676bba8bfd71fe25372",

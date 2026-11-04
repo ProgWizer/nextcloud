@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import AsyncMock,patch
 
 from aiogram import Bot,Router
-from aiogram.types import CallbackQuery,Chat,Message,Update,User
+from aiogram.types import CallbackQuery,Chat,LinkPreviewOptions,Message,Update,User
 
 import bot as app
 from intake import register
@@ -90,6 +90,26 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         await restarted.resume_received(client)
         self.assertEqual(len(store.recent_materials(101)),1)
         self.assertEqual(len(store.recent_drafts(101)),1)
+
+    async def test_message_with_link_preview_is_persisted_before_offset_and_recovered(self):
+        update = self.update()
+        preview = LinkPreviewOptions(url='https://example.test/meeting', prefer_large_media=False)
+        update = update.model_copy(update={'message': update.message.model_copy(update={'link_preview_options': preview})})
+        session = PollSession(update)
+        client = Bot('999:synthetic-test-token',session=session)
+        iterator = self.dispatcher._listen_updates(client)
+        try:
+            await anext(iterator)
+            self.assertEqual(session.offsets,[None])
+            with store._connect() as db:
+                stored = db.execute('SELECT payload_json FROM telegram_receipts').fetchone()[0]
+            restored = Update.model_validate_json(stored)
+            self.assertEqual(restored.message.link_preview_options.url,preview.url)
+            self.assertIs(restored.message.link_preview_options.prefer_large_media,False)
+        finally:
+            await iterator.aclose()
+        await self.build_dispatcher().resume_received(client)
+        self.assertEqual(len(store.recent_materials(101)),1)
 
     @unittest.skipUnless(os.name=='posix','Actual SIGKILL recovery requires production Linux')
     async def test_killed_polling_process_recovers_committed_input(self):

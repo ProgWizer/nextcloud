@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-04",
+  "failure": {
+    "working_container_restarted_repeatedly": true,
+    "outer_error": "PydanticSerializationError",
+    "unsupported_internal_type": "aiogram.client.default.Default",
+    "observed_in_pending_telegram_message_link_preview_options": true,
+    "actual_pending_message_round_trips_with_explicit_fields_only": true,
+    "diagnostic_did_not_advance_telegram_offset": true,
+    "private_message_content_omitted_from_evidence": true
+  },
+  "candidate": {
+    "archive_sha256": "26d08eb9fe3794e569d753e52a4f4f1e6783353823147925ccae94a659041959",
+    "image_id": "sha256:b195871b3f2b6e96c52045196b0dfd84ca728d69ecc603894cda9b25f4bb86b3",
+    "linux_bot_tests_run": 484,
+    "linux_bot_tests_passed": 478,
+    "linux_backup_tests_passed": 24,
+    "windows_bot_tests_run": 484,
+    "windows_bot_tests_passed": 480,
+    "regression_persists_nested_preview_and_replays_before_telegram_ack": true,
+    "working_db_copy_migration_preserved_rows": true
+  },
+  "working_rollout": {
+    "deployed_at": "2026-11-04T20:05:59+03:00",
+    "only_bot_recreated": true,
+    "persistent_volumes_and_vault_unchanged": true,
+    "existing_personal_bindings_authenticated": 1,
+    "old_pending_message_processed_once": true,
+    "durable_receipt_phase": "done",
+    "stored_message_body_cleared": true,
+    "sqlite_integrity_verified": true,
+    "health_and_installed_profile_verified": true,
+    "polling_starts": 1,
+    "new_restarts": 0,
+    "new_serialization_errors": 0,
+    "telegram_conflicts": 0,
+    "existing_owner_attachment_flow_rechecked_with_fixture_telegram_transport": true,
+    "encrypted_post_rollout_profile_archive_sha256": "79fbbefe44709e1e104ad39dbd2d84d0b9174b32d44bcc1b4d0bf4c646888bca",
+    "restored_existing_personal_bindings_authenticated_on_windows": 1
+  }
+}

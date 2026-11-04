@@ -14,6 +14,7 @@
     "models_get_provider_error_code": "unsupported_country_region_territory",
     "models_get_meeting_payload_sent": false
   },
+  "combined_update_installed_on_working_bot": "telegram-link-preview-recovery-20261104.json",
   "candidate": {
     "known_region_denial_persisted_and_shown": true,
     "same_confirmation_cannot_replay": true,

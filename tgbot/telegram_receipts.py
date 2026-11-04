@@ -32,7 +32,9 @@ def receive(bot_id, update, allowed):
     if owner is None or owner[1] not in allowed:
         return None
     key,user,chat = owner
-    payload = update.model_dump_json(exclude_none=True)
+    # Save fields received from Telegram, including nested objects. Aiogram adds
+    # non-JSON Default values to missing fields such as link preview options.
+    payload = update.model_dump_json(exclude_none=True, exclude_unset=True)
     now = int(time.time())
     with store._connect() as connection:
         connection.execute('''INSERT OR IGNORE INTO telegram_receipts
