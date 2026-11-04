@@ -22,6 +22,15 @@ def get(material_id, user_id):
                                (material_id,user_id)).fetchone())
 
 
+def telegram_original(material_id, user_id):
+    """Return the original of a completed upload from the owner's private chat."""
+    with store._connect() as db:
+        return _job(db.execute('''SELECT file_id,file_size,original_filename FROM media_jobs
+            WHERE material_id=? AND user_id=? AND chat_id=? AND state='done'
+            AND submission_key LIKE ? AND source_recording_name='' AND file_id!='' ''',
+            (material_id,user_id,user_id,f'telegram:{user_id}:{user_id}:%')).fetchone())
+
+
 def by_submission_key(user_id, key):
     with store._connect() as db:
         return _job(db.execute('SELECT * FROM media_jobs WHERE user_id=? AND submission_key=?',

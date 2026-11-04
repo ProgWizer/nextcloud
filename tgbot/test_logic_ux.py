@@ -192,6 +192,83 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
         owner.bot.assert_awaited_once()
         self.assertFalse(request.await_args.args[1].exists())
 
+    async def test_unsaved_original_can_be_returned_from_owners_private_telegram_upload(self):
+        import media_jobs
+
+        content = b'original fixture'
+        job, _ = media_jobs.enqueue(101,submission_key='telegram:101:101:1',chat_id=101,
+            file_id='fixture-id',file_size=len(content),source_name='fixture.wav',kind='meeting',
+            original_filename='fixture.wav',stamp='fixture',recording_target='target.wav')
+        ident = job['material_id']
+        media_jobs.finish(media_jobs.claim_next({101}),'review')
+        store.update_material(ident,101,raw_text='Синтетическая расшифровка')
+
+        menu = self.query(f'm:files:{ident}')
+        await ui.navigation_callback(menu)
+        button = menu.message.edit_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(button.text,'Оригинальная запись из Telegram')
+        owner = self.query(button.callback_data)
+        owner.bot.get_file.return_value = SimpleNamespace(file_path='fixture.local',file_size=len(content))
+
+        async def receive(path, *, destination, timeout):
+            self.assertEqual(path,'fixture.local')
+            destination.write_bytes(content)
+
+        async def send(method, **kwargs):
+            self.assertEqual(method.chat_id,101)
+            self.assertEqual(method.document.filename,'fixture.wav')
+            self.assertEqual(Path(method.document.path).read_bytes(),content)
+
+        owner.bot.download_file.side_effect = receive
+        owner.bot.side_effect = send
+        group = self.query(button.callback_data)
+        group.message.chat.type = 'group'
+        other = self.query(button.callback_data,user=202)
+        with patch.dict(os.environ,{'ALLOWED_TELEGRAM_USER_IDS':'101,202'}), \
+             patch.object(nc,'download_recording',new=AsyncMock()) as cloud:
+            await ui.navigation_callback(group)
+            await ui.navigation_callback(other)
+            await ui.navigation_callback(owner)
+        cloud.assert_not_awaited()
+        group.bot.get_file.assert_not_awaited()
+        other.bot.get_file.assert_not_awaited()
+        owner.bot.get_file.assert_awaited_once_with('fixture-id')
+        owner.bot.assert_awaited_once()
+        self.assertFalse(owner.bot.download_file.await_args.kwargs['destination'].exists())
+        self.assertFalse(store.get_material(ident,101)['recording_name'])
+
+    async def test_original_download_does_not_reuse_imported_or_incomplete_files(self):
+        import media_jobs
+
+        for key, chat, done in [('zoom:fixture',101,True),('telegram:101:-100:2',-100,True),('telegram:101:101:3',101,False)]:
+            job, _ = media_jobs.enqueue(101,submission_key=key,chat_id=chat,file_id='fixture-id',file_size=10,
+                source_name='fixture.wav',kind='meeting',original_filename='fixture.wav',stamp='fixture',
+                recording_target='target.wav')
+            if done:
+                media_jobs.finish(media_jobs.claim_next({101}),'review')
+            query = self.query(f'm:download:{job["material_id"]}:recording')
+            await ui.navigation_callback(query)
+            query.bot.get_file.assert_not_awaited()
+            query.message.answer.assert_awaited_once_with('Оригинальная запись недоступна.')
+
+    async def test_truncated_telegram_original_is_not_sent(self):
+        import media_jobs
+
+        job, _ = media_jobs.enqueue(101,submission_key='telegram:101:101:1',chat_id=101,file_id='fixture-id',file_size=50,
+            source_name='fixture.wav',kind='meeting',original_filename='fixture.wav',stamp='fixture',recording_target='target.wav')
+        media_jobs.finish(media_jobs.claim_next({101}),'review')
+        query = self.query(f'm:download:{job["material_id"]}:recording')
+        query.bot.get_file.return_value = SimpleNamespace(file_path='fixture.local',file_size=50)
+
+        async def truncated(path, *, destination, timeout):
+            destination.write_bytes(b'short')
+
+        query.bot.download_file.side_effect = truncated
+        with self.assertLogs(level='WARNING'):
+            await ui.navigation_callback(query)
+        query.bot.assert_not_awaited()
+        query.message.answer.assert_awaited_once_with('Не удалось получить исходный файл из Telegram.')
+
     async def test_wiki_editor_and_create_section_are_available_without_sections(self):
         item = self.wiki()
         labels = [b.text for row in review._item_buttons(item).inline_keyboard for b in row]

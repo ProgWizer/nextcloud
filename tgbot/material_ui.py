@@ -329,6 +329,46 @@ async def materials_command(message: Message) -> None:
         await history(message,message.from_user.id)
 
 
+async def send_original_recording(query, item: dict, user_id: int) -> None:
+    import identity
+    import media_jobs
+    import nextcloud_objects as nc
+    from media_limits import safe_filename
+
+    name = item['recording_name']
+    telegram = None if name else media_jobs.telegram_original(item['id'],user_id)
+    if not name and not telegram:
+        await query.message.answer('Оригинальная запись недоступна.')
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix='material-download-') as temp:
+            destination = Path(temp) / 'recording'
+            if telegram:
+                name = safe_filename(telegram['original_filename'])
+                limit = int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024)))
+                expected = telegram['file_size']
+                if expected and expected > limit:
+                    raise ValueError('Telegram original exceeds the current limit')
+                telegram_file = await query.bot.get_file(telegram['file_id'])
+                api_size = telegram_file.file_size
+                if not telegram_file.file_path or api_size and (api_size > limit or expected and api_size != expected):
+                    raise ValueError('Telegram original metadata does not match')
+                await query.bot.download_file(telegram_file.file_path,destination=destination,timeout=1800)
+                actual = destination.stat().st_size
+                expected = expected or api_size
+                if not 0 < actual <= limit or expected and actual != expected:
+                    raise ValueError('Telegram original download size does not match')
+            else:
+                with identity.acting_as(user_id):
+                    await nc.download_recording(name,destination)
+            await query.bot(SendDocument(chat_id=user_id, document=FSInputFile(destination, filename=name),
+                                         caption='Оригинальная запись'), request_timeout=1800)
+    except Exception as exc:
+        logging.warning('Material recording delivery unavailable (%s)', type(exc).__name__)
+        await query.message.answer('Не удалось получить исходный файл из Telegram.' if telegram else
+                                   'Не удалось подтвердить выдачу записи. Проверьте чат и привязку через /account.')
+
+
 @router.callback_query(F.data.startswith('m:'))
 async def navigation_callback(query: CallbackQuery) -> None:
     if not query.from_user or not authorized(query.from_user.id) or not query.message:
@@ -455,9 +495,12 @@ async def navigation_callback(query: CallbackQuery) -> None:
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
         await present(query,f'{item["source_name"]}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows))
     elif action == 'files':
+        from media_jobs import telegram_original
         rows = []
-        for key, field, label in [('recording','recording_name','Оригинальная запись'),
-                                  ('raw','raw_text','Исходная расшифровка'),
+        if item['recording_name'] or telegram_original(item['id'],user_id):
+            label = 'Оригинальная запись' if item['recording_name'] else 'Оригинальная запись из Telegram'
+            rows.append([button(label,f'm:download:{item["id"]}:recording')])
+        for key, field, label in [('raw','raw_text','Исходная расшифровка'),
                                   ('checked','checked_text','Очищенный текст'),('protocol','protocol_text','Протокол')]:
             if item[field]:
                 rows.append([button(label,f'm:download:{item["id"]}:{key}')])
@@ -485,19 +528,8 @@ async def navigation_callback(query: CallbackQuery) -> None:
         fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
         if len(parts) != 4:
             return
-        if parts[3] == 'recording' and item['recording_name']:
-            import identity
-            import nextcloud_objects as nc
-            name = item['recording_name']
-            try:
-                with tempfile.TemporaryDirectory(prefix='material-download-') as temp, identity.acting_as(user_id):
-                    destination = Path(temp) / 'recording'
-                    await nc.download_recording(name, destination)
-                    await query.bot(SendDocument(chat_id=user_id, document=FSInputFile(destination, filename=name),
-                                                 caption='Оригинальная запись'), request_timeout=1800)
-            except Exception as exc:
-                logging.warning('Material recording delivery unavailable (%s)', type(exc).__name__)
-                await query.message.answer('Не удалось подтвердить выдачу записи. Проверьте чат и привязку через /account.')
+        if parts[3] == 'recording':
+            await send_original_recording(query,item,user_id)
             return
         if parts[3] not in fields or not item[fields[parts[3]]]:
             return

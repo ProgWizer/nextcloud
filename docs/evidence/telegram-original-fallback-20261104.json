@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-04",
+  "browser_routes_rechecked": {
+    "windows_ip_https_certificate_rejected": true,
+    "windows_advertised_dns_unavailable": true,
+    "working_vm_advertised_dns_unavailable": true,
+    "working_vm_verified_technical_nextcloud_http_status": 200,
+    "certificate_contains_private_ip": false
+  },
+  "regressions": {
+    "private_owner_only": true,
+    "completed_telegram_upload_only": true,
+    "group_other_owner_import_and_incomplete_job_denied": true,
+    "short_original_not_sent": true,
+    "nextcloud_saved_flag_not_changed_by_telegram_download": true
+  },
+  "verified_source": {
+    "archive_sha256": "90a542cf0c6c57954c0717daa945a9e45285cf514e010ce4e0cb8d37be7a5a33",
+    "image_id": "sha256:7d51ec169a88a440b7adcb81edf01d1f576fc13a9ba47b9a6d0b1be149de54be",
+    "windows_bot_tests_passed": 495,
+    "windows_bot_tests_skipped_for_linux": 4,
+    "linux_bot_tests_passed": 493,
+    "linux_bot_tests_skipped_for_windows": 6,
+    "linux_backup_tests_passed": 24,
+    "private_copy_migration_preserved_existing_rows": true
+  },
+  "installed": {
+    "activated_at_utc": "2026-11-04T18:32:19.431528+00:00",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "existing_binding_authenticated": true,
+    "persistent_volumes_and_database_rows_preserved": true,
+    "encrypted_profile_archive_sha256": "665b0b4b26fbbea9ab423e0ab9cdfd08679b05e65285e96bc1574622bc1cb197",
+    "backup_file_hashes_and_database_integrity_verified": true
+  },
+  "working_delivery_probe": {
+    "real_local_bot_api_original_read": true,
+    "matches_owner_nextcloud_original": true,
+    "bytes": 129980,
+    "private_callback_used": true,
+    "temporary_file_removed": true,
+    "nextcloud_saved_flag_unchanged": true,
+    "outbound_attachment_intercepted": true,
+    "telegram_messages_sent": false,
+    "isolated_database": true
+  }
+}
