@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from card_draft import draft_from_text
+import identity
 import material_ui as ui
 import nextcloud_objects as nc
 import review_ui as review
@@ -34,8 +35,9 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
         return store.list_items(ident, 101)[0]
 
     def query(self, data, user=101):
-        return SimpleNamespace(data=data, from_user=SimpleNamespace(id=user), answer=AsyncMock(),
-            message=SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock()))
+        return SimpleNamespace(data=data, from_user=SimpleNamespace(id=user), answer=AsyncMock(), bot=AsyncMock(),
+            message=SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), answer_document=AsyncMock(),
+                                    chat=SimpleNamespace(type='private', id=user)))
 
     async def test_deadline_from_help_example_and_russian_formats(self):
         for value in ['2026-10-15.', '15.10.2026.', '15 октября 2026.', '2026-10-15T18:00+03:00.']:
@@ -136,6 +138,59 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
             await ui.navigation_callback(query)
             query.message.edit_text.assert_not_awaited()
             query.message.answer.assert_awaited_once()
+
+    async def test_unavailable_nextcloud_browser_links_keep_private_download_choices(self):
+        ident = store.create_material(101, 'test.wav', 'meeting')
+        store.update_material(ident, 101, status='passed', recording_name='saved.wav',
+                              raw_text='исходник', checked_text='копия')
+        source = {'label': 'Оригинальная запись', 'folder': 'Записи встреч',
+                  'message': 'Сохранено в Nextcloud.', 'url': 'https://nextcloud.example/files/1'}
+        with patch.dict(os.environ, {'NEXTCLOUD_BROWSER_FILE_LINKS': '0'}), \
+             patch.object(nc, 'material_sources', new=AsyncMock(return_value=[source])):
+            query = self.query(f'm:sources:{ident}')
+            await ui.navigation_callback(query)
+        screen = query.message.edit_text.await_args
+        self.assertIn('Сохранено в Nextcloud.', screen.args[0])
+        buttons = [entry for row in screen.kwargs['reply_markup'].inline_keyboard for entry in row]
+        self.assertFalse(any(entry.url for entry in buttons))
+        self.assertEqual(buttons[0].callback_data, f'm:files:{ident}')
+        query = self.query(buttons[0].callback_data)
+        await ui.navigation_callback(query)
+        screen = query.message.edit_text.await_args
+        self.assertIn('сохранён в Telegram', screen.args[0])
+        buttons = [entry.callback_data for row in screen.kwargs['reply_markup'].inline_keyboard for entry in row]
+        self.assertEqual(buttons[:3], [f'm:download:{ident}:{key}' for key in ('recording', 'raw', 'checked')])
+
+    async def test_original_download_uses_owner_account_and_private_chat(self):
+        ident = store.create_material(101, 'test.wav', 'meeting')
+        store.update_material(ident, 101, recording_name='saved.wav')
+        callback = f'm:download:{ident}:recording'
+        owner = self.query(callback)
+        group = self.query(callback)
+        group.message.chat.type = 'group'
+        other = self.query(callback, user=202)
+
+        async def download(name, destination):
+            self.assertEqual((name, identity.actor_id()), ('saved.wav', 101))
+            destination.write_bytes(b'control recording')
+
+        async def send(method, **kwargs):
+            self.assertEqual(method.chat_id, 101)
+            document = method.document
+            self.assertEqual(document.filename, 'saved.wav')
+            self.assertEqual(Path(document.path).read_bytes(), b'control recording')
+
+        owner.bot.side_effect = send
+        with patch.dict(os.environ, {'ALLOWED_TELEGRAM_USER_IDS': '101,202'}), \
+             patch.object(nc, 'download_recording', new=AsyncMock(side_effect=download)) as request:
+            await ui.navigation_callback(group)
+            await ui.navigation_callback(other)
+            request.assert_not_awaited()
+            await ui.navigation_callback(owner)
+        group.bot.assert_not_awaited()
+        other.bot.assert_not_awaited()
+        owner.bot.assert_awaited_once()
+        self.assertFalse(request.await_args.args[1].exists())
 
     async def test_wiki_editor_and_create_section_are_available_without_sections(self):
         item = self.wiki()

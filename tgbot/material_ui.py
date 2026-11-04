@@ -1,12 +1,16 @@
-"""Phone-friendly navigation and durable material views. No external writes."""
+"""Phone-friendly navigation and durable material views."""
+import logging
 import os
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+from aiogram.methods import SendDocument
+from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
 
 import workflow_store as store
@@ -247,7 +251,7 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
           and item['generation_state'] == 'ready' and os.getenv('OPENAI_API_KEY','').strip()
           and len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
         rows.append([button('Подготовить протокол',f'm:consent:{ident}')])
-    if item['raw_text']:
+    if item['raw_text'] or item['recording_name']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
     if item['kind'] not in {'text_card', 'text_event'}:
         rows.append([button('Файлы и ссылки Nextcloud', f'm:sources:{ident}')])
@@ -318,6 +322,9 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     parts, user_id = query.data.split(':'), query.from_user.id
     action = parts[1]
+    if action == 'download' and (query.message.chat.type != 'private' or query.message.chat.id != user_id):
+        await query.answer('Скачивание доступно в личном чате с ботом.', show_alert=True)
+        return
     if action == 'received':
         from telegram_receipts import attention,attention_message
         import json
@@ -434,28 +441,51 @@ async def navigation_callback(query: CallbackQuery) -> None:
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
         await present(query,f'{item["source_name"]}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows))
     elif action == 'files':
-        rows = [[button('Исходный текст',f'm:download:{item["id"]}:raw')]]
-        for key, field, label in [('checked','checked_text','Очищенный текст'),('protocol','protocol_text','Протокол')]:
+        rows = []
+        for key, field, label in [('recording','recording_name','Оригинальная запись'),
+                                  ('raw','raw_text','Исходная расшифровка'),
+                                  ('checked','checked_text','Очищенный текст'),('protocol','protocol_text','Протокол')]:
             if item[field]:
                 rows.append([button(label,f'm:download:{item["id"]}:{key}')])
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
-        await present(query,'Скачать тексты\n\nВыбранный текст при выдаче попадёт в облако Telegram.',markup(rows),
+        await present(query,'Скачать файлы\n\nВыбранный файл будет отправлен в этот личный чат и сохранён в Telegram.',markup(rows),
                       preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
     elif action == 'sources':
         import nextcloud_objects as nc
         sources = await nc.material_sources(item)
-        lines = ['Файлы встречи в Nextcloud', 'Для открытия войдите в Nextcloud под своей учётной записью.']
+        browser_links = os.getenv('NEXTCLOUD_BROWSER_FILE_LINKS', '1') != '0'
+        lines = ['Файлы встречи в Nextcloud',
+                 'Для открытия войдите в Nextcloud под своей учётной записью.' if browser_links else
+                 'Браузерный адрес Nextcloud сейчас недоступен. Файлы можно скачать в личном чате.']
         rows = []
         for source in sources:
             lines.append(f"\n{source['label']}\nПапка: {source['folder']}\n{source['message']}")
-            if source.get('url'):
+            if browser_links and source.get('url'):
                 rows.append([InlineKeyboardButton(text=source['label'], url=source['url'])])
+        if item['recording_name'] or item['raw_text'] or item['checked_text']:
+            rows.append([button('Скачать файлы в Telegram', f'm:files:{item["id"]}')])
         rows.append([button('К итогам', f'm:open:{item["id"]}'), button(HOME, 'm:home')])
         await present(query, '\n'.join(lines), markup(rows),
                       preserve_progress=item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
     elif action == 'download':
         fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
-        if len(parts) != 4 or parts[3] not in fields or not item[fields[parts[3]]]:
+        if len(parts) != 4:
+            return
+        if parts[3] == 'recording' and item['recording_name']:
+            import identity
+            import nextcloud_objects as nc
+            name = item['recording_name']
+            try:
+                with tempfile.TemporaryDirectory(prefix='material-download-') as temp, identity.acting_as(user_id):
+                    destination = Path(temp) / 'recording'
+                    await nc.download_recording(name, destination)
+                    await query.bot(SendDocument(chat_id=user_id, document=FSInputFile(destination, filename=name),
+                                                 caption='Оригинальная запись'), request_timeout=1800)
+            except Exception as exc:
+                logging.warning('Material recording delivery unavailable (%s)', type(exc).__name__)
+                await query.message.answer('Не удалось подтвердить выдачу записи. Проверьте чат и привязку через /account.')
+            return
+        if parts[3] not in fields or not item[fields[parts[3]]]:
             return
         stem = os.path.splitext(item['source_name'])[0]
         stem = ''.join(char if char.isalnum() or char in ' ._-' else '_' for char in stem).strip(' .')[:80] or 'Встреча'

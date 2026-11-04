@@ -8,6 +8,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
 import aiohttp
@@ -554,6 +555,36 @@ def _safe_path(*parts: str) -> str:
     return "/".join(components)
 
 
+async def download_recording(remote_name: str, destination: Path) -> None:
+    import identity
+
+    if not remote_name or remote_name in {".", ".."} or Path(remote_name.replace("\\", "/")).name != remote_name:
+        raise ValueError("Invalid source filename")
+    credential = identity.credentials()
+    folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
+    path = _safe_path(credential.uid, folder, remote_name)
+    url = f"{credential.base}/remote.php/dav/files/{path}"
+    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
+    auth = aiohttp.BasicAuth(credential.login, credential.password)
+    maximum = int(os.getenv('MAX_MEDIA_BYTES', str(500 * 1024 * 1024)))
+    written = 0
+    async with aiohttp.ClientSession(timeout=timeout, auth=auth) as session:
+        async with session.get(url, allow_redirects=False,
+                               **identity.tls_options(personal=identity.actor_id() is not None, url=url)) as response:
+            if response.status != 200:
+                raise NextcloudError(f"Nextcloud вернул HTTP {response.status}", status=response.status)
+            if response.content_length is not None and response.content_length > maximum:
+                raise ValueError("Stored recording exceeds the configured size limit")
+            with destination.open("wb") as stream:
+                async for chunk in response.content.iter_chunked(1024 * 1024):
+                    written += len(chunk)
+                    if written > maximum:
+                        raise ValueError("Stored recording exceeds the configured size limit")
+                    stream.write(chunk)
+    if not written:
+        raise ValueError("Stored recording is empty")
+
+
 async def _file_browser_link(folder: str, filename: str) -> str | None:
     """Return a Nextcloud Files URL for a file the bot account can read."""
     _, user, _ = _configuration()
@@ -639,7 +670,7 @@ async def material_sources(material: dict) -> list[dict]:
         else:
             try:
                 result['url'] = await _file_browser_link(folder, str(name))
-                result['message'] = ('Сохранено. Откройте кнопкой ниже.' if result['url']
+                result['message'] = ('Сохранено в Nextcloud.' if result['url']
                                      else 'Файл недоступен. Проверьте его сохранение и доступы.')
             except NextcloudError as exc:
                 result['message'] = str(exc)

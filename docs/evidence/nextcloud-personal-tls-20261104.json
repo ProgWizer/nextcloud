@@ -71,6 +71,19 @@
     "protocol_gate_remained_closed_after_recheck": true,
     "recording_or_transcript_contents_read_for_diagnostics": false
   },
+  "working_compatibility_rollout": {
+    "candidate_deployed": true,
+    "only_bot_recreated": true,
+    "telegram_polling_and_getme_verified": true,
+    "existing_personal_bindings_authenticated": 1,
+    "persistent_volumes_and_vault_unchanged": true,
+    "encrypted_profile_archive_sha256": "c8d66b79bb8648abf119fd9da3533c235fae08a019fde2d41400f2f8fd32b5a9",
+    "restored_existing_bindings_authenticated_on_windows": 1,
+    "default_moderation_policy_loaded_from_working_nextcloud": true,
+    "working_qwen_passed_neutral_example_and_preserved_three_control_fragments": true,
+    "working_qwen_removed_two_synthetic_amounts_and_passed_the_recheck": true,
+    "external_generator_called_by_moderation_check": false
+  },
   "isolated_nextcloud_acceptance": {
     "nextcloud_version": "32.0.15",
     "talk_version": "22.0.19",

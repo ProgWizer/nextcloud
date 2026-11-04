@@ -204,33 +204,7 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
 
 
 async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
-    credential = identity.credentials()
-    base_url, username, password = credential.base, credential.uid, credential.password
-    folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
-    if not base_url or not username or not password:
-        raise RuntimeError("Nextcloud download is not configured")
-    if Path(remote_name.replace("\\", "/")).name != remote_name:
-        raise ValueError("Invalid source filename")
-    url = (
-        f"{base_url}/remote.php/dav/files/{quote(username, safe='')}/"
-        f"{quote(folder.strip('/'), safe='/')}/{quote(remote_name, safe='')}"
-    )
-    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
-    headers = {"Authorization": aiohttp.BasicAuth(credential.login, password).encode()}
-    written = 0
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, headers=headers, allow_redirects=False,
-                               **identity.tls_options(personal=identity.actor_id() is not None, url=url)) as response:
-            if response.status != 200:
-                raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
-            with destination.open("wb") as stream:
-                async for chunk in response.content.iter_chunked(1024 * 1024):
-                    written += len(chunk)
-                    if written > int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024))):
-                        raise ValueError("Stored recording exceeds the configured size limit")
-                    stream.write(chunk)
-    if written == 0:
-        raise ValueError("Stored recording is empty")
+    await nc.download_recording(remote_name, destination)
 
 
 async def probe_duration(source: Path) -> float | None:

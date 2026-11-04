@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-04",
+  "working_nextcloud": {
+    "authenticated_webdav_under_existing_personal_binding": true,
+    "original_recording_bytes": 378759,
+    "original_transcript_bytes": 1372,
+    "checked_transcript_bytes": 1726,
+    "browser_url_used_private_ip": true,
+    "certificate_has_browser_ip_in_subject_alt_names": false,
+    "windows_system_tls_validation_failed": true,
+    "advertised_corporate_name_resolved_from_vm": false
+  },
+  "candidate": {
+    "archive_sha256": "149fe6e49e0e5c23728d6925f02848a5ba33ea2d47e11de5e8016330fa819a00",
+    "image_id": "sha256:f88d7334c3245e340b81033f8b864cc21fd5fc0144e84676bba8bfd71fe25372",
+    "linux_bot_tests_run": 481,
+    "linux_bot_tests_passed": 475,
+    "linux_backup_tests_passed": 24,
+    "windows_bot_tests_run": 481,
+    "windows_bot_tests_passed": 477,
+    "existing_db_columns_and_rows_preserved_in_migration_test": true,
+    "working_recording_streamed_under_its_owner_binding": true,
+    "all_three_attachment_sizes_match_working_nextcloud": true,
+    "attachment_transport_used_fixture_instead_of_telegram": true,
+    "group_chat_and_other_user_recording_download_denied_in_regression": true,
+    "browser_buttons_hidden_in_unavailable_address_mode": true,
+    "deployment_profile_prepared": true,
+    "candidate_deployed_to_working_bot": false,
+    "user_manual_test_in_progress": true
+  }
+}
