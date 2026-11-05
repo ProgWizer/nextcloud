@@ -45,6 +45,20 @@ def apply_transition(item, uid, action, **kwargs):
 
 
 class ControlRulesTests(unittest.TestCase):
+    def test_control_timestamps_are_localized_without_changing_native_history(self):
+        with patch.dict(os.environ, {"MEETING_TIMEZONE": "Europe/Moscow"}):
+            submitted = apply_transition(card(), "worker", "submit", now="2026-11-05T11:00:00+00:00")
+            accepted = apply_transition(submitted, "reviewer-a", "approve", now="2026-11-05T20:59:00+00:00")
+            text = control.describe(accepted)
+            self.assertIn("Передал: worker · 05.11.2026 14:00 МСК", text)
+            self.assertIn("Решение: reviewer-a · 05.11.2026 23:59 МСК", text)
+            self.assertNotRegex(text, r"\d{4}-\d{2}-\d{2}T\d")
+            _, _, meta = schema.parse(accepted["description"])
+            self.assertEqual(meta["control"]["submitted_at"], "2026-11-05T11:00:00+00:00")
+            self.assertEqual(meta["control"]["decided_at"], "2026-11-05T20:59:00+00:00")
+            self.assertNotRegex(schema.table(accepted, meta), r"\d{4}-\d{2}-\d{2}T\d")
+            self.assertEqual(control.state(accepted), "accepted")
+
     def test_one_reviewer_completes_task_for_all_reviewers(self):
         original = card()
         submitted = apply_transition(original, "worker", "submit", now="2026-10-20T10:00:00+00:00")

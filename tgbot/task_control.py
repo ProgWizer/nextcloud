@@ -136,15 +136,16 @@ def transition(card, uid, action, *, comment="", now=None):
 
 
 def describe(card, meta=None):
+    from display_dates import instant
     if meta is None:
         _, _, meta = task_schema.parse(card.get("description"))
     current = state(card, meta)
     control = (meta or {}).get("control") or {}
     lines = [LABELS[current]]
     if control.get("submitted_by"):
-        lines.append(f'Передал: {control["submitted_by"]} · {control["submitted_at"]}')
+        lines.append(f'Передал: {control["submitted_by"]} · {instant(control["submitted_at"])}')
     if control.get("decided_by"):
-        lines.append(f'Решение: {control["decided_by"]} · {control["decided_at"]}')
+        lines.append(f'Решение: {control["decided_by"]} · {instant(control["decided_at"])}')
     if control.get("comment"):
         lines.append("Комментарий: " + control["comment"])
     return "\n".join(lines)

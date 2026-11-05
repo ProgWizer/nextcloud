@@ -18,6 +18,17 @@ def moment(value):
     return parsed.strftime("%d.%m.%Y %H:%M") + " " + label
 
 
+def instant(value):
+    """Show an aware source timestamp without changing its stored value."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError()
+        return moment(parsed.timestamp())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return "время не распознано"
+
+
 def due(value):
     if not value:
         return "не указан"

@@ -23,6 +23,12 @@ ISO остаётся в API/состоянии. Тесты: test_report_exports 
 истории, event_draft, workflow, task_roles. Полный Windows-набор 511: 507
 успешно, 4 Linux-only пропуска. Рабочая ВМ ещё не обновлена: SSH не даёт banner.
 
+Дополнительная проверка вывода: task_control.describe форматирует submitted_at
+и decided_at через display_dates.instant. Дата в 23:59 сохраняет время.
+Нативные ISO и content_hash не меняются, принятое состояние сохраняется.
+64 целевых проверки personal_tasks/task_roles/project_reports/report_exports
+прошли после этой правки; один новый сценарий включён в test_personal_tasks.
+
 ## Импорт записи Talk — 4 ноября 2026
 
 Импорт использует личное уведомление spreed с нативными ID комнаты и файла.
