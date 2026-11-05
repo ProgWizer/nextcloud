@@ -1,6 +1,7 @@
 """In-memory Office exports from the same permission-checked report as Telegram."""
 from datetime import date, datetime
 from io import BytesIO
+import math
 import re
 
 import activity_text
@@ -55,7 +56,10 @@ def xlsx(report):
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
                 cell.font = Font(name="Calibri", size=11, color="172B3A")
-                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                cell.alignment = Alignment(vertical="top", horizontal="left", indent=1, wrap_text=True)
+                if headers[cell.column-1] == "Источник" and isinstance(cell.value, str) and cell.value.startswith(("https://", "http://")):
+                    cell.hyperlink = cell.value
+                    cell.font = Font(name="Calibri", size=11, color="193B58", underline="single")
                 if isinstance(cell.value, datetime):
                     cell.number_format = "dd.mm.yyyy hh:mm"
                 elif isinstance(cell.value, date):
@@ -77,9 +81,9 @@ def xlsx(report):
         sheet.freeze_panes = "A2"
         sheet.sheet_properties.pageSetUpPr.fitToPage = True
         sheet.page_setup.orientation = "landscape"
-        wide = sum(widths) > 250
+        wide = sum(widths) > 170
         sheet.page_setup.paperSize = sheet.PAPERSIZE_A3 if wide else sheet.PAPERSIZE_A4
-        sheet.page_setup.fitToWidth = 2 if wide else 1
+        sheet.page_setup.fitToWidth = math.ceil(sum(widths)/250) if wide else 1
         sheet.page_setup.fitToHeight = 0
         sheet.print_title_rows = "1:1"
         sheet.oddFooter.center.text = "Страница &P из &N"
@@ -111,8 +115,9 @@ def xlsx(report):
                           local_date(card.get("duedate")),
                           datetime.fromtimestamp(ended, dates.zone()).replace(tzinfo=None) if ended is not None else "Не подтверждено",
                           meta.get("result") or "Не указан", row["url"]])
-    table("Задачи", ["Раздел", "Направление", "Проект", "Задача", "Статус", "Исполнители", "Контролирующие",
+    task_sheet = table("Задачи", ["Раздел", "Направление", "Проект", "Задача", "Статус", "Исполнители", "Контролирующие",
                     "Срок", "Завершение", "Заявленный результат", "Источник"], tasks, [24, 24, 28, 55, 25, 28, 28, 23, 23, 65, 50])
+    task_sheet.print_title_cols = "D:D"
     events = [[datetime.fromtimestamp(e["occurred_at"], dates.zone()).replace(tzinfo=None), e["actor_uid"] or "Не указан",
                activity_text.display(e), e["resource"]["title"], e["resource"]["url"]] for e in report["events"]]
     table("История", ["Дата и время", "Автор", "Действие", "Объект", "Источник"], events, [23, 24, 100, 45, 50])

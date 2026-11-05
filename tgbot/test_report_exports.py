@@ -69,9 +69,9 @@ class ActivityTextTests(unittest.TestCase):
     def test_rich_template_keeps_names_separate_from_grammar(self):
         value = {"subject": "You have created card misleading text", "subject_rich": [
             "You have created card {card} in list {stack} on board {board}",
-            {"card": {"name": "На доске in list backlog"}, "stack": {"name": "Сделать"}, "board": {"name": "qwe"}}]}
+            {"card": {"name": "На доске in list backlog {board}"}, "stack": {"name": "Сделать"}, "board": {"name": "qwe"}}]}
         text = activity_text.subject(value)
-        self.assertEqual(text, "Вы: создание карточки «На доске in list backlog»; колонка «Сделать»; проект «qwe»")
+        self.assertEqual(text, "Вы: создание карточки «На доске in list backlog {board}»; колонка «Сделать»; проект «qwe»")
         self.assertEqual(activity_text.legacy(text), text)
 
     def test_old_cached_english_and_unknown_template_have_russian_presentation(self):
@@ -110,6 +110,7 @@ class ExportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deadline.number_format, "dd.mm.yyyy hh:mm")
         self.assertEqual(tasks.freeze_panes, "A2")
         self.assertTrue(tasks.tables)
+        self.assertIsNotNone(tasks.cell(literal.row, 11).hyperlink)
         document = Document(BytesIO(report_export.docx(report)))
         rendered = "\n".join(p.text for p in document.paragraphs)
         self.assertIn("Отчёт проектного офиса", rendered)

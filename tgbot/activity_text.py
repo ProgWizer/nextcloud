@@ -31,13 +31,14 @@ def subject(value):
     # grammar. It is rendered only after the existing ID/permission checks.
     if params and re.match(r"^(?:You have |\{user\} has )", template):
         result = legacy(template)
-        for key in re.findall(r"\{(\w+)\}", result):
+        def name(match):
+            key = match.group(1)
             entry = params.get(key)
-            name = (entry.get("name") if isinstance(entry, dict) else entry)
+            value = (entry.get("name") if isinstance(entry, dict) else entry)
             if key in {"after", "before"} and "due date" in template:
-                name = due(name)
-            result = result.replace("{"+key+"}", str(name or "не указано"))
-        return result
+                value = due(value)
+            return str(value or "не указано")
+        return re.sub(r"\{(\w+)\}", name, result)
     return legacy(raw)
 
 
