@@ -1,0 +1,130 @@
+{
+  "date": "2026-11-05",
+  "tested_source_commit": "1e0cf8ce863bf5b45b7c282cf01826d4938bc86f",
+  "normalized_source_archive_sha256": "176b99858e0eeb75a5e4601a4b4aa798d438b852a209e55ca2593b5bfc8e38c3",
+  "network_during_tests": false,
+  "production_deployed": true,
+  "scope": "Russian history, readable dates, Office report exports, direction setup and CalDAV timezone",
+  "bot": {
+    "suite": "bot",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "4b036244a8f90a468879a81a8e754d438f2f334303a7eae6e8d8ff89254c4e76",
+    "tests_run": 512,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_asr_timeout_cleans_tree_and_temporary_output_directory",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_crashed_owner_closes_job_and_does_not_leave_descendants",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_descendants_are_terminated_even_after_immediate_worker_exit",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_job_termination_stops_real_child_and_grandchild",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_lock_rejects_second_process_and_is_released_after_owner_dies",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_worker_keeps_system_runtime_but_excludes_credentials",
+        "reason": "Native Windows process checks"
+      }
+    ],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "backup": {
+    "suite": "backup",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "4b036244a8f90a468879a81a8e754d438f2f334303a7eae6e8d8ff89254c4e76",
+    "tests_run": 24,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "migration": {
+    "migration_passed": true,
+    "all_existing_columns_and_rows_preserved": true,
+    "old_table_count": 13,
+    "new_total_table_count": 40,
+    "vault_initialized_in_temporary_directory": true,
+    "live_database_changed": false
+  },
+  "rollout": {
+    "deployed_at": "2026-11-05T12:14:33.633538+00:00",
+    "old_image": "sha256:7d51ec169a88a440b7adcb81edf01d1f576fc13a9ba47b9a6d0b1be149de54be",
+    "new_image": "sha256:b49f659c3c8b86d423bcef1b7c78d3cef219ec8c3dc355c7637fdc0727c7673f",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "installed_profile_valid": true,
+    "vault_unchanged": true,
+    "authenticated_existing_personal_bindings": 1,
+    "recovery_from_serialization_crash": false,
+    "persistent_volumes_unchanged": true,
+    "rows_before": {
+      "materials": 19,
+      "drafts": 16,
+      "identities": 1,
+      "telegram_receipts": 271
+    },
+    "rows_after": {
+      "materials": 19,
+      "drafts": 16,
+      "identities": 1,
+      "telegram_receipts": 271
+    },
+    "health_seconds": 15.42
+  },
+  "configuration": {
+    "only_bot_image_changed": true,
+    "environment_changed_keys": [],
+    "backup_sqlite_and_vault_present": true,
+    "installed_manifest": "/srv/meetingbot-ops/installed-20261104/profile.json"
+  },
+  "live": {
+    "deployed_module_hashes_verified": 15,
+    "schema_preserved": true,
+    "existing_personal_accounts_verified": 1,
+    "reports": [
+      {
+        "boards": 3,
+        "tasks": 7,
+        "events": 10,
+        "english_native_events": 10,
+        "english_presented_events": 0,
+        "iso_dates_in_report": 0,
+        "xlsx_valid": true,
+        "xlsx_bytes": 14599,
+        "docx_valid": true,
+        "docx_bytes": 39500,
+        "calendar_complete": true,
+        "calendar_events": 1,
+        "existing_meetings_at_1400_1445_moscow": 1,
+        "source_warnings": 8
+      }
+    ],
+    "real_telegram_messages_sent": false,
+    "real_calendar_objects_changed": false
+  },
+  "visual_qa": {
+    "synthetic_word_pages": 2,
+    "synthetic_excel_print_pages": 5,
+    "layout_visually_checked": true
+  }
+}
