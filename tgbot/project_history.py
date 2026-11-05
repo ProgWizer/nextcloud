@@ -11,6 +11,7 @@ import identity
 import nextcloud_objects as nc
 import wiki_sources as wiki
 import workflow_store as store
+import activity_text
 
 ACTIVITY = "/ocs/v2.php/apps/activity/api/v2/activity/all"
 PAGE_SIZE, MAX_PAGES = 100, 20
@@ -35,6 +36,8 @@ def initialize():
         columns = {row[1] for row in db.execute("PRAGMA table_info(project_history_events)")}
         if "event_board_id" not in columns:
             db.execute("ALTER TABLE project_history_events ADD COLUMN event_board_id INTEGER")
+        if "subject_display" not in columns:
+            db.execute("ALTER TABLE project_history_events ADD COLUMN subject_display TEXT NOT NULL DEFAULT ''")
 
 
 def context():
@@ -83,6 +86,7 @@ async def activity(start, end):
         try:
             status, body, raw_headers = await nc._request(
                 "GET", ACTIVITY+"?"+urlencode(params), expected=(200, 204, 304),
+                extra_headers={"Accept-Language": "ru"},
                 include_headers=True, response_limit=4*1024*1024)
             headers = {key.lower(): value for key, value in raw_headers.items()}
             if status == 204:
@@ -240,16 +244,19 @@ def remember(owner, values, available):
                 if actor in {"DECK_NOAUTHOR_COMMENT_SYSTEM_ENFORCED", "deleted_users"}:
                     actor = ""
                 subject = str(value.get("subject") or "Изменение, зарегистрированное Nextcloud.")[:1600]
+                subject_display = activity_text.subject(value)[:1600]
                 if len(keys) > 1:
                     subject = "Изменение Wiki в сгруппированной записи Nextcloud; подробности в исходном журнале."
+                    subject_display = subject
                 for kind, object_id in keys:
                     if (kind, object_id) in available:
                         db.execute("""INSERT INTO project_history_events
-                            (user_id,server,uid,activity_id,kind,object_id,occurred_at,actor_uid,subject,observed_at,event_board_id)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                            (user_id,server,uid,activity_id,kind,object_id,occurred_at,actor_uid,subject,observed_at,event_board_id,subject_display)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                             ON CONFLICT(user_id,server,uid,activity_id,kind,object_id) DO UPDATE SET
-                            actor_uid=excluded.actor_uid,subject=excluded.subject,event_board_id=excluded.event_board_id""",
-                                   (*owner, ident, kind, object_id, occurred, actor, subject, now, native_board(value)))
+                            actor_uid=excluded.actor_uid,subject=excluded.subject,event_board_id=excluded.event_board_id,
+                            subject_display=excluded.subject_display""",
+                                   (*owner, ident, kind, object_id, occurred, actor, subject, now, native_board(value),subject_display))
             except (ValueError, TypeError, KeyError):
                 continue
 

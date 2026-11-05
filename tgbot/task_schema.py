@@ -123,8 +123,9 @@ def table(card, meta, *, assigned=None):
         assignee += " · аккаунт не выбран"
     elif not assigned and card.get("assignedUsers"):
         assignee = "Групповое назначение — см. Deck"
+    from display_dates import due
     values = [card.get("title"), meta.get("project"), assignee,
-              names(meta["controllers"]), card.get("duedate") or "Не указан", status, meta.get("result")]
+              names(meta["controllers"]), due(card.get("duedate")), status, meta.get("result")]
     return ("\n\n| " + " | ".join(columns) + " |\n| " + " | ".join(["---"] * len(columns))
             + " |\n| " + " | ".join(_cell(v) for v in values)
             + " |\n\nДля подтверждения результата достаточно одного контролирующего.\n\n"

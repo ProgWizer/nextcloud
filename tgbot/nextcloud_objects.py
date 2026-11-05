@@ -904,19 +904,31 @@ async def create_event(item: dict) -> str:
         *source_links,
         "Создано с помощью ИИ после подтверждения пользователем.",
     ]))
-    lines = [
-        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Meeting Bot//Nextcloud//RU",
-        "CALSCALE:GREGORIAN", "BEGIN:VEVENT", f"UID:{uid}",
-        f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
-        f"DTSTART:{start.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
-        f"DTEND:{end.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
-        f"SUMMARY:{_ics_escape(_calendar_meeting_title(str(payload.get('title') or '').strip()))}",
-        f"DESCRIPTION:{_ics_escape(description)}",
-        "END:VEVENT", "END:VCALENDAR", "",
-    ]
     if not str(payload.get("title") or "").strip():
         raise ValueError("У встречи должно быть название")
-    data = "\r\n".join(_ics_fold(line) if line else "" for line in lines).encode("utf-8")
+    from icalendar import Calendar, Event, Timezone
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(timezone_name)
+    start, end = start.astimezone(zone), end.astimezone(zone)
+    calendar = Calendar()
+    calendar.add("version", "2.0")
+    calendar.add("prodid", "-//Meeting Bot//Nextcloud//RU")
+    calendar.add("calscale", "GREGORIAN")
+    # Store the selected wall-clock zone as well as the instant. Nextcloud then
+    # displays 14:00 Europe/Moscow in the editor instead of 11:00 UTC.
+    if zone.key != "UTC":
+        calendar.add_component(Timezone.from_tzinfo(
+            zone, first_date=date(max(1, start.year-1), 1, 1),
+            last_date=date(min(9999, end.year+1), 12, 31)))
+    event = Event()
+    event.add("uid", uid)
+    event.add("dtstamp", datetime.now(timezone.utc))
+    event.add("dtstart", start)
+    event.add("dtend", end)
+    event.add("summary", _calendar_meeting_title(str(payload["title"]).strip()))
+    event.add("description", description)
+    calendar.add_component(event)
+    data = calendar.to_ical()
     await _request("PUT", event_path, data=data,
                    extra_headers={"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"},
                    expected=(201, 204))

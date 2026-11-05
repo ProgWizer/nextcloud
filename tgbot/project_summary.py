@@ -160,13 +160,14 @@ async def sources(board_id, *, as_of=None):
     stages = {}
     for row in rows:
         stages.setdefault(str(row["stack"].get("title") or row["stack"]["id"]), []).append(row)
-    when = datetime.fromtimestamp(as_of or time.time(), timezone.utc).isoformat(timespec="seconds")
+    from display_dates import moment, due
+    when = moment(as_of or time.time())
     label = protocol_links.markdown_label
     def line(row):
         card, meta = row["card"], row["meta"] or {}
         people = ", ".join(person["name"]+" ("+person["uid"]+")" for person in row["assignees"]) or "не назначен"
         result = f'- [{label(card.get("title"))}]({row["url"]}) — {task_control.LABELS[row["state"]]}; '
-        result += f'исполнитель: {label(people)}; срок: {label(card.get("duedate") or "не указан")}.'
+        result += f'исполнитель: {label(people)}; срок: {label(due(card.get("duedate")))}.'
         if meta.get("result"):
             result += " Результат по карточке: "+label(meta["result"]) + "."
         if (meta.get("control") or {}).get("comment"):

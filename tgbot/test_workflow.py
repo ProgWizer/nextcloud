@@ -220,8 +220,8 @@ class CalendarPublishingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(args.args[1].endswith("meeting-event-safe-1.ics"))
         self.assertEqual(args.kwargs["extra_headers"]["If-None-Match"], "*")
         data = args.kwargs["data"].decode("utf-8")
-        self.assertIn("DTSTART:20261015T110000Z", data)
-        self.assertIn("DTEND:20261015T114500Z", data)
+        self.assertIn("DTSTART;TZID=Europe/Moscow:20261015T140000", data)
+        self.assertIn("DTEND;TZID=Europe/Moscow:20261015T144500", data)
         unfolded = data.replace("\r\n ", "")
         self.assertIn("Расшифровка: http://nc.example/file/2", unfolded)
 

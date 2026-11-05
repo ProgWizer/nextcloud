@@ -84,6 +84,8 @@ def may_replay(update):
     if message is None:
         return False
     user = message.from_user.id
+    if store.get_input_mode(user) == "direction":
+        return False
     from review_ui import _deck_edit_requests
     from personal_tasks import get_input
     from calendar_read import input_request

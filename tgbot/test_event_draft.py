@@ -230,8 +230,8 @@ class EventAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args.args, ("PUT", CALENDAR["url_path"]+"meeting-stable-event.ics"))
             self.assertEqual(args.kwargs["extra_headers"]["If-None-Match"], "*")
             content = args.kwargs["data"].decode().replace("\r\n ", "")
-            self.assertIn("DTSTART:20261021T110000Z", content)
-            self.assertIn("DTEND:20261021T114500Z", content)
+            self.assertIn("DTSTART;TZID=Europe/Moscow:20261021T140000", content)
+            self.assertIn("DTEND;TZID=Europe/Moscow:20261021T144500", content)
             self.assertIn("Обсуждение проекта", content)
             self.assertNotIn("ATTENDEE", content)
 

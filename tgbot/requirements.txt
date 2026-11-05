@@ -4,3 +4,6 @@ onnxruntime==1.30.0
 numpy==2.5.3
 huggingface-hub==1.33.0
 cryptography==50.0.2
+openpyxl==3.1.5
+python-docx==1.2.0
+icalendar==6.3.2

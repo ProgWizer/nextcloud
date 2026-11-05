@@ -1,6 +1,5 @@
 """Source-based on-demand office and employee reports; no invented retrospective state."""
 import asyncio
-from datetime import datetime, timezone
 import hashlib
 import json
 import time
@@ -12,6 +11,8 @@ import project_history as history
 import task_control
 import task_schema
 import workflow_store as store
+import display_dates as dates
+import activity_text
 
 
 def initialize():
@@ -208,6 +209,7 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     if not labels:
         notes.append("Направления не заданы; отчёт сгруппирован по проектным доскам.")
     return {"first": first, "last": last, "employee": employee, "direction": direction,
+            "source_version": current["version"], "source_boards": fingerprint(current["boards"]),
             "as_of": int(time.time()), "results": results, "open": open_tasks, "unassigned": unassigned,
             "events": events, "people": people, "boards": [entry for entry in current["boards"] if int(entry["id"]) in selected],
             "directions": labels, "warnings": list(dict.fromkeys(notes)), "history_since": changes["observed_since"],
@@ -235,11 +237,11 @@ def render(report):
                 names.append("контролирующий")
             role = "  Роль сотрудника: "+", ".join(names)+"\n"
         return (f'{card.get("title") or "Без названия"} {source(str(card.get("title") or "Карточка"), row["url"])}\n'+role+
-                f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {str(card.get("duedate") or "не указан")[:60]}\n'
+                f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {dates.due(card.get("duedate"))}\n'
                 f'  Заявленный результат: {str(meta.get("result") or "не указан")[:800]}')
     kind = "Отчёт по сотруднику "+report["employee"] if report["employee"] else "Отчёт проектного офиса"
-    lines += [kind, f'Период: {report["first"]} — {report["last"]}',
-              "Текущий срез: "+datetime.fromtimestamp(report["as_of"], timezone.utc).isoformat(timespec="seconds"),
+    lines += [kind, f'Период: {dates.day(report["first"])} — {dates.day(report["last"])}',
+              "Текущий срез: "+dates.moment(report["as_of"]),
               f'По прочитанным данным: результаты периода — {len(report["results"])}; текущие незавершённые — {len(report["open"])}; '
               f'без личного исполнителя: {len(report["unassigned"])}.']
     groups = {}
@@ -258,15 +260,15 @@ def render(report):
     lines += ["", f'Зарегистрированные действия за период: {len(report["events"])}']
     for event in report["events"]:
         resource = event["resource"]
-        lines += [f'{datetime.fromtimestamp(event["occurred_at"], timezone.utc).isoformat(timespec="seconds")} · '
+        lines += [f'{dates.moment(event["occurred_at"])} · '
                   f'{event["actor_uid"] or "автор не указан"} · '
-                  f'{source(resource["title"], resource["url"])} {event["subject"][:1000]}']
+                  f'{source(resource["title"], resource["url"])} {activity_text.display(event)[:1000]}']
     if report["employee"]:
         lines += ["", "Подтверждённое участие во встречах", report["attendance_status"]]
         for entry in report['attendance']:
-            first = datetime.fromtimestamp(entry['first_seen'],timezone.utc).isoformat(timespec='seconds')
-            last = datetime.fromtimestamp(entry['last_seen'],timezone.utc).isoformat(timespec='seconds')
-            call = datetime.fromtimestamp(entry['call_start'],timezone.utc).isoformat(timespec='seconds')
+            first = dates.moment(entry['first_seen'])
+            last = dates.moment(entry['last_seen'])
+            call = dates.moment(entry['call_start'])
             lines += [f'{entry["room_title"]} · проект: {entry["board_title"]} '
                       f'{source("Talk: "+entry["room_title"],entry["url"])}\n'
                       f'  Звонок начался: {call}; подтверждённых наблюдений: {entry["samples"]}.\n'
@@ -274,7 +276,7 @@ def render(report):
                       'Непрерывность и длительность участия не установлены.']
     lines += ["", "Неполнота данных", *report["warnings"]]
     if report["history_since"]:
-        lines.append("Начало наблюдений: "+datetime.fromtimestamp(report["history_since"], timezone.utc).isoformat(timespec="seconds"))
+        lines.append("Начало наблюдений: "+dates.moment(report["history_since"]))
     lines += ["", "Источники"]
     lines += [f'[{number}] {title}: {url}' for url, (number, title) in links.items()]
     return "\n\n".join(lines)

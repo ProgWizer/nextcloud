@@ -216,6 +216,9 @@ def register(router, backend):
             return
         from telegram_receipts import text_key
         submission_key = text_key(message,message.from_user.id)
+        from report_ui import consume_text as receive_direction
+        if await receive_direction(message):
+            return
         from personal_task_ui import consume_text
         if await consume_text(message):
             return

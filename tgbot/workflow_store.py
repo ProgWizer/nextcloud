@@ -683,7 +683,7 @@ def citation_valid(item: dict) -> bool:
 
 
 def set_input_mode(user_id: int, mode: str | None) -> None:
-    if mode not in {None, 'card', 'meeting', 'event'}:
+    if mode not in {None, 'card', 'meeting', 'event', 'direction'}:
         raise ValueError('Unknown input mode')
     with _connect() as connection:
         if mode is None:

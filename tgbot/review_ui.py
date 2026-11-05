@@ -151,6 +151,8 @@ def _item_text(item: dict) -> str:
             f"Название: {_short(payload.get('title'), 250)}",
             f"Начало: {_short(nc.format_due_date(payload.get('start'), timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))}",
             f"Конец: {_short(nc.format_due_date(payload.get('end'), timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))}",
+            "Часовой пояс: " + ("Москва (МСК)" if os.getenv("MEETING_TIMEZONE", "Europe/Moscow") == "Europe/Moscow"
+                               else os.getenv("MEETING_TIMEZONE")),
             f"Описание: {_short(payload.get('details'))}",
             f"Календарь: {_short(payload.get('calendar_name'))}",
         ]
