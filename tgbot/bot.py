@@ -377,6 +377,8 @@ async def run() -> None:
                 BotCommand(command="conference", description="Комнаты, запись и учёт участия Talk"),
                 *([BotCommand(command="telemost", description="Подключиться к встрече и записать её")]
                   if telemost_enabled else []),
+                *([BotCommand(command="meetings", description="Активные встречи и управление записью")]
+                  if telemost_enabled else []),
                 *([BotCommand(command="zoom", description="Получить разрешённую запись Zoom")]
                   if zoom_enabled else []),
                 BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),

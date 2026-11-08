@@ -1,0 +1,98 @@
+{
+  "bot": {
+    "suite": "bot",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "34f6d1b1043be48f3ff85f61834e53cd90495a468cd5bf0b7217ae2066a4d82e",
+    "tests_run": 521,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_asr_timeout_cleans_tree_and_temporary_output_directory",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_crashed_owner_closes_job_and_does_not_leave_descendants",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_descendants_are_terminated_even_after_immediate_worker_exit",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_job_termination_stops_real_child_and_grandchild",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_lock_rejects_second_process_and_is_released_after_owner_dies",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_worker_keeps_system_runtime_but_excludes_credentials",
+        "reason": "Native Windows process checks"
+      }
+    ],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "backup": {
+    "suite": "backup",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "34f6d1b1043be48f3ff85f61834e53cd90495a468cd5bf0b7217ae2066a4d82e",
+    "tests_run": 24,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "migration": {
+    "all_existing_columns_and_rows_preserved": true,
+    "live_database_changed": false,
+    "old_table_count": 41,
+    "vault_verified": true
+  },
+  "rollout": {
+    "deployed_at": "2026-11-06T12:37:07.134211+00:00",
+    "old_image": "sha256:b49f659c3c8b86d423bcef1b7c78d3cef219ec8c3dc355c7637fdc0727c7673f",
+    "new_image": "sha256:285f310ac8e86898ca88af82ebe657b5e65cc3290cae4c564c6f3ded34bafadc",
+    "only_bot_recreated": true,
+    "polling_and_getme_verified": true,
+    "installed_profile_valid": true,
+    "vault_unchanged": true,
+    "authenticated_existing_personal_bindings": 0,
+    "recovery_from_serialization_crash": false,
+    "persistent_volumes_unchanged": true,
+    "rows_before": {
+      "materials": 19,
+      "drafts": 16,
+      "identities": 1,
+      "telegram_receipts": 292
+    },
+    "rows_after": {
+      "materials": 19,
+      "drafts": 16,
+      "identities": 1,
+      "telegram_receipts": 292
+    },
+    "health_seconds": 14.62
+  },
+  "live": {
+    "hashes": {
+      "identity.py": "ec0980df1e8d22d7e62f486242a18c5fc92520e66e40b1e74592c880743c0bb1",
+      "identity_ui.py": "618de3617641dc284f296af2f71815cd7ae1c9809105da7570bc479b10d3864e",
+      "identity_archive.py": "0a3d16ca77488c30ff330d910083ddbba7019d980424d5e196325b6df49b532d",
+      "test_identity_unlink.py": "446fdc13ac58e624afb909b3974134c492f5a0a79b7a043b904d937e3f3fef35"
+    },
+    "unlink_button_present": true,
+    "health": "healthy",
+    "restart_count": 0,
+    "no_telegram_messages_sent_by_verification": true
+  }
+}

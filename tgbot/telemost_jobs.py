@@ -21,10 +21,11 @@ PHASES = {
     "connecting": "Подключаюсь к Телемосту.",
     "waiting_admission": "Ожидаю допуска организатора.",
     "waiting_participants": "Бот в звонке. Ожидаю участника.",
-    "recording": "Телемост записывает встречу.",
+    "recording": "Записываю звук встречи локально.",
     "saving": "Сохраняю файл записи.",
     "ready": "Проверяю файл и ставлю его в очередь.",
     "failed": "Запись не завершена.",
+    "reconnecting": "Связь прервалась. Ожидаю восстановления; записанная часть сохраняется.",
 }
 REASONS = {
     "admission_timeout": "Телемост не подтвердил вход за две минуты.",
@@ -39,6 +40,11 @@ REASONS = {
     "expired": "Запись не успела запуститься.",
     "access": "Доступ к проекту не подтверждён.",
     "browser": "Не удалось завершить запись в Chrome.",
+    "local_audio_unavailable": "Не удалось сохранить локальный звук встречи.",
+    "connection_lost": "Связь с Телемостом прервалась. Сохранена доступная часть.",
+    "duration_limit": "Достигнут лимит длительности. Сохранена доступная часть.",
+    "native_stopped": "Телемост завершил запись. Проверьте, записана ли встреча целиком.",
+    "connection_gap": "Во время звонка пропадала связь; часть речи могла не записаться.",
 }
 
 
@@ -54,7 +60,86 @@ def initialize():
             );
             CREATE UNIQUE INDEX IF NOT EXISTS telemost_one_room ON telemost_jobs(room)
                 WHERE state IN ('queued', 'submitted');
+            CREATE TABLE IF NOT EXISTS telemost_inputs(
+                receipt_key TEXT PRIMARY KEY,user_id INTEGER NOT NULL,
+                run_id TEXT NOT NULL REFERENCES telemost_jobs(id)
+            );
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(telemost_jobs)")}
+        for name, definition in (("auto", "INTEGER NOT NULL DEFAULT 0"), ("partial", "INTEGER NOT NULL DEFAULT 0"),
+                                 ("capture_reason", "TEXT"), ("status_message_id", "INTEGER"), ("last_notice", "TEXT")):
+            if name not in columns:
+                db.execute("ALTER TABLE telemost_jobs ADD COLUMN " + name + " " + definition)
+
+
+def worker_capacity():
+    path = spool() / "worker-status.json"
+    try:
+        status = read_json(path)
+        value = status["capacity"]
+        if type(value) is not int or not 1 <= value <= 12 or time.time() - status["updated_at"] > 15:
+            raise ValueError()
+        return value
+    except (OSError, KeyError, ValueError):
+        raise ValueError("Сервис записи временно недоступен. Повторите отправку ссылки через минуту.") from None
+
+
+async def auto_start(user, url, receipt_key=None):
+    root = spool()
+    room = room_id(url)
+    credential = await flow.account(user)
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if receipt_key:
+            existing = db.execute("""SELECT j.* FROM telemost_inputs i JOIN telemost_jobs j ON j.id=i.run_id
+                WHERE i.receipt_key=? AND i.user_id=? AND j.user_id=? AND j.server=? AND j.actor_uid=?""",
+                (receipt_key,user,user,credential.base.rstrip("/"),credential.uid)).fetchone()
+            if existing:
+                return dict(existing), False
+        row = db.execute("SELECT * FROM telemost_jobs WHERE room=? AND state IN ('queued','submitted')", (room,)).fetchone()
+        if row:
+            if (row["user_id"],row["server"],row["actor_uid"]) != (user,credential.base.rstrip("/"),credential.uid):
+                raise ValueError("Для этой встречи запись уже запущена другим пользователем.")
+            if receipt_key:
+                db.execute("INSERT INTO telemost_inputs VALUES(?,?,?)", (receipt_key,user,row["id"]))
+            return dict(row), False
+        slots = worker_capacity()
+        if db.execute("SELECT count(*) FROM telemost_jobs WHERE state IN ('queued','submitted')").fetchone()[0] >= slots:
+            raise ValueError("Все записывающие боты заняты. Откройте «Активные встречи» и остановите ненужную запись.")
+        ident, material, now = secrets.token_hex(16), store._id(), int(time.time())
+        db.execute("""INSERT INTO materials(id,user_id,source_name,kind,status,created_at,updated_at)
+                      VALUES(?,?,?,'meeting','connecting',?,?)""", (material,user,"Телемост · Входящие",now,now))
+        db.execute("""INSERT INTO telemost_jobs(id,user_id,server,actor_uid,board_id,project,room,state,created,material_id,auto)
+                      VALUES(?,?,?,?,0,'Входящие',?,'queued',?,?,1)""",
+                   (ident,user,credential.base.rstrip("/"),credential.uid,room,now,material))
+        row = dict(db.execute("SELECT * FROM telemost_jobs WHERE id=?", (ident,)).fetchone())
+        if receipt_key:
+            db.execute("INSERT INTO telemost_inputs VALUES(?,?,?)", (receipt_key,user,ident))
+    publish_request(row, directory(root, ident))
+    return row, True
+
+
+async def own_runs(user, active_only=False):
+    credential = await flow.account(user)
+    with store._connect() as db:
+        return [dict(row) for row in db.execute("""SELECT * FROM telemost_jobs
+            WHERE user_id=? AND server=? AND actor_uid=? """ +
+            (" AND state IN ('queued','submitted')" if active_only else "") + " ORDER BY created DESC LIMIT 100",
+            (user,credential.base.rstrip("/"),credential.uid))]
+
+
+async def assign_project(user, run_id, board_id):
+    row = await get_run(user,run_id)
+    board = await flow.project(board_id)
+    if row["state"] in {"queued","submitted"}:
+        raise ValueError("Проект можно выбрать после завершения записи.")
+    with store._connect() as db:
+        db.execute("UPDATE telemost_jobs SET board_id=?,project=?,last_notice=NULL WHERE id=? AND user_id=?",
+                   (board["id"],board["title"],run_id,user))
+        if row["material_id"]:
+            db.execute("UPDATE materials SET source_name=? WHERE id=? AND user_id=?",
+                       ("Телемост · "+board["title"],row["material_id"],user))
+    return board
 
 
 def spool():
@@ -107,10 +192,12 @@ async def confirm(user, claimed, token):
 
 
 async def check_access(row):
+    row = dict(row)
     credential = await flow.account(row["user_id"])
     if credential.base.rstrip("/") != row["server"] or credential.uid != row["actor_uid"]:
         raise ValueError("Доступ к записи не подтверждён.")
-    await flow.project(row["board_id"])
+    if row["board_id"] and not row.get("auto"):
+        await flow.project(row["board_id"])
 
 
 async def get_run(user, run_id):
@@ -129,8 +216,11 @@ def read_status(run):
 
 def fail(row, reason):
     with store._connect() as db:
-        db.execute("UPDATE telemost_jobs SET state='failed',failure=? WHERE id=? AND material_id IS NULL",
+        db.execute("UPDATE telemost_jobs SET state='failed',failure=? WHERE id=? AND state IN ('queued','submitted')",
                    (reason, row["id"]))
+        if row.get("auto") and row["material_id"]:
+            db.execute("UPDATE materials SET status='failed',failure_stage='capture' WHERE id=? AND user_id=? AND status IN ('connecting','recording')",
+                       (row["material_id"],row["user_id"]))
 
 
 def publish_request(row, run):
@@ -167,9 +257,12 @@ def enqueue_recording(row, run, result):
             row["user_id"], submission_key="telemost:" + row["id"], chat_id=row["user_id"], file_id=SOURCE,
             file_size=size, source_name="Телемост · " + row["project"], kind="meeting",
             original_filename="telemost.webm", stamp=stamp, recording_target=stamp + "_telemost.webm", connection=db,
+            material_id=row["material_id"] if row.get("auto") else None,
         )
-        db.execute("UPDATE telemost_jobs SET state='done',material_id=? WHERE id=?",
-                   (job["material_id"], row["id"]))
+        db.execute("UPDATE telemost_jobs SET state='done',material_id=?,partial=?,capture_reason=? WHERE id=?",
+                   (job["material_id"],int(bool(result.get("partial"))),result.get("reason"),row["id"]))
+        db.execute("UPDATE materials SET capture_partial=?,capture_reason=? WHERE id=? AND user_id=?",
+                   (int(bool(result.get("partial"))),result.get("reason"),job["material_id"],row["user_id"]))
     return job
 
 
@@ -196,6 +289,9 @@ async def process(row, root, allowed):
         elif result.get("phase") == "ready":
             await check_access(row)
             return enqueue_recording(row, run, result)
+        elif result.get("phase") == "recording" and row.get("auto"):
+            with store._connect() as db:
+                db.execute("UPDATE materials SET status='recording' WHERE id=? AND status='connecting'", (row["material_id"],))
         elif not result and time.time() - row["created"] > 300:
             write_json(run / "stop.json", {})
             fail(row, "expired")
@@ -215,7 +311,8 @@ async def serve(bot, allowed_users):
             try:
                 job = await process(row, root, allowed_users())
                 if job:
-                    await bot.send_message(row["user_id"], "Запись Телемоста принята. Результат появится в «Моих материалах».")
+                    if not row.get("auto"):
+                        await bot.send_message(row["user_id"], "Запись Телемоста принята. Результат появится в «Моих материалах».")
             except media_jobs.QueueFull:
                 continue
             except ValueError as error:
@@ -223,6 +320,8 @@ async def serve(bot, allowed_users):
                 fail(row, "access")
             except Exception as error:
                 logging.warning("Telemost job deferred (%s)", type(error).__name__)
+        from telemost_ui import update_cards
+        await update_cards(bot, allowed_users())
         for row in saved:
             try:
                 run = directory(root, row["id"])

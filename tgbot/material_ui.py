@@ -23,9 +23,11 @@ PROTOCOL_REGION_UNAVAILABLE = ('OpenAI отклонил запрос из рег
 PROTOCOL_KEY_UNAVAILABLE = ('OpenAI отклонил ключ API. Расшифровка сохранена. '
                             'Повторите подготовку протокола после замены ключа администратором.')
 MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Конференции', 'Мне выполнить', 'Мне проверить',
+               'Активные встречи',
                'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
                'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
 STATUS_LABELS = {'received':'Получено','queued':'В очереди','transcribing':'Распознаю речь',
+                 'connecting':'Подключаюсь к встрече','recording':'Идёт запись',
                  'draft':'Черновик',
                  'checking':'Проверяю текст','passed':'Проверка завершена',
                  'saving':'Сохраняю результаты',
@@ -48,7 +50,7 @@ def menu_keyboard() -> ReplyKeyboardMarkup:
                                          [KeyboardButton(text='Мне выполнить'),KeyboardButton(text='Мне проверить')],
                                          [KeyboardButton(text='Спросить Wiki'),KeyboardButton(text='История проектов')],
                                          [KeyboardButton(text='Отчёт проектного офиса'),KeyboardButton(text='Отчёт по сотруднику')],
-                                         [KeyboardButton(text='Конференции')],
+                                         [KeyboardButton(text='Активные встречи'),KeyboardButton(text='Конференции')],
                                          [KeyboardButton(text=MATERIALS),KeyboardButton(text=HELP)]],
                                resize_keyboard=True,is_persistent=True,
                                input_field_placeholder='Выберите действие или отправьте текст')
@@ -66,6 +68,7 @@ def home_text() -> str:
     return ('Что хотите сделать?\n\n'
             '«Создать карточку» — поручение текстом или голосом.\n'
             '«Обработать встречу» — запись созвона, расшифровка и протокол.\n'
+            'Ссылку на Телемост можно просто прислать: запись начнётся автоматически. «Активные встречи» — управление записями.\n'
             '«Создать событие» — встреча в календаре по отдельному запросу.\n'
             '«Мне выполнить» и «Мне проверить» — личные задачи и контроль результата.\n'
             '«Встречи сегодня» и «Свободное время» — календари и подбор интервалов.\n'
@@ -158,6 +161,8 @@ def pages(text: str, limit: int = 2800) -> list[str]:
 def material_text(item: dict) -> str:
     kind = 'Событие' if store.is_text_event(item) else ('Встреча' if item['kind'] == 'meeting' else 'Карточка')
     text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}"
+    if item.get('capture_partial'):
+        text += '\nНеполная запись: сохранена доступная часть встречи. Расшифровка относится только к этой части.'
     if item.get('duration'):
         seconds = round(item['duration'])
         text += f'\nДлительность записи: {seconds // 60}:{seconds % 60:02d}.'

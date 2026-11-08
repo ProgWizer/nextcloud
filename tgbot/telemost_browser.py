@@ -1,11 +1,8 @@
-"""Guest recording with the supported Telemost browser controls."""
-from pathlib import Path
+"""Join Telemost as a visible guest and directly capture the audio it hears."""
 import re
-import subprocess
 import time
 from urllib.parse import urlsplit
-
-from telemost_bridge import MAX_BYTES, RECORDING, write_json
+from telemost_bridge import MAX_BYTES, write_json
 
 ORIGIN = "https://telemost.yandex.ru"
 END_CALL = "Выйти из встречи"
@@ -21,8 +18,11 @@ def frames(page):
 
 
 def visible(locator):
-    matches = [item for item in locator.all() if item.is_visible()]
-    return matches[0] if len(matches) == 1 else None
+    try:
+        matches = [item for item in locator.all() if item.is_visible()]
+        return matches[0] if len(matches) == 1 else None
+    except Exception:
+        return None
 
 
 def button(frame, label):
@@ -52,113 +52,129 @@ def wait_for(page, condition, seconds, error, *, cancelled=lambda: False):
     raise CaptureError(error)
 
 
-def capture(url, run, limit, max_bytes=MAX_BYTES):
-    from playwright.sync_api import sync_playwright
+class CallMonitor:
+    """UI gaps are not an end signal; an empty call is allowed before others join."""
+    def __init__(self):
+        self.seen_others = False
+        self.alone_since = None
+        self.disconnected_since = None
+        self.had_gap = False
 
+    def observe(self, has_call, count, now):
+        if not has_call:
+            self.had_gap = True
+            if self.disconnected_since is None:
+                self.disconnected_since = now
+            return "connection_lost" if now - self.disconnected_since >= 45 else None
+        self.disconnected_since = None
+        if count is not None and count >= 2:
+            self.seen_others = True
+            self.alone_since = None
+        elif count == 1 and self.seen_others:
+            if self.alone_since is None:
+                self.alone_since = now
+            if now - self.alone_since >= 90:
+                return "participants_left"
+        else:
+            self.alone_since = None
+        return None
+
+
+def record_in_context(context, url, run, limit, max_bytes, audio):
+    from telemost_audio import recover
     def state(phase):
-        write_json(run / "status.json", {"phase": phase})
-
+        write_json(run / "status.json", {"phase": phase, "updated_at": int(time.time()),
+                                         "capture": "local_audio"})
     def cancelled():
         return (run / "stop.json").is_file()
-
     def wait(page, condition, seconds, error):
         return wait_for(page, condition, seconds, error, cancelled=cancelled)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
-                                    args=["--use-fake-device-for-media-stream"])
-        try:
-            context = browser.new_context(locale="ru-RU", accept_downloads=True)
-            context.grant_permissions(["microphone", "camera"], origin=ORIGIN)
-            page = context.new_page()
-            downloads = []
-            page.on("download", lambda download: downloads.append(download))
-            state("connecting")
-            page.goto(url, wait_until="domcontentloaded", timeout=25000)
-            initial = wait(page, lambda: guest_form(page) or button(page, "Продолжить в браузере"),
-                           20, "guest_form")
-            if not isinstance(initial, tuple):
-                initial.click(timeout=5000)
-            frame, field = wait(page, lambda: guest_form(page), 20, "guest_form")
-            field.fill("Транскрибатор", timeout=5000)
-            for device in ("микрофон", "камеру"):
-                enabled = button(frame, "Выключить " + device)
-                if enabled is not None:
-                    enabled.click(timeout=3000)
-                wait(page, lambda: button(frame, "Включить " + device), 5, "device_state")
-            wait(page, lambda: button(frame, "Подключиться"), 5, "guest_form").click(timeout=5000)
+    page = context.new_page()
+    state("connecting")
+    page.goto(url, wait_until="domcontentloaded", timeout=25000)
+    initial = wait(page, lambda: guest_form(page) or button(page, "Продолжить в браузере"),20,"guest_form")
+    if not isinstance(initial,tuple):
+        initial.click(timeout=5000)
+    frame, field = wait(page,lambda:guest_form(page),20,"guest_form")
+    # The participant name makes the recording bot's purpose visible in the call.
+    field.fill("Транскрибатор — запись",timeout=5000)
+    for device in ("микрофон","камеру"):
+        enabled = button(frame,"Выключить "+device)
+        if enabled is not None:
+            enabled.click(timeout=3000)
+        wait(page,lambda:button(frame,"Включить "+device),5,"device_state")
+    # Warm the local encoder before joining, so the first audible words are
+    # captured too. Lobby-only audio is never published as a recorded meeting.
+    (run/"prejoin-audio").touch()
+    audio.start()
+    wait(page,lambda:button(frame,"Подключиться"),5,"guest_form").click(timeout=5000)
+    reported_wait = False
+    def in_call():
+        nonlocal reported_wait
+        current = find_call(page)
+        if current is not None:
+            return current
+        if not reported_wait and any(visible(f.get_by_text(WAITING)) is not None for f in frames(page)):
+            reported_wait = True
+            state("waiting_admission")
+        return None
+    wait(page,in_call,120,"admission_timeout")
+    (run/"admitted").touch()
+    # Local capture starts immediately after admission. No provider recording
+    # control, participant-count prerequisite, download event or recording badge.
+    state("recording")
+    monitor = CallMonitor()
+    until = time.monotonic()+limit
+    reason = "duration_limit"
+    previous_phase = "recording"
+    while time.monotonic()<until:
+        if cancelled():
+            reason = "user_stop"
+            break
+        audio.checkpoint()
+        frame = find_call(page)
+        count = None
+        if frame is not None:
+            control = button(frame,"Участники")
+            if control is not None:
+                match = re.search(r"\d+",control.inner_text(timeout=2000))
+                count = int(match.group()) if match else None
+        end = monitor.observe(frame is not None,count,time.monotonic())
+        phase = "recording" if frame is not None else "reconnecting"
+        if phase != previous_phase:
+            state(phase)
+            previous_phase = phase
+        if end:
+            reason = end
+            break
+        page.wait_for_timeout(1000)
+    if monitor.had_gap and reason in {"user_stop","participants_left"}:
+        reason = "connection_gap"
+    state("saving")
+    audio.stop()
+    partial = reason in {"duration_limit","connection_lost","connection_gap"}
+    result = recover(run,max_bytes,reason,partial=partial)
+    if result is None:
+        raise CaptureError("local_audio_unavailable")
+    return result
 
-            reported_wait = False
 
-            def in_call():
-                nonlocal reported_wait
-                if (call := find_call(page)) is not None:
-                    return call
-                if not reported_wait and any(visible(candidate.get_by_text(WAITING)) is not None
-                                             for candidate in frames(page)):
-                    reported_wait = True
-                    state("waiting_admission")
-                return None
-
-            frame = wait(page, in_call, 120, "admission_timeout")
-            state("waiting_participants")
-
-            def participants():
-                control = button(frame, "Участники")
-                if control is None:
-                    return None
-                match = re.search(r"\d+", control.inner_text(timeout=2000))
-                return int(match.group()) if match else None
-
-            wait(page, lambda: True if (participants() or 0) >= 2 else None, 120, "empty_meeting")
-            wait(page, lambda: button(frame, "Ещё"), 5, "record_unavailable").click(timeout=5000)
-            record = wait(page, lambda: visible(frame.get_by_text("Записать на компьютер", exact=True)),
-                          8, "record_unavailable")
-            if not record.is_enabled():
-                raise CaptureError("record_unavailable")
-            record.click(timeout=5000)
-            badge = frame.get_by_text("Запись", exact=True)
-            direct = frame.get_by_role("button", name="Остановить запись", exact=True)
-            wait_for(page, lambda: visible(direct) or visible(badge), 15, "record_unconfirmed")
-            state("recording")
-            until = time.monotonic() + limit
-            alone_since = None
-            while time.monotonic() < until and not cancelled() and not downloads:
-                if find_call(page) is None:
-                    break
-                count = participants()
-                if count == 1:
-                    alone_since = alone_since or time.monotonic()
-                    if time.monotonic() - alone_since >= 12:
-                        break
-                else:
-                    alone_since = None
-                page.wait_for_timeout(1000)
-            if not downloads and find_call(page) is not None:
-                if (stop := visible(direct)) is not None:
-                    stop.click(timeout=5000)
-                else:
-                    marker = visible(badge)
-                    if marker is None:
-                        raise CaptureError("file_unavailable")
-                    marker.hover(timeout=5000)
-                    frame.get_by_text("Остановить", exact=True).click(timeout=5000)
-            state("saving")
-            download = wait_for(page, lambda: downloads[0] if downloads else None, 40, "file_unavailable")
-            # Wait for completion before accessing the browser's temporary file.
-            source = Path(download.path())
-            if not 0 < source.stat().st_size <= max_bytes:
-                raise CaptureError("recording_size")
-            temporary = run / "recording.part"
-            download.save_as(temporary)
-            audio = subprocess.run([
-                "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                "stream=codec_name", "-of", "csv=p=0", str(temporary),
-            ], check=True, capture_output=True, timeout=15)
-            if not audio.stdout.strip():
-                raise CaptureError("no_audio")
-            temporary.chmod(0o660)
-            temporary.replace(run / RECORDING)
-            write_json(run / "status.json", {"phase": "ready", "size": source.stat().st_size})
-        finally:
-            browser.close()
+def capture(url, run, limit, max_bytes=MAX_BYTES):
+    from playwright.sync_api import sync_playwright
+    from telemost_audio import AudioCapture, recover
+    try:
+        with AudioCapture(run,max_bytes) as audio, sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome",headless=False,chromium_sandbox=True,
+                args=["--use-fake-device-for-media-stream"],env=audio.environment)
+            try:
+                context = browser.new_context(locale="ru-RU",accept_downloads=False)
+                context.grant_permissions(["microphone","camera"],origin=ORIGIN)
+                return record_in_context(context,url,run,limit,max_bytes,audio)
+            finally:
+                browser.close()
+    except BaseException as error:
+        reason = str(error) if isinstance(error,CaptureError) else "interrupted"
+        if recover(run,max_bytes,reason):
+            return
+        raise

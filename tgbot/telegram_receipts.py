@@ -84,7 +84,12 @@ def may_replay(update):
     if message is None:
         return False
     user = message.from_user.id
-    if store.get_input_mode(user) == "direction":
+    from telemost_ui import links
+    if links(message):
+        # Durable telemost_inputs prevents a replay from starting a second capture,
+        # even when the original meeting has already ended before recovery.
+        return True
+    if store.get_input_mode(user) in {"direction", "telemost"}:
         return False
     from review_ui import _deck_edit_requests
     from personal_tasks import get_input

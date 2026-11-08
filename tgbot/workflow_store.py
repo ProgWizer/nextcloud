@@ -201,6 +201,10 @@ def initialize() -> None:
             connection.execute('ALTER TABLE materials ADD COLUMN generation_nonce TEXT')
         if 'cloud_access' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN cloud_access INTEGER NOT NULL DEFAULT 0')
+        if 'capture_partial' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN capture_partial INTEGER NOT NULL DEFAULT 0')
+        if 'capture_reason' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN capture_reason TEXT')
         for name in ('recording_name','transcript_name','checked_name'):
             if name not in material_columns:
                 connection.execute(f"ALTER TABLE materials ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
@@ -683,7 +687,7 @@ def citation_valid(item: dict) -> bool:
 
 
 def set_input_mode(user_id: int, mode: str | None) -> None:
-    if mode not in {None, 'card', 'meeting', 'event', 'direction'}:
+    if mode not in {None, 'card', 'meeting', 'event', 'direction', 'telemost'}:
         raise ValueError('Unknown input mode')
     with _connect() as connection:
         if mode is None:

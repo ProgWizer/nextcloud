@@ -48,7 +48,7 @@ def can_retry(material_id, user_id):
 
 def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name, kind,
             original_filename, stamp, recording_target, source_recording_name='', upload_id=None,
-            connection=None):
+            connection=None, material_id=None):
     """Receipt, material, mode and optional upload choice commit together."""
     now = int(time.time())
     with (store._connect() if connection is None else nullcontext(connection)) as db:
@@ -68,9 +68,17 @@ def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name
             if not upload or upload['file_id'] != file_id or upload['filename'] != source_name:
                 return None, False
             db.execute('UPDATE pending_uploads SET claimed=1 WHERE id=? AND user_id=?', (upload_id,user_id))
-        ident = store._id()
-        db.execute("INSERT INTO materials(id,user_id,source_name,kind,status,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?)",
-                   (ident,user_id,source_name[:255],kind,now,now))
+        ident = material_id or store._id()
+        if material_id is None:
+            db.execute("INSERT INTO materials(id,user_id,source_name,kind,status,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?)",
+                       (ident,user_id,source_name[:255],kind,now,now))
+        else:
+            owned = db.execute("SELECT 1 FROM materials WHERE id=? AND user_id=? AND kind='meeting' AND draft_id IS NULL AND generation_state='ready'",
+                               (ident,user_id)).fetchone()
+            if not owned:
+                raise ValueError("Материал встречи недоступен.")
+            db.execute("UPDATE materials SET status='queued',source_name=?,updated_at=? WHERE id=? AND user_id=?",
+                       (source_name[:255],now,ident,user_id))
         db.execute('''INSERT INTO media_jobs(material_id,user_id,submission_key,chat_id,file_id,file_size,
             source_recording_name,original_filename,stamp,recording_target,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',

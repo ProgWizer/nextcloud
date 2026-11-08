@@ -1,4 +1,5 @@
 """Verified Telegram/Nextcloud identities and an encrypted app-password vault."""
+import asyncio
 import json
 import os
 import secrets
@@ -19,6 +20,7 @@ import workflow_store as store
 
 _actor = ContextVar("nextcloud_actor", default=None)
 _technical = ContextVar("nextcloud_technical", default=False)
+_active_actors = {}
 
 
 class IdentityError(RuntimeError):
@@ -47,6 +49,13 @@ def initialize():
                 login_url TEXT NOT NULL,credential_secret TEXT,uid TEXT,display_name TEXT,
                 state TEXT NOT NULL DEFAULT 'pending',created_at INTEGER NOT NULL,
                 next_poll INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS identity_revisions (
+                telegram_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS identity_archives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,server TEXT NOT NULL,uid TEXT NOT NULL,
+                released_at INTEGER NOT NULL,UNIQUE(server,uid)
             );
         """)
 
@@ -168,11 +177,40 @@ def tls_options(*, personal=False, url=None):
 
 @contextmanager
 def acting_as(user):
-    token = _actor.set(int(user))
+    user = int(user)
+    task = _current_task()
+    tasks = _active_actors.setdefault(user, {})
+    tasks[task] = tasks.get(task, 0) + 1
+    token = _actor.set(user)
     try:
         yield
     finally:
         _actor.reset(token)
+        tasks[task] -= 1
+        if not tasks[task]:
+            del tasks[task]
+        if not tasks:
+            del _active_actors[user]
+
+
+def _current_task():
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def assert_idle(user):
+    if any(task is not _current_task() for task in _active_actors.get(user, {})):
+        raise IdentityError("Дождитесь завершения текущей обработки и повторите отвязку.")
+
+
+def next_revision(db, user, current=0):
+    saved = db.execute("SELECT revision FROM identity_revisions WHERE telegram_id=?", (user,)).fetchone()
+    revision = max(current, saved[0] if saved else 0) + 1
+    db.execute("INSERT INTO identity_revisions VALUES(?,?) ON CONFLICT(telegram_id) DO UPDATE SET revision=excluded.revision",
+               (user, revision))
+    return revision
 
 
 @contextmanager
@@ -378,13 +416,17 @@ async def confirm_flow(ident, user):
                                  (ident, user, int(time.time()) - 1200))
             if changed.rowcount != 1:
                 raise IdentityError("Подтверждение уже использовано.")
-            db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at)
-                          VALUES(?,?,?,?,?,'active',?) ON CONFLICT(telegram_id) DO UPDATE SET
+            from identity_archive import restore
+            restored = restore(db, user, value["server"], uid)
+            revision = next_revision(db, user, old["revision"] if old else 0)
+            db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision)
+                          VALUES(?,?,?,?,?,'active',?,?) ON CONFLICT(telegram_id) DO UPDATE SET
                           display_name=excluded.display_name,secret=excluded.secret,status='active',
-                          revision=identities.revision+1,updated_at=excluded.updated_at""",
-                       (user, value["server"], uid, name, encrypted, int(time.time())))
+                          revision=excluded.revision,updated_at=excluded.updated_at""",
+                       (user, value["server"], uid, name, encrypted, int(time.time()), revision))
     except sqlite3.IntegrityError as exc:
         raise IdentityError("Этот аккаунт уже связан с другим Telegram-пользователем.") from exc
+    return restored
 
 
 def disconnect(user, revision):
@@ -397,6 +439,23 @@ def disconnect(user, revision):
             db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
                           WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
         return changed
+
+
+def unlink(user, revision):
+    """Release a verified account, keeping its local data outside any Telegram ID."""
+    assert_idle(user)
+    from identity_archive import release
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM identities WHERE telegram_id=? AND revision=?", (user, revision)).fetchone()
+        if not row:
+            return False
+        release(db, user, row["server"], row["uid"])
+        next_revision(db, user, revision)
+        db.execute("DELETE FROM identities WHERE telegram_id=?", (user,))
+        db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
+                      WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
+    return True
 
 
 def fail_flow(ident):

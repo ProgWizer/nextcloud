@@ -17,9 +17,11 @@ services:
     init: true
     restart: unless-stopped
     read_only: true
-    shm_size: 512m
-    mem_limit: 4g
-    pids_limit: 512
+    shm_size: 1g
+    mem_limit: 6g
+    cpus: 4
+    pids_limit: 2048
+    stop_grace_period: 120s
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
@@ -28,6 +30,7 @@ services:
       HOME: /tmp
       XDG_RUNTIME_DIR: /tmp/runtime-telemost
       TELEMOST_SPOOL: /telemost-spool
+      TELEMOST_MAX_ACTIVE: ${TELEMOST_MAX_ACTIVE:-6}
     tmpfs:
       - /tmp:size=1536m,mode=1777
     volumes:

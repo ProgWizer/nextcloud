@@ -1,12 +1,23 @@
-"""Run one Chrome session at a time without bot or Nextcloud credentials."""
+"""Isolated call processes, bounded concurrency and durable partial recovery."""
 import fcntl
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import time
 import traceback
 
 from telemost_bridge import MAX_BYTES, MAX_SECONDS, RUN_ID, read_json, room_id, write_json
 from telemost_browser import CaptureError, capture
+from telemost_audio import recover
+
+
+def capacity():
+    count = int(os.getenv("TELEMOST_MAX_ACTIVE", "6"))
+    if not 1 <= count <= 12:
+        raise ValueError("TELEMOST_MAX_ACTIVE must be 1..12")
+    return count
 
 
 def process(run):
@@ -20,39 +31,88 @@ def process(run):
             raise CaptureError("expired")
         if (run / "stop.json").exists():
             raise CaptureError("cancelled")
-        # The marker makes an interrupted recording ineligible for replay.
         (run / "started").touch(exist_ok=False)
         capture(url, run, seconds, max_bytes)
     except CaptureError as error:
-        write_json(run / "status.json", {"phase": "failed", "reason": str(error)})
+        if not recover(run, MAX_BYTES, str(error)):
+            write_json(run / "status.json", {"phase": "failed", "reason": str(error)})
     except Exception as error:
         location = traceback.extract_tb(error.__traceback__)[-1]
-        attribute = error.name if isinstance(error, AttributeError) else None
-        print(f"Telemost worker failed ({type(error).__name__}, {location.name}:{location.lineno}"
-              f"{', ' + attribute if attribute else ''})", flush=True)
-        write_json(run / "status.json", {"phase": "failed", "reason": "browser"})
-    finally:
-        (run / "recording.part").unlink(missing_ok=True)
+        print(f"Telemost worker failed ({type(error).__name__}, {location.name}:{location.lineno})", flush=True)
+        if not recover(run, MAX_BYTES, "interrupted"):
+            write_json(run / "status.json", {"phase": "failed", "reason": "browser"})
+
+
+def candidates(spool):
+    return sorted((run for run in spool.iterdir() if RUN_ID.fullmatch(run.name)
+                   and run.is_dir() and not run.is_symlink() and (run / "request.json").is_file()),
+                  key=lambda run: (run / "request.json").stat().st_mtime)
 
 
 def main():
     spool = Path(os.environ["TELEMOST_SPOOL"])
+    slots = capacity()
+    stopping = False
+    active = {}
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     with (spool / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for run in spool.iterdir():
-            if not RUN_ID.fullmatch(run.name) or run.is_symlink() or not (run / "started").is_file():
-                continue
-            status = run / "status.json"
-            if not status.exists() or read_json(status).get("phase") not in {"ready", "failed"}:
-                write_json(status, {"phase": "failed", "reason": "interrupted"})
-        while True:
-            for run in spool.iterdir():
-                if (RUN_ID.fullmatch(run.name) and not run.is_symlink() and (run / "request.json").is_file()
-                        and not (run / "status.json").exists() and not (run / "started").exists()):
-                    process(run)
-            time.sleep(1)
+        for run in candidates(spool):
+            if (run / "started").is_file():
+                result = read_json(run / "status.json") if (run / "status.json").exists() else {}
+                if result.get("phase") not in {"ready", "failed"}:
+                    if not recover(run, MAX_BYTES):
+                        write_json(run / "status.json", {"phase": "failed", "reason": "interrupted"})
+        try:
+            while not stopping:
+                for key, (child, run) in list(active.items()):
+                    if child.poll() is None:
+                        continue
+                    result = read_json(run / "status.json") if (run / "status.json").exists() else {}
+                    if result.get("phase") not in {"ready", "failed"}:
+                        if not recover(run, MAX_BYTES):
+                            write_json(run / "status.json", {"phase": "failed", "reason": "interrupted"})
+                    del active[key]
+                for run in candidates(spool):
+                    if len(active) >= slots:
+                        break
+                    if run.name in active or (run / "started").exists() or (run / "status.json").exists():
+                        continue
+                    child = subprocess.Popen([sys.executable, "-m", "telemost_worker", "--run", str(run)],
+                                             stdin=subprocess.DEVNULL, start_new_session=True)
+                    active[run.name] = child, run
+                write_json(spool / "worker-status.json", {"updated_at": int(time.time()), "capacity": slots,
+                                                        "active": len(active), "capture": "local_audio"})
+                time.sleep(1)
+        finally:
+            for child, run in active.values():
+                if child.poll() is None:
+                    child.terminate()
+            for child, run in active.values():
+                try:
+                    child.wait(timeout=45)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait(timeout=5)
+                result = read_json(run / "status.json") if (run / "status.json").exists() else {}
+                if result.get("phase") not in {"ready", "failed"}:
+                    if not recover(run, MAX_BYTES):
+                        write_json(run / "status.json", {"phase": "failed", "reason": "interrupted"})
 
 
 if __name__ == "__main__":
     os.umask(0o007)
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--run":
+        run = Path(sys.argv[2])
+        assert RUN_ID.fullmatch(run.name) and not run.is_symlink()
+        assert run.parent.resolve() == Path(os.environ["TELEMOST_SPOOL"]).resolve()
+        def interrupted(*_):
+            raise CaptureError("interrupted")
+        signal.signal(signal.SIGTERM, interrupted)
+        process(run)
+    else:
+        main()

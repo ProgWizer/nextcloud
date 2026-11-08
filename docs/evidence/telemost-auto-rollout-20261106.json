@@ -1,0 +1,109 @@
+{
+  "bot": {
+    "suite": "bot",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "36d5fa0e6c9c938eff1a40d5da2ba622c98eae2a03c853ebeca4d75cc5c1fa9f",
+    "tests_run": 534,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [
+      {
+        "test": "test_telemost_reliability.ParallelChromeAudioTests.test_six_chrome_sessions_have_separate_audio_and_recoverable_files",
+        "reason": "Dedicated PulseAudio/Chrome isolation check"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_asr_timeout_cleans_tree_and_temporary_output_directory",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_crashed_owner_closes_job_and_does_not_leave_descendants",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_descendants_are_terminated_even_after_immediate_worker_exit",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_job_termination_stops_real_child_and_grandchild",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_lock_rejects_second_process_and_is_released_after_owner_dies",
+        "reason": "Native Windows process checks"
+      },
+      {
+        "test": "test_windows_runtime.WindowsRuntimeTests.test_worker_keeps_system_runtime_but_excludes_credentials",
+        "reason": "Native Windows process checks"
+      }
+    ],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "backup": {
+    "suite": "backup",
+    "platform": "Linux-6.12.86+deb13-amd64-x86_64-with-glibc2.41",
+    "python": "3.12.16",
+    "source_sha256": "36d5fa0e6c9c938eff1a40d5da2ba622c98eae2a03c853ebeca4d75cc5c1fa9f",
+    "tests_run": 24,
+    "errors": 0,
+    "failures": 0,
+    "skipped": [],
+    "required_linux_missing": [],
+    "required_linux_skipped": [],
+    "successful": true,
+    "scope": "Synthetic unit/process tests only; no live backup/restore or external integrations"
+  },
+  "migration": {
+    "all_existing_columns_and_rows_preserved": true,
+    "live_database_changed": false,
+    "old_table_count": 43,
+    "vault_verified": true
+  },
+  "rollout": {
+    "deployed_at": "2026-11-06T16:35:28.364857+00:00",
+    "bot_image": "sha256:f7de7f319d9cb38fd4aed39c2ea59199c006f705ae70604d152a3fed89aab0f5",
+    "recorder_image": "sha256:894974a7d1277818515b96fde3720768c68560e5fd70a34fddc321aa52e06f02",
+    "pool_capacity": 6,
+    "recorder_memory_gib": 6,
+    "recorder_cpus": 4,
+    "getme_polling_health_verified": true,
+    "existing_personal_bindings_verified": 1,
+    "vault_unchanged": true,
+    "mounts_unchanged": true,
+    "other_services_unchanged": true,
+    "rows_before": {
+      "materials": 22,
+      "drafts": 17,
+      "identities": 1,
+      "telegram_receipts": 320
+    },
+    "rows_after": {
+      "materials": 22,
+      "drafts": 17,
+      "identities": 1,
+      "telegram_receipts": 320
+    },
+    "backup": "/srv/meetingbot-ops/rollout-auto-7729a9de4b6f",
+    "installed_profile_valid": true
+  },
+  "audio_acceptance": {
+    "six_chrome_audio_isolation_passed": true,
+    "killed_encoder_recovery_passed": true,
+    "no_symlink_audio_read": true,
+    "native_provider_calls_used": false,
+    "memory_gib": 6,
+    "cpus": 4,
+    "tests_log_tail": "test_six_chrome_sessions_have_separate_audio_and_recoverable_files (test_telemost_reliability.ParallelChromeAudioTests.test_six_chrome_sessions_have_separate_audio_and_recoverable_files) ... ok\ntest_encoder_killed_mid_segment_preserves_audio_and_labels_partial (test_telemost_reliability.SegmentRecoveryTests.test_encoder_killed_mid_segment_preserves_audio_and_labels_partial) ... ok\ntest_recovery_does_not_read_symlinked_audio (test_telemost_reliability.SegmentRecoveryTests.test_recovery_does_not_read_symlinked_audio) ... ok\n\n----------------------------------------------------------------------\nRan 3 tests in 16.625s\n\nOK\n"
+  },
+  "live": {
+    "all_bot_and_recorder_files_match": true,
+    "health": "healthy",
+    "pool_capacity": 6,
+    "bot_restart_count": 0,
+    "recorder_restart_count": 0,
+    "no_telegram_messages_or_native_meetings_created_by_verification": true
+  }
+}

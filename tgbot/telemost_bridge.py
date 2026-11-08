@@ -8,7 +8,7 @@ import tempfile
 INVITE = re.compile(r"https://telemost\.yandex\.ru/j/([0-9]{8,20})")
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 RECORDING = "recording.webm"
-MAX_SECONDS = 3600
+MAX_SECONDS = 4 * 3600
 MAX_BYTES = 500 * 1024 * 1024
 
 
