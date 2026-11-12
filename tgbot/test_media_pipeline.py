@@ -77,6 +77,7 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.database_temp.cleanup)
         os.environ['REVIEW_DB_PATH'] = str(Path(self.database_temp.name)/'reviews.sqlite3')
         os.environ['ALLOWED_TELEGRAM_USER_IDS'] = '101'
+        os.environ['NEXTCLOUD_USER'] = 'meeting_bot'
         store.initialize()
         bot.job_lock = asyncio.Lock()
         self.events = []

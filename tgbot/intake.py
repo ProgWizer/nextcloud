@@ -228,19 +228,41 @@ def register(router, backend):
 
     async def persist_texts(directory, stamp, original_filename, raw, checked, material_id, user, recording_saved):
         saved = recording_saved
+        import meeting_storage
+        import identity
+        material = store.get_material(material_id, user)
+        storage_folder = material['storage_folder'] if material else ''
+        if not storage_folder and material and not any(material[key] for key in ('recording_name', 'transcript_name', 'checked_name')):
+            storage_folder = meeting_storage.reserve(material_id, user)
         for suffix, content, folder in [('.md', raw, os.getenv('NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч')),
                                        ('.checked.md', checked, os.getenv('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч'))]:
             document = directory / f'{stamp}_{backend.safe_stem(original_filename)}{suffix}'
             document.write_text(content, encoding='utf-8')
             try:
-                await backend.upload_to_nextcloud(document, folder)
+                if storage_folder:
+                    meeting_storage.require_service_account()
+                    with identity.service_scope():
+                        await backend.upload_to_nextcloud(document, storage_folder)
+                else:
+                    await backend.upload_to_nextcloud(document, folder)
                 field = 'transcript_name' if suffix == '.md' else 'checked_name'
                 store.update_material(material_id, user, **{field: document.name})
             except Exception:
                 saved = False
                 logging.warning('Material persists in SQLite; cloud upload failed')
         access = False
-        if saved:
+        if saved and storage_folder:
+            try:
+                import project_file_access
+                actor = identity.credentials()
+                board_id = meeting_storage.project_for(material_id)
+                if board_id:
+                    access = await project_file_access.sync(actor.base, board_id, storage_folder.rsplit('/Встречи/', 1)[0], user)
+                else:
+                    access = await project_file_access.share_inbox(storage_folder, actor.uid)
+            except Exception:
+                logging.warning('Project file access deferred')
+        elif saved:
             import nextcloud_objects as nc
             try:
                 for key, default in [('NEXTCLOUD_RECORDINGS_FOLDER', 'Записи встреч'),

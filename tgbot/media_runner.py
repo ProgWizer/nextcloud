@@ -171,7 +171,15 @@ class MediaRunner:
                                 from talk_recording_files import download
                                 await download(talk_source, source)
                             elif remote:
-                                await backend.download_from_nextcloud_recording(remote,source)
+                                if material['storage_folder']:
+                                    import identity
+                                    import meeting_storage
+                                    meeting_storage.require_service_account()
+                                    with identity.service_scope():
+                                        await backend.download_from_nextcloud_recording(remote, source,
+                                                                                       folder=material['storage_folder'])
+                                else:
+                                    await backend.download_from_nextcloud_recording(remote,source)
                             elif telemost_source is not None:
                                 await asyncio.to_thread(telemost_jobs.copy_recording, telemost_source, source, job['file_size'])
                             elif zoom_source is not None:
@@ -195,8 +203,17 @@ class MediaRunner:
                         try:
                             store.update_material(ident,user,status='saving_recording')
                             async with self.stage_status(status,'Сохраняю оригинал записи…'):
-                                await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),
-                                                                  remote_name=job['recording_target'])
+                                import identity
+                                import meeting_storage
+                                target = meeting_storage.reserve(ident, user)
+                                if target:
+                                    meeting_storage.require_service_account()
+                                    with identity.service_scope():
+                                        await backend.upload_to_nextcloud(source, target,
+                                                                          remote_name=job['recording_target'])
+                                else:
+                                    await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),
+                                                                      remote_name=job['recording_target'])
                             recording_saved = True
                         except Exception as exc:
                             logging.error('Original upload unavailable (%s)',type(exc).__name__)
@@ -262,6 +279,20 @@ class MediaRunner:
                         segments = [(s['text'].strip(), backend.timestamp(s['start'])) for s in spoken]
                         await self.save_local_card(ident, user, '', segments=segments)
                 jobs.finish(job,checked_status)
+                if material['kind']=='meeting':
+                    try:
+                        import meeting_storage
+                        await meeting_storage.finalize_project(ident, user)
+                    except Exception as exc:
+                        logging.warning('Project file relocation deferred (%s)', type(exc).__name__)
+                    try:
+                        import bookstack_staging
+                        import identity
+                        import meeting_storage
+                        bookstack_staging.stage(ident, identity.credentials().base,
+                                                meeting_storage.project_for(ident))
+                    except Exception as exc:
+                        logging.warning('BookStack destination staging deferred (%s)', type(exc).__name__)
                 if performed_asr and checkpoint.get('duration'):
                     store.record_processing_metric(checkpoint['duration'],time.monotonic()-started)
                 final = store.get_material(ident,user)

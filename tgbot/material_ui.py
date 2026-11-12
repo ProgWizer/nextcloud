@@ -555,8 +555,14 @@ async def send_original_recording(query, item: dict, user_id: int) -> None:
                 name = safe_filename(uploaded['original_filename'])
                 await asyncio.to_thread(miniapp_uploads.copy, uploaded, destination)
             else:
-                with identity.acting_as(user_id):
-                    await nc.download_recording(name,destination)
+                if item.get('storage_folder'):
+                    import meeting_storage
+                    meeting_storage.require_service_account()
+                    with identity.service_scope():
+                        await nc.download_recording(name,destination,folder=item['storage_folder'])
+                else:
+                    with identity.acting_as(user_id):
+                        await nc.download_recording(name,destination)
             await query.bot(SendDocument(chat_id=user_id, document=FSInputFile(destination, filename=name),
                                          caption='Оригинальная запись'), request_timeout=1800)
     except Exception as exc:

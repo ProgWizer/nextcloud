@@ -67,7 +67,7 @@ def associated(server, board_id, *, owner=None):
         if not branches:
             return []
         return [dict(row) for row in db.execute(f"""WITH inputs AS ({" UNION ALL ".join(branches)})
-            SELECT m.id,m.user_id,m.status,m.recording_name,m.checked_name,m.capture_partial,
+            SELECT m.id,m.user_id,m.status,m.recording_name,m.checked_name,m.storage_folder,m.capture_partial,
                    i.actor_uid,COALESCE(NULLIF(i.stamp,0),m.created_at) AS stamp
             FROM inputs i JOIN materials m ON m.id=i.material_id AND m.user_id=i.user_id
             WHERE rtrim(i.server,'/')=? AND i.board_id=? AND m.kind='meeting'
@@ -96,12 +96,22 @@ async def file_ids(rows, authorized):
             if (actor.base.rstrip("/"), actor.uid) != (server, row["actor_uid"]):
                 continue
             links = {}
+            folder_override = row.get('storage_folder') or ''
+            if folder_override:
+                import project_file_access
+                project_folder = folder_override.rsplit('/Встречи/', 1)[0]
+                if not await project_file_access.shared_with(project_folder, actor.uid):
+                    continue
             for key, setting, folder, caption in FILES:
                 name = row[key]
                 if not name or (key == "checked_name" and row["status"] != "passed"):
                     continue
                 try:
-                    props = await nc._file_properties(os.getenv(setting, folder), name)
+                    if folder_override:
+                        with identity.service_scope():
+                            props = await nc._file_properties(folder_override, name)
+                    else:
+                        props = await nc._file_properties(os.getenv(setting, folder), name)
                 except nc.NextcloudError as exc:
                     if exc.status in {403, 404}:
                         continue

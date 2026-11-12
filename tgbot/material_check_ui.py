@@ -177,7 +177,16 @@ async def process(job, backend, messenger):
         with tempfile.TemporaryDirectory(prefix='meeting-check-') as directory:
             document = Path(directory) / f'{job["material_id"]}_{job["id"]}.checked.md'
             document.write_text(checked, encoding='utf-8')
-            await backend.upload_to_nextcloud(document, os.getenv('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч'))
+            material = store.get_material(job['material_id'], job['user_id'])
+            storage_folder = material['storage_folder'] if material else ''
+            if storage_folder:
+                import identity
+                import meeting_storage
+                meeting_storage.require_service_account()
+                with identity.service_scope():
+                    await backend.upload_to_nextcloud(document, storage_folder)
+            else:
+                await backend.upload_to_nextcloud(document, os.getenv('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч'))
             remote_name = document.name
     except Exception as exc:
         error_code = 'review_save'

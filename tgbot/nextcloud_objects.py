@@ -620,13 +620,13 @@ def _safe_path(*parts: str) -> str:
     return "/".join(components)
 
 
-async def download_recording(remote_name: str, destination: Path) -> None:
+async def download_recording(remote_name: str, destination: Path, *, folder: str | None = None) -> None:
     import identity
 
     if not remote_name or remote_name in {".", ".."} or Path(remote_name.replace("\\", "/")).name != remote_name:
         raise ValueError("Invalid source filename")
     credential = identity.credentials()
-    folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
+    folder = folder or os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
     path = _safe_path(credential.uid, folder, remote_name)
     url = f"{credential.base}/remote.php/dav/files/{path}"
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
@@ -763,19 +763,46 @@ async def material_sources(material: dict) -> list[dict]:
     raw_name = material.get('transcript_name') or ''
     checked_name = material.get('checked_name') or (
         raw_name[:-3] + '.checked.md' if material.get('cloud_saved') and raw_name.endswith('.md') else '')
+    storage_folder = material.get('storage_folder') or ''
+    storage_access = True
+    if storage_folder:
+        try:
+            import identity
+            import meeting_storage
+            import project_file_access
+            uid = identity.credentials().uid
+            board_id = meeting_storage.project_for(material['id'])
+            if board_id and '/Проекты/' in storage_folder:
+                boards = await list_boards(include_readonly=True)
+                project_folder = storage_folder.rsplit('/Встречи/', 1)[0]
+                storage_access = any(int(board['id']) == board_id for board in boards) \
+                    and await project_file_access.shared_with(project_folder, uid)
+            else:
+                storage_access = await project_file_access.shared_with(storage_folder, uid)
+        except Exception:
+            storage_access = False
     rows = []
     for label, key, default, name in [
         ('Оригинальная запись', 'NEXTCLOUD_RECORDINGS_FOLDER', 'Записи встреч', material.get('recording_name')),
         ('Исходная расшифровка', 'NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч', raw_name),
         ('Проверенная расшифровка', 'NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч', checked_name),
     ]:
-        folder = os.getenv(key, default)
+        folder = storage_folder or os.getenv(key, default)
         result = {'label': label, 'folder': folder, 'url': None}
         if not name:
             result['message'] = 'Сохранение пока не подтверждено.'
         else:
             try:
-                result['url'] = await _file_browser_link(folder, str(name))
+                if storage_folder:
+                    if not storage_access:
+                        raise NextcloudError('Доступ к папке проекта ещё не подтверждён.')
+                    with identity.service_scope():
+                        props = await _file_properties(folder, str(name))
+                    value = props.get('{http://owncloud.org/ns}fileid')
+                    file_id = value.text if value is not None else None
+                    result['url'] = file_browser_url(file_id) if file_id and file_id.isascii() and file_id.isdigit() else None
+                else:
+                    result['url'] = await _file_browser_link(folder, str(name))
                 result['message'] = ('Сохранено в Nextcloud.' if result['url']
                                      else 'Файл недоступен. Проверьте его сохранение и доступы.')
             except NextcloudError as exc:
@@ -794,6 +821,13 @@ async def resolve_source_links(item: dict) -> list[str]:
         return []
     transcript_name = str(source_name if transcript_name is None else transcript_name).strip()
     recording_name = str(item.get('source_recording_name') or '').strip()
+    storage_folder = ''
+    if item.get('draft_id'):
+        import workflow_store as store
+        with store._connect() as db:
+            material = db.execute('SELECT storage_folder FROM materials WHERE draft_id=? AND user_id=?',
+                                  (item['draft_id'], item['user_id'])).fetchone()
+        storage_folder = material['storage_folder'] if material else ''
     requires_both = item.get('source_kind') in {'meeting','voice'}
     if requires_both and not recording_name:
         raise SourceLinksUnavailable('Сохранение оригинала записи в Nextcloud не подтверждено.')
@@ -803,6 +837,13 @@ async def resolve_source_links(item: dict) -> list[str]:
         raise SourceLinksUnavailable('Браузерные ссылки на исходники Nextcloud недоступны. Черновик сохранён.')
 
     links = []
+    if storage_folder:
+        import identity
+        import project_file_access
+        uid = identity.credentials().uid
+        share_folder = storage_folder.rsplit('/Встречи/', 1)[0] if '/Проекты/' in storage_folder else storage_folder
+        if not await project_file_access.shared_with(share_folder, uid):
+            raise SourceLinksUnavailable('Доступ к папке встречи ещё не подтверждён.')
     for label, setting, folder, filename in (
         ('Оригинальная запись','NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч',recording_name),
         ('Расшифровка','NEXTCLOUD_RAW_FOLDER','Транскрибация встреч',transcript_name),
@@ -810,7 +851,14 @@ async def resolve_source_links(item: dict) -> list[str]:
         if not filename:
             continue
         try:
-            url = await _file_browser_link(os.getenv(setting,folder),filename)
+            if storage_folder:
+                with identity.service_scope():
+                    props = await _file_properties(storage_folder, filename)
+                value = props.get('{http://owncloud.org/ns}fileid')
+                file_id = value.text if value is not None else None
+                url = file_browser_url(file_id) if file_id and file_id.isascii() and file_id.isdigit() else None
+            else:
+                url = await _file_browser_link(os.getenv(setting,folder),filename)
         except (NextcloudError, aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise SourceLinksUnavailable(f'Не удалось проверить доступ к файлу «{label}» в Nextcloud.') from exc
         if not url:

@@ -52,6 +52,7 @@ import zoom_ui
 import attendance_ui
 import wiki_answers
 import project_recordings
+import project_file_access
 import project_wiki
 from cabinet_config import cabinet_paused
 from intake import register
@@ -189,17 +190,21 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     if filename in {'.', '..'} or '/' in filename or '\\' in filename:
         raise ValueError('Invalid upload filename')
     safe_filename = quote(filename, safe="")
-    folder_url = f"{base_url}/remote.php/dav/files/{safe_user}/{safe_folder}"
+    dav_root = f"{base_url}/remote.php/dav/files/{safe_user}"
+    folder_url = f"{dav_root}/{safe_folder}"
     file_url = f"{folder_url}/{safe_filename}"
     timeout = aiohttp.ClientTimeout(total=1800, connect=20)
     auth_header = aiohttp.BasicAuth(credential.login, password).encode()
     tls = identity.tls_options(personal=identity.actor_id() is not None, url=folder_url)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header},
-                                   allow_redirects=False, **tls) as response:
-            if response.status not in {201, 405}:
-                raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
+        current = dav_root
+        for component in safe_folder.split("/"):
+            current += "/" + component
+            async with session.request("MKCOL", current, headers={"Authorization": auth_header},
+                                       allow_redirects=False, **tls) as response:
+                if response.status not in {201, 405}:
+                    raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
         content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         with source.open("rb") as stream:
             size = os.fstat(stream.fileno()).st_size
@@ -215,8 +220,9 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     await nc.verify_uploaded_file(folder, filename, size, etag)
 
 
-async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
-    await nc.download_recording(remote_name, destination)
+async def download_from_nextcloud_recording(remote_name: str, destination: Path,
+                                            *, folder: str | None = None) -> None:
+    await nc.download_recording(remote_name, destination, folder=folder)
 
 
 async def probe_duration(source: Path) -> float | None:
@@ -408,7 +414,7 @@ async def run() -> None:
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
     worker_task = polling_task = identity_task = attendance_task = telemost_task = zoom_task = wiki_task = None
-    catalogue_task = None
+    catalogue_task = access_task = None
     cabinet = None
     try:
         url = cabinet_url()
@@ -424,13 +430,14 @@ async def run() -> None:
         attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))
         wiki_task = asyncio.create_task(project_recordings.serve(allowed_user_ids, bot))
         catalogue_task = asyncio.create_task(project_wiki.serve(allowed_user_ids))
+        access_task = asyncio.create_task(project_file_access.serve(allowed_user_ids))
         if telemost_enabled:
             telemost_task = asyncio.create_task(telemost_jobs.serve(bot, allowed_user_ids))
         if zoom_enabled:
             zoom_task = asyncio.create_task(zoom_jobs.serve(bot, allowed_user_ids))
         await dispatcher.resume_received(bot)
         polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        tasks = {worker_task, polling_task, identity_task, attendance_task, wiki_task, catalogue_task}
+        tasks = {worker_task, polling_task, identity_task, attendance_task, wiki_task, catalogue_task, access_task}
         if telemost_task is not None:
             tasks.add(telemost_task)
         if zoom_task is not None:
@@ -441,7 +448,7 @@ async def run() -> None:
     finally:
         if cabinet is not None:
             await cabinet.cleanup()
-        tasks = [task for task in (worker_task, polling_task, identity_task, attendance_task, telemost_task, zoom_task, wiki_task, catalogue_task)
+        tasks = [task for task in (worker_task, polling_task, identity_task, attendance_task, telemost_task, zoom_task, wiki_task, catalogue_task, access_task)
                  if task is not None]
         for task in tasks:
             task.cancel()

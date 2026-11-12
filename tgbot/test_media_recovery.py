@@ -29,7 +29,7 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         self.telegram.send_message = AsyncMock(return_value=self.status)
         self.telegram.edit_message_text = AsyncMock()
 
-    async def remote_download(self, name, destination):
+    async def remote_download(self, name, destination, **kwargs):
         Path(destination).write_bytes(b'synthetic-only-media')
 
     async def test_talk_queue_uses_personal_source_in_the_regular_worker(self):

@@ -146,6 +146,17 @@ async def assign_project(user, run_id, board_id):
         if row["material_id"]:
             db.execute("UPDATE materials SET source_name=? WHERE id=? AND user_id=?",
                        ("Телемост · "+board["title"],row["material_id"],user))
+    if row['material_id']:
+        try:
+            import meeting_storage
+            import bookstack_staging
+            with identity.acting_as(user):
+                job = media_jobs.get(row['material_id'], user)
+                if job and job['state'] == 'done':
+                    await meeting_storage.finalize_project(row['material_id'], user)
+                bookstack_staging.stage(row['material_id'], identity.credentials().base, int(board['id']))
+        except Exception as exc:
+            logging.warning('Late project storage update deferred (%s)', type(exc).__name__)
     return board
 
 

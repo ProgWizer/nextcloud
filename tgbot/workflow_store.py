@@ -207,6 +207,8 @@ def initialize() -> None:
             connection.execute('ALTER TABLE materials ADD COLUMN capture_partial INTEGER NOT NULL DEFAULT 0')
         if 'capture_reason' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN capture_reason TEXT')
+        if 'storage_folder' not in material_columns:
+            connection.execute("ALTER TABLE materials ADD COLUMN storage_folder TEXT NOT NULL DEFAULT ''")
         for name in ('recording_name','transcript_name','checked_name'):
             if name not in material_columns:
                 connection.execute(f"ALTER TABLE materials ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
@@ -252,6 +254,10 @@ def initialize() -> None:
     initialize_project_recordings()
     from project_wiki import initialize as initialize_project_wiki
     initialize_project_wiki()
+    from bookstack_staging import initialize as initialize_bookstack_staging
+    initialize_bookstack_staging()
+    from project_file_access import initialize as initialize_project_file_access
+    initialize_project_file_access()
 
 
 def _id() -> str:
