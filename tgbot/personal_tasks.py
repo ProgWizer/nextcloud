@@ -46,12 +46,21 @@ def filters(user, changes=None):
 def set_input(user, kind, value):
     if kind not in {"range", "reject"}:
         raise ValueError("Unknown input")
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope["personal"] = {"kind": kind, "value": value, "expired": False}
+        return
     with store._connect() as db:
         db.execute("INSERT OR REPLACE INTO personal_task_inputs VALUES(?,?,?,?)",
                    (user, kind, json.dumps(value, ensure_ascii=False), int(time.time())))
 
 
 def get_input(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        return scope.get("personal")
     with store._connect() as db:
         row = db.execute("SELECT * FROM personal_task_inputs WHERE user_id=?", (user,)).fetchone()
     return {**dict(row), "value": json.loads(row["value_json"]),
@@ -59,6 +68,11 @@ def get_input(user):
 
 
 def clear_input(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope.pop("personal", None)
+        return
     with store._connect() as db:
         db.execute("DELETE FROM personal_task_inputs WHERE user_id=?", (user,))
 

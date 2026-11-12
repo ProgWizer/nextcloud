@@ -19,7 +19,7 @@ import identity
 import material_ui as ui
 import nextcloud_objects as nc
 import telemost_jobs as jobs
-from telemost_bridge import directory, room_id, write_json
+from telemost_bridge import directory, room_id
 import workflow_store as store
 
 router = Router(name="telemost")
@@ -80,10 +80,13 @@ def controls(row):
 
 
 async def send_card(message,user,row):
+    from miniapp_tools import running_in_cabinet
     row = await jobs.get_run(user,row["id"])
     text=card_text(row)
     sent = await message.answer(text,reply_markup=controls(row),parse_mode=None,
                                 link_preview_options=LinkPreviewOptions(is_disabled=True))
+    if running_in_cabinet.get():
+        return
     with store._connect() as db:
         db.execute("UPDATE telemost_jobs SET status_message_id=?,last_notice=? WHERE id=? AND user_id=?",
                    (sent.message_id,text,row["id"],user))
@@ -91,7 +94,9 @@ async def send_card(message,user,row):
 
 async def update_cards(bot,allowed):
     with store._connect() as db:
-        rows=[dict(row) for row in db.execute("SELECT * FROM telemost_jobs WHERE auto=1 OR status_message_id IS NOT NULL ORDER BY created DESC LIMIT 100")]
+        rows=[dict(row) for row in db.execute(f"""SELECT t.* FROM telemost_jobs t
+            WHERE (auto=1 OR status_message_id IS NOT NULL) AND NOT ({jobs.CABINET_ORIGIN})
+            ORDER BY created DESC LIMIT 100""")]
     for row in rows:
         if row["user_id"] not in allowed:
             continue
@@ -131,21 +136,32 @@ async def active_entry(message):
         await listing(message,user)
 
 
-async def listing(message,user,page=0,recent=False):
+async def listing(message,user,page=0,recent=False,*,compact=False,query=None):
+    from miniapp_tools import running_in_cabinet
     rows=await jobs.own_runs(user,active_only=not recent)
     page=min(max(0,page),max(0,(len(rows)-1)//8))
     keyboard=[]
     for row in rows[page*8:(page+1)*8]:
         keyboard.append([ui.button(title(row),"tm:status:"+row["id"])])
-        if row["state"] in {"queued","submitted"}:
+        if not compact and row["state"] in {"queued","submitted"}:
             keyboard.append([ui.button("Остановить · "+row["room"][-4:],"tm:stop:"+row["id"])])
-    kind="recent" if recent else "list"
-    if page:keyboard.append([ui.button("← Назад",f"tm:{kind}:{page-1}")])
-    if (page+1)*8<len(rows):keyboard.append([ui.button("Дальше →",f"tm:{kind}:{page+1}")])
-    keyboard.append([ui.button("Обновить",f"tm:{kind}:{page}"),ui.button(ui.HOME,"m:home")])
-    await message.answer(("Все записи встреч." if recent else "Активные встречи. Остановка действует только на выбранную встречу.")
-                         if rows else "Активных встреч нет. Отправьте ссылку на Телемост — я подключусь и начну запись.",
-                         reply_markup=ui.markup(keyboard),parse_mode=None)
+    route = "m:active" if compact else "tm:recent" if recent else "tm:list"
+    if page:keyboard.append([ui.button("← Назад",f"{route}:{page-1}")])
+    if (page+1)*8<len(rows):keyboard.append([ui.button("Дальше →",f"{route}:{page+1}")])
+    if running_in_cabinet.get():
+        keyboard.append([ui.button("Активные встречи" if recent else "Все записи",
+                                   "tm:list:0" if recent else "tm:recent:0")])
+    keyboard.append([ui.button("Обновить",f"{route}:{page}"),ui.button("В главное меню" if compact else ui.HOME,"m:home")])
+    if compact:
+        text = ("Активные записи\n\nНажмите на запись, чтобы проверить статус или остановить её."
+                if rows else "Сейчас записей нет. Пришлите ссылку на Телемост, чтобы начать запись.")
+    else:
+        text = (("Все записи встреч." if recent else "Активные встречи. Остановка действует только на выбранную встречу.")
+                if rows else "Активных встреч нет. Отправьте ссылку на Телемост — я подключусь и начну запись.")
+    if query:
+        await ui.present(query, text, ui.markup(keyboard))
+    else:
+        await message.answer(text, reply_markup=ui.markup(keyboard), parse_mode=None)
 
 
 async def project_choices(message,user,run,page=0):
@@ -225,7 +241,7 @@ async def preview(message, user, url, board_id):
     await message.answer(
         f'Проект: {board["title"]}\nВстреча: {url}\n\n'
         "После подтверждения бот войдёт в Телемост гостем и начнёт запись, когда в звонке появится участник. "
-        "Готовая запись появится в «Моих материалах» для расшифровки.",
+        "Готовый текст появится в «Моих расшифровках».",
         parse_mode=None, link_preview_options=LinkPreviewOptions(is_disabled=True),
         reply_markup=ui.markup([[ui.button("Подключить и записать", f"o:confirm:{token}"),
                                  ui.button("Отмена", f"o:cancel:{token}")]]))
@@ -367,19 +383,16 @@ async def callback(query):
             await send_card(query.message,user,row)
             return
         if row["material_id"] and row["state"] == "done":
-            await query.message.answer("Запись передана в транскрибатор. Откройте «Мои материалы».")
+            await query.message.answer("Запись в очереди. Готовый текст появится в «Моих расшифровках».")
             return
         result = jobs.read_status(path)
         if row["state"] == "failed" or result.get("phase") == "failed":
             await query.message.answer(jobs.REASONS.get(row["failure"] or result.get("reason"), jobs.REASONS["browser"]))
             return
         if action == "stop":
-            if row["state"] not in {"queued","submitted"}:
+            if not jobs.request_stop(row):
                 await send_card(query.message,user,row)
                 return
-            path.mkdir(mode=0o2770, exist_ok=True)
-            path.chmod(0o2770)
-            write_json(path / "stop.json", {})
             await query.message.answer("Запрошена остановка. Проверьте статус записи.", reply_markup=buttons(run))
         elif action == "status":
             await query.message.answer(jobs.PHASES.get(result.get("phase"), "Ожидаю запуска Chrome."),

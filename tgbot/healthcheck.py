@@ -92,6 +92,14 @@ def _check_identity() -> None:
     identity._box()
 
 
+def _check_cabinet() -> None:
+    from cabinet_config import cabinet_url
+    if cabinet_url():
+        with urlopen("http://127.0.0.1:8091/miniapp/", timeout=3) as response:
+            if response.status != 200:
+                raise RuntimeError
+
+
 def _check_asr() -> None:
     from pathlib import Path
     from asr_models import MODEL_NAME, check_models
@@ -103,7 +111,7 @@ def _check_asr() -> None:
 def main() -> int:
     checks = (("telegram", _check_telegram), ("nextcloud", _check_nextcloud),
               ("moderator", _check_moderator), ("state", _check_state), ("asr", _check_asr),
-              ("identity", _check_identity))
+              ("identity", _check_identity), ("cabinet", _check_cabinet))
     failed = []
     for name, check in checks:
         try:

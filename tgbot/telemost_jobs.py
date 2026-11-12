@@ -41,11 +41,18 @@ REASONS = {
     "access": "Доступ к проекту не подтверждён.",
     "browser": "Не удалось завершить запись в Chrome.",
     "local_audio_unavailable": "Не удалось сохранить локальный звук встречи.",
+    "local_screen_unavailable": "Не удалось сохранить изображение и звук встречи.",
     "connection_lost": "Связь с Телемостом прервалась. Сохранена доступная часть.",
     "duration_limit": "Достигнут лимит длительности. Сохранена доступная часть.",
     "native_stopped": "Телемост завершил запись. Проверьте, записана ли встреча целиком.",
     "connection_gap": "Во время звонка пропадала связь; часть речи могла не записаться.",
 }
+
+
+# The first receipt determines where a shared run was started. Later links
+# to the same run do not change its notification destination.
+CABINET_ORIGIN = """COALESCE((SELECT receipt_key FROM telemost_inputs i
+    WHERE i.run_id=t.id ORDER BY i.rowid LIMIT 1), '') LIKE 'miniapp:%'"""
 
 
 def initialize():
@@ -214,6 +221,17 @@ def read_status(run):
     return read_json(path) if path.is_file() else {}
 
 
+def request_stop(row):
+    """Request a stop after the caller has verified the owned run with get_run."""
+    path = directory(spool(), row["id"])
+    if row["state"] not in {"queued", "submitted"} or read_status(path).get("phase") in {"ready", "failed"}:
+        return False
+    path.mkdir(mode=0o2770, exist_ok=True)
+    path.chmod(0o2770)
+    write_json(path / "stop.json", {})
+    return True
+
+
 def fail(row, reason):
     with store._connect() as db:
         db.execute("UPDATE telemost_jobs SET state='failed',failure=? WHERE id=? AND state IN ('queued','submitted')",
@@ -250,14 +268,17 @@ def enqueue_recording(row, run, result):
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S") + "_" + row["id"][:12]
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        current = db.execute("SELECT state FROM telemost_jobs WHERE id=?", (row["id"],)).fetchone()
+        current = db.execute(f"""SELECT state, {CABINET_ORIGIN} AS cabinet
+                                 FROM telemost_jobs t WHERE id=?""", (row["id"],)).fetchone()
         if not current or current["state"] != "submitted":
             return None
         job, _ = media_jobs.enqueue(
-            row["user_id"], submission_key="telemost:" + row["id"], chat_id=row["user_id"], file_id=SOURCE,
+            row["user_id"], submission_key="telemost:" + row["id"],
+            chat_id=0 if current["cabinet"] else row["user_id"], file_id=SOURCE,
             file_size=size, source_name="Телемост · " + row["project"], kind="meeting",
             original_filename="telemost.webm", stamp=stamp, recording_target=stamp + "_telemost.webm", connection=db,
             material_id=row["material_id"] if row.get("auto") else None,
+            clear_input=not current["cabinet"],
         )
         db.execute("UPDATE telemost_jobs SET state='done',material_id=?,partial=?,capture_reason=? WHERE id=?",
                    (job["material_id"],int(bool(result.get("partial"))),result.get("reason"),row["id"]))
@@ -312,7 +333,7 @@ async def serve(bot, allowed_users):
                 job = await process(row, root, allowed_users())
                 if job:
                     if not row.get("auto"):
-                        await bot.send_message(row["user_id"], "Запись Телемоста принята. Результат появится в «Моих материалах».")
+                        await bot.send_message(row["user_id"], "Запись Телемоста принята. Готовый текст появится в «Моих расшифровках».")
             except media_jobs.QueueFull:
                 continue
             except ValueError as error:

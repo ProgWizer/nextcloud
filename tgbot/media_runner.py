@@ -7,7 +7,9 @@ from pathlib import Path
 import time
 
 import material_ui as ui
+import local_protocol
 import media_jobs as jobs
+import miniapp_uploads
 import workflow_store as store
 from media_limits import MediaLimits,MediaProcessingError
 
@@ -17,6 +19,8 @@ class Messenger:
         self.bot, self.chat_id, self.original = bot, chat_id, original
 
     async def answer(self, text, **kwargs):
+        if not self.chat_id:
+            return None
         try:
             if self.original:
                 return await self.original.answer(text, **kwargs)
@@ -40,6 +44,8 @@ class Progress:
                 jobs.set_status_message(self.job['material_id'],self.job['user_id'],ident)
 
     async def edit_text(self, text, **kwargs):
+        if not self.messenger.chat_id:
+            return None
         try:
             if self.original:
                 return await self.original.edit_text(text, **kwargs)
@@ -64,8 +70,11 @@ class MediaRunner:
         status = Progress(job,messenger)
         self.contexts[job['material_id']] = (messenger,status)
         self.wake.set()
+        material = store.get_material(job['material_id'], job['user_id'])
+        destination = ('«Мои расшифровки»' if material and material['kind'] == 'meeting'
+                       else '«Черновики и предложения» в меню команд слева')
         status.attach(await messenger.answer(f'Запись принята. Позиция в очереди: {jobs.position(job["material_id"])}. '
-                                            'Результат появится в «Моих материалах».'))
+                                            f'Результат появится в разделе {destination}.'))
         current = jobs.get(job['material_id'],job['user_id'])
         if current and current['state']=='done':
             final = store.get_material(job['material_id'],job['user_id'])
@@ -89,8 +98,11 @@ class MediaRunner:
                         else:
                             await process_check(review, self.backend, Messenger(bot, review['chat_id']))
                     continue
+                ran_protocol = await local_protocol.process_next(self.backend.allowed_user_ids, self.backend.unload_moderator)
                 job = jobs.claim_next(self.backend.allowed_user_ids())
                 if not job:
+                    if ran_protocol:
+                        continue
                     for ident,(_,status) in list(self.contexts.items()):
                         current = jobs.get(ident,status.job['user_id'])
                         if not current or current['state'] not in {'queued','running'}:
@@ -106,8 +118,8 @@ class MediaRunner:
                         await identity.validate_current()
                     except Exception:
                         jobs.finish(job, 'failed', failure_stage='identity')
-                        await context[0].answer('Личный доступ к Nextcloud не подтверждён. Подключите аккаунт через /account, '
-                                                'затем продолжите обработку в «Моих материалах».')
+                        await context[0].answer('Выберите «Подключить личный Nextcloud» в меню команд слева. '
+                                                'Затем откройте запись и нажмите «Продолжить обработку».')
                         continue
                     await self.process(job,*context)
 
@@ -164,6 +176,8 @@ class MediaRunner:
                                 await asyncio.to_thread(telemost_jobs.copy_recording, telemost_source, source, job['file_size'])
                             elif zoom_source is not None:
                                 await asyncio.to_thread(zoom_jobs.copy_recording, zoom_source, source, job['file_size'])
+                            elif job['file_id'].startswith(miniapp_uploads.PREFIX):
+                                await asyncio.to_thread(miniapp_uploads.copy, job, source)
                             else:
                                 telegram_file = await message.bot.get_file(job['file_id'])
                                 if not telegram_file.file_path:
@@ -187,7 +201,9 @@ class MediaRunner:
                         except Exception as exc:
                             logging.error('Original upload unavailable (%s)',type(exc).__name__)
                     if recording_saved:
-                        store.update_material(ident,user,recording_name=job['source_recording_name'] or job['recording_target'])
+                        persisted = store.update_material(ident,user,recording_name=job['source_recording_name'] or job['recording_target'])
+                        if persisted:
+                            miniapp_uploads.release(job)
                     if checkpoint is None:
                         stage = 'transcription'
                         jobs.checkpoint(job,stage)
@@ -243,16 +259,29 @@ class MediaRunner:
                         raise RuntimeError('Missing voice transcript checkpoint')
                     spoken = [s for s in (checkpoint or {}).get('segments',[]) if s['text'].strip()]
                     if spoken:
-                        await self.save_local_card(ident,user,'\n'.join(s['text'].strip() for s in spoken),
-                                                   backend.timestamp(spoken[0]['start']),evidence_quote=spoken[0]['text'].strip())
+                        segments = [(s['text'].strip(), backend.timestamp(s['start'])) for s in spoken]
+                        await self.save_local_card(ident, user, '', segments=segments)
                 jobs.finish(job,checked_status)
                 if performed_asr and checkpoint.get('duration'):
                     store.record_processing_metric(checkpoint['duration'],time.monotonic()-started)
                 final = store.get_material(ident,user)
-                await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
-                if final['kind']=='meeting' or not final['draft_id']:
-                    completion = 'Обработка встречи завершена.' if final['kind']=='meeting' else 'Обработка поручения завершена.'
-                    await message.answer(completion+'\n\n'+ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+                if final['kind'] == 'meeting':
+                    ready = checked_status == 'passed' and bool(final['checked_text'])
+                    result = 'Расшифровка готова' if ready else 'Расшифровка требует проверки'
+                    if final['capture_partial']:
+                        result += ' · неполная запись'
+                    if status.message_id or status.original:
+                        progress_text = result if final['cloud_saved'] else ui.material_text(final)
+                        await status.edit_text(progress_text, parse_mode=None)
+                    action = (ui.button('Читать расшифровку', f'm:view:{ident}:checked:0') if ready else
+                              ui.button('Открыть результат', f'm:open:{ident}'))
+                    await message.answer(f'{result}.\n{ui.source_label(final)} · {ui.moment(final["created_at"])}', reply_markup=ui.markup([[action]]),
+                                         parse_mode=None)
+                else:
+                    await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)
+                    if not final['draft_id']:
+                        await message.answer('Обработка поручения завершена.\n\n'+ui.material_text(final),
+                                             reply_markup=ui.material_buttons(final),parse_mode=None)
                 if final['draft_id']:
                     from review_ui import send_review_intro
                     try:

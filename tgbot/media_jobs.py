@@ -48,7 +48,7 @@ def can_retry(material_id, user_id):
 
 def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name, kind,
             original_filename, stamp, recording_target, source_recording_name='', upload_id=None,
-            connection=None, material_id=None):
+            connection=None, material_id=None, clear_input=True, received_at=None):
     """Receipt, material, mode and optional upload choice commit together."""
     now = int(time.time())
     with (store._connect() if connection is None else nullcontext(connection)) as db:
@@ -71,7 +71,7 @@ def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name
         ident = material_id or store._id()
         if material_id is None:
             db.execute("INSERT INTO materials(id,user_id,source_name,kind,status,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?)",
-                       (ident,user_id,source_name[:255],kind,now,now))
+                       (ident,user_id,source_name[:255],kind,received_at if received_at is not None else now,now))
         else:
             owned = db.execute("SELECT 1 FROM materials WHERE id=? AND user_id=? AND kind='meeting' AND draft_id IS NULL AND generation_state='ready'",
                                (ident,user_id)).fetchone()
@@ -84,7 +84,8 @@ def enqueue(user_id, *, submission_key, chat_id, file_id, file_size, source_name
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
             (ident,user_id,submission_key,chat_id,file_id,file_size,source_recording_name,
              original_filename,stamp,recording_target,now,now))
-        db.execute('DELETE FROM input_modes WHERE user_id=?', (user_id,))
+        if clear_input:
+            db.execute('DELETE FROM input_modes WHERE user_id=?', (user_id,))
         return dict(db.execute('SELECT * FROM media_jobs WHERE material_id=?', (ident,)).fetchone()), True
 
 
@@ -162,15 +163,24 @@ def finish(job, status, *, failure_stage=None):
                    (status,failure_stage,int(time.time()),job['material_id'],job['user_id']))
 
 
-def retry(material_id, user_id):
+def retry(material_id, user_id, *, cabinet=False):
     with store._connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT j.state,m.generation_state,m.draft_id,m.failure_stage FROM media_jobs j JOIN materials m ON m.id=j.material_id WHERE j.material_id=? AND j.user_id=?',
+        row = db.execute('''SELECT j.state,m.generation_state,m.draft_id,m.failure_stage,m.recording_name,
+                         j.source_recording_name,j.file_id FROM media_jobs j JOIN materials m ON m.id=j.material_id
+                         WHERE j.material_id=? AND j.user_id=?''',
                          (material_id,user_id)).fetchone()
         if (not row or row['state']!='failed' or row['generation_state']!='ready' or row['draft_id']
                 or row['failure_stage'] in PERMANENT_MEDIA_FAILURES):
             return False
-        db.execute("UPDATE media_jobs SET state='queued',attempts=0,claim_token=NULL WHERE material_id=? AND user_id=?", (material_id,user_id))
+        if cabinet and not (row["recording_name"] or row["source_recording_name"]
+                            or row["file_id"].startswith("miniapp:")
+                            or row["file_id"] in {"talk-recording", "zoom-rtms", "telemost-recording"}):
+            return False
+        db.execute("""UPDATE media_jobs SET state='queued',attempts=0,claim_token=NULL,
+                     chat_id=CASE WHEN ? THEN 0 ELSE chat_id END,
+                     status_message_id=CASE WHEN ? THEN NULL ELSE status_message_id END
+                     WHERE material_id=? AND user_id=?""", (cabinet, cabinet, material_id, user_id))
         db.execute("UPDATE materials SET status='queued',failure_stage=NULL WHERE id=? AND user_id=?", (material_id,user_id))
         return True
 

@@ -84,6 +84,8 @@ def initialize():
             );
             CREATE UNIQUE INDEX IF NOT EXISTS zoom_one_meeting ON zoom_jobs(meeting) WHERE state='waiting';
         """)
+        if "cabinet" not in {row[1] for row in db.execute("PRAGMA table_info(zoom_jobs)")}:
+            db.execute("ALTER TABLE zoom_jobs ADD COLUMN cabinet INTEGER NOT NULL DEFAULT 0")
         db.execute("UPDATE object_actions SET phase='cancelled' WHERE kind=? AND phase IN ('running','attention')",
                    (KIND,))
 
@@ -107,7 +109,7 @@ async def stage(user, meeting, board_id):
     return token, board
 
 
-async def confirm(user, claimed, token):
+async def confirm(user, claimed, token, *, cabinet=False):
     spool()
     value = claimed["value"]
     account = await flow.account(user)
@@ -126,10 +128,10 @@ async def confirm(user, claimed, token):
         if db.execute("SELECT 1 FROM zoom_jobs WHERE meeting=? AND state='waiting'", (value["meeting"],)).fetchone():
             raise ValueError("Бот уже ожидает или получает запись этой встречи.")
         db.execute("""INSERT INTO zoom_jobs
-            (id,user_id,server,actor_uid,board_id,project,meeting,operator,created_ms,state)
-            VALUES(?,?,?,?,?,?,?,?,?,'waiting')""",
+            (id,user_id,server,actor_uid,board_id,project,meeting,operator,created_ms,state,cabinet)
+            VALUES(?,?,?,?,?,?,?,?,?,'waiting',?)""",
                    (run_id, user, value["server"], value["uid"], board["id"], board["title"],
-                    value["meeting"], value["operator"], now))
+                    value["meeting"], value["operator"], now, int(cabinet)))
         db.execute("UPDATE object_actions SET phase='done' WHERE token=?", (token,))
     try:
         publish_request(directory(spool(), run_id), value["meeting"], value["operator"], now)
@@ -182,9 +184,11 @@ def enqueue(row, run, result):
         if not current or current["state"] != "waiting" or (run / "cancel.json").exists():
             return None
         job, _ = media_jobs.enqueue(
-            row["user_id"], submission_key="zoom:" + row["id"], chat_id=row["user_id"], file_id=SOURCE,
+            row["user_id"], submission_key="zoom:" + row["id"],
+            chat_id=0 if row["cabinet"] else row["user_id"], file_id=SOURCE,
             file_size=info.st_size, source_name="Zoom · " + row["project"], kind="meeting",
             original_filename="zoom.wav", stamp=stamp, recording_target=stamp + "_zoom.wav", connection=db,
+            clear_input=not row["cabinet"],
         )
         db.execute("UPDATE zoom_jobs SET state='done',sha256=?,material_id=? WHERE id=?",
                    (checksum, job["material_id"], row["id"]))
@@ -236,7 +240,7 @@ async def serve(bot, allowed_users):
         for row in rows:
             try:
                 job = await process(row, root, allowed_users())
-                if job:
+                if job and job["chat_id"]:
                     await bot.send_message(row["user_id"], "Запись Zoom принята. Результат появится в «Моих материалах».")
             except media_jobs.QueueFull:
                 continue
@@ -269,6 +273,15 @@ async def own_run(user, run_id):
         raise ValueError("Запись Zoom недоступна.")
     await check_access(row)
     return dict(row), run
+
+
+async def recent(user):
+    actor = await flow.account(user)
+    with store._connect() as db:
+        return db.execute("""SELECT id,project,created_ms FROM zoom_jobs
+            WHERE user_id=? AND server=? AND actor_uid=? AND operator=?
+            ORDER BY created_ms DESC LIMIT 10""",
+            (user, actor.base.rstrip("/"), actor.uid, operator(user))).fetchall()
 
 
 async def source(job):

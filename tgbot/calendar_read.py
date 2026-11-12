@@ -24,11 +24,20 @@ def initialize():
 
 
 def clear_input(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope.pop("calendar", None)
+        return
     with store._connect() as db:
         db.execute("DELETE FROM calendar_inputs WHERE user_id=?", (user,))
 
 
 def input_request(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        return scope.get("calendar")
     with store._connect() as db:
         row = db.execute("SELECT * FROM calendar_inputs WHERE user_id=?", (user,)).fetchone()
     return {**dict(row), "expired": row["created_at"] < int(clock_time.time())-1800} if row else None
@@ -37,6 +46,11 @@ def input_request(user):
 def set_input(user, kind):
     if kind not in {"range", "hours", "weekdays", "timezone", "duration", "buffer"}:
         raise ValueError("Неизвестная настройка.")
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope["calendar"] = {"kind": kind, "expired": False}
+        return
     store.clear_edit_request(user)
     store.cancel_ready_actions(user)
     store.set_input_mode(user, None)

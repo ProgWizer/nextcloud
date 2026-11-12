@@ -47,6 +47,9 @@ def input_request(user):
 
 
 def prepare(user):
+    from miniapp_tools import running_in_cabinet
+    if running_in_cabinet.get():
+        return
     store.clear_edit_request(user)
     store.cancel_ready_actions(user)
     store.set_input_mode(user, None)
@@ -73,18 +76,22 @@ def buttons(sources=()):
 
 
 async def begin(message, user):
+    from miniapp_tools import running_in_cabinet
     prepare(user)
-    with store._connect() as db:
-        db.execute("INSERT OR REPLACE INTO wiki_inputs VALUES(?,?)", (user, int(time.time())))
+    if not running_in_cabinet.get():
+        with store._connect() as db:
+            db.execute("INSERT OR REPLACE INTO wiki_inputs VALUES(?,?)", (user, int(time.time())))
     await message.answer("Задайте вопрос по доступным статьям Wiki, например «Как подключить бота к Zoom?».\n"
                          "Можно выбрать раздел для поиска. Отмена — /cancel.", reply_markup=buttons())
 
 
 async def respond(message, user, question):
+    from miniapp_tools import running_in_cabinet
     if not 3 <= len(question.strip()) <= 2000:
         await message.answer("Задайте вопрос длиной от 3 до 2000 символов.")
         return
-    clear_input(user)
+    if not running_in_cabinet.get():
+        clear_input(user)
     await message.answer("Ищу в доступной Wiki и проверяю актуальные источники…")
     try:
         result = await wiki_answers.answer(question, scope=scope(user))

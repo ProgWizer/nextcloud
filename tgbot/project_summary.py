@@ -429,6 +429,11 @@ async def confirm(query, claimed, token):
             step(token, active_step, "done", {"hash": digest(desired_card), "id": response["id"]})
         update_mapping(board_id, phase="ready", token=None, stack_id=int(fresh["card_stack"]["id"]))
         store.finish_object_action(token, "done")
+        try:
+            from project_recordings import register
+            register(claimed["user_id"], board_id, value["collective_id"], int(fresh["page"]["id"]))
+        except Exception as exc:
+            logging.warning("Project recording sync registration deferred (%s)", type(exc).__name__)
         await query.message.answer("Сводка сохранена в одной статье и одной обзорной карточке.\n"+link,
                                    reply_markup=ui.help_keyboard(), parse_mode=None)
     except Exception as exc:

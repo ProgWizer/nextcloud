@@ -1,10 +1,12 @@
 """Standalone event requests through the real intake/editor/confirmation path."""
 from datetime import datetime, timezone
+import base64
 import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from urllib.parse import unquote, urlparse
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -55,10 +57,21 @@ class EventParsingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 events.duration_minutes(text)
 
+    def test_start_only_defaults_to_one_hour_including_across_midnight(self):
+        value = payload('Встреча; начало: завтра в 23:30')
+        self.assertEqual(value['end'], '2026-10-22T00:30:00+03:00')
+        self.assertEqual(value['duration_minutes'], 60)
+        self.assertTrue(value['duration_default'])
+        self.assertEqual(events.problems(value), ['календарь с правом создания событий'])
+        explicit = payload('Встреча; начало: завтра в 14:00; конец: 14:20')
+        self.assertEqual(explicit['duration_minutes'], 20)
+        self.assertFalse(explicit.get('duration_default'))
+
     def test_conflicting_duplicate_or_end_duration_requires_clarification(self):
         texts = ("Встреча; начало: завтра в 14:00; конец: завтра в 13:00",
                  "Встреча; начало: завтра в 14:00; конец: завтра в 15:00; длительность: 30 минут",
-                 "Встреча; начало: завтра в 14:00; длительность: 30; длительность: 60")
+                 "Встреча; начало: завтра в 14:00; длительность: 30; длительность: 60",
+                 "Встреча; начало: завтра в 14:00; длительность:")
         for text in texts:
             with self.subTest(text=text):
                 value = payload(text)
@@ -171,15 +184,39 @@ class EventFlowTests(unittest.IsolatedAsyncioTestCase):
         await self.send(button=f'r:publish:{item["id"]}')
         self.creator.assert_not_awaited()
         for field, text in (("start", "21.10.2026 в 14:00"), ("duration_minutes", "1 час 30 мин")):
+            before = self.item()['payload'].get(field)
             await self.send(button=f'r:field:{item["id"]}:{field}')
             await self.send(text)
-            self.assertIsNone(self.item()["payload"].get(field))
+            self.assertEqual(self.item()["payload"].get(field), before)
             confirmation = self.session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
             await self.send(button=confirmation)
+            if field == 'start':
+                self.assertEqual(self.item()['payload']['end'], '2026-10-21T15:00:00+03:00')
         self.assertEqual(self.item()["payload"]["end"], "2026-10-21T15:30:00+03:00")
         await self.send(button=f'r:publish:{item["id"]}')
         self.creator.assert_awaited_once()
         self.assertEqual(len(store.recent_materials(101)), 1)
+
+    async def test_older_draft_shows_default_before_publish_and_accepts_a_clock_edit(self):
+        await self.send('/event Встреча; начало: завтра в 10:00')
+        item = self.item()
+        await self.calendar()
+        store.change_payload(item['id'], 101, {'end': None, 'duration_minutes': None, 'duration_default': False})
+        await self.send(button=f'r:publish:{item["id"]}')
+        self.creator.assert_not_awaited()
+        self.assertIn('60 мин. по умолчанию', self.session.calls[-1].text)
+        await self.send(button=f'r:field:{item["id"]}:end')
+        await self.send('09:00')
+        self.assertIn('должен быть позже начала', self.session.calls[-1].text)
+        await self.send('21.10.2026 в 14:00. Время московское.')
+        self.assertIn('240 мин.', self.session.calls[-1].text)
+        await self.send('14:00')
+        self.assertEqual(self.item()['payload']['duration_minutes'], 60)
+        confirmation = self.session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
+        await self.send(button=confirmation)
+        self.assertEqual(self.item()['payload']['end'], '2026-10-21T14:00+03:00')
+        self.assertEqual(self.item()['payload']['duration_minutes'], 240)
+        self.assertFalse(self.item()['payload'].get('duration_default'))
 
     async def test_lost_calendar_permission_and_unknown_result_are_not_retried(self):
         await self.send("/event " + REQUEST)
@@ -225,7 +262,7 @@ class EventAdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(nc, "_request", new=AsyncMock(return_value=(201, b""))) as request, \
              patch.object(nc, "_configuration", return_value=("https://nextcloud.example", "person", "dummy")), \
              patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "https://nextcloud.example"}):
-            await nc.create_event(item)
+            link = await nc.create_event(item)
             args = request.await_args
             self.assertEqual(args.args, ("PUT", CALENDAR["url_path"]+"meeting-stable-event.ics"))
             self.assertEqual(args.kwargs["extra_headers"]["If-None-Match"], "*")
@@ -234,6 +271,21 @@ class EventAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("DTEND;TZID=Europe/Moscow:20261021T144500", content)
             self.assertIn("Обсуждение проекта", content)
             self.assertNotIn("ATTENDEE", content)
+            path = urlparse(link).path.split('/')
+            self.assertEqual(path[3:7], ['timeGridDay', '2026-10-21', 'edit', 'popover'])
+            self.assertEqual(base64.b64decode(unquote(path[7])).decode(), args.args[1])
+            self.assertNotIn('UID:', link)
+
+    async def test_previous_calendar_confirmation_shows_a_button_without_uid(self):
+        item = {'id': 'old-event', 'kind': 'event', 'status': 'done', 'source_kind': 'text', 'source_name': 'Встреча',
+                'approved_text': REQUEST, 'payload': {**payload(), 'calendar_url': CALENDAR['url_path']},
+                'resource_url': 'https://nextcloud.example/apps/calendar/ (UID: meeting-old-event@nextcloud)',
+                'error_hint': None}
+        with patch.dict(os.environ, {'NEXTCLOUD_PUBLIC_URL': 'https://nextcloud.example'}):
+            self.assertNotIn('UID', review._item_text(item))
+            buttons = [b for row in review._item_buttons(item).inline_keyboard for b in row]
+            link = next(b.url for b in buttons if b.text == 'Открыть встречу')
+            self.assertEqual(link, nc.calendar_event_link(item))
 
 
 if __name__ == "__main__":

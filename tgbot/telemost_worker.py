@@ -72,6 +72,10 @@ def main():
                 for key, (child, run) in list(active.items()):
                     if child.poll() is None:
                         continue
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     result = read_json(run / "status.json") if (run / "status.json").exists() else {}
                     if result.get("phase") not in {"ready", "failed"}:
                         if not recover(run, MAX_BYTES):
@@ -86,7 +90,7 @@ def main():
                                              stdin=subprocess.DEVNULL, start_new_session=True)
                     active[run.name] = child, run
                 write_json(spool / "worker-status.json", {"updated_at": int(time.time()), "capacity": slots,
-                                                        "active": len(active), "capture": "local_audio"})
+                                                        "active": len(active), "capture": "local_screen"})
                 time.sleep(1)
         finally:
             for child, run in active.values():

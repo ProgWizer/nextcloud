@@ -1,6 +1,8 @@
 """Phone-friendly navigation and durable material views."""
+import asyncio
 import logging
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -11,18 +13,33 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.methods import SendDocument
 from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton,
-                           InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
+                           InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo)
 
+from cabinet_config import cabinet_paused, cabinet_url
+import local_protocol
 import workflow_store as store
+from display_dates import moment
 
 router = Router(name='materials')
 CARD, MEETING, MATERIALS, HELP, HOME = 'Создать карточку', 'Обработать встречу', 'Мои материалы', 'Помощь', 'Меню'
 EVENT = 'Создать событие'
+TRANSCRIPTS, RECORDINGS, MORE = 'Мои расшифровки', 'Активные записи', 'Ещё'
+MAIN_MENU = 'Главное меню'
+TASKS = 'Задачи'
+INPUT_PROMPTS = {
+    'card': 'Напишите, что нужно сделать, или отправьте голосовое сообщение.\n\n'
+            'Например: «Анна, обнови график поставок к пятнице». Сначала я покажу черновик.',
+    'event': 'Напишите название, дату и время начала.\n\n'
+             'Например: «Обсуждение поставок; начало: завтра в 14:00». '
+             'По умолчанию встреча длится час. В черновике можно изменить длительность и выбрать календарь.',
+    'meeting': 'Прикрепите аудио или видео. Готовый текст появится в «Моих расшифровках».',
+}
 PROTOCOL_REGION_UNAVAILABLE = ('OpenAI отклонил запрос из региона, где работает бот. Расшифровка сохранена. '
                                'Администратору нужно проверить условия доступа к генератору.')
 PROTOCOL_KEY_UNAVAILABLE = ('OpenAI отклонил ключ API. Расшифровка сохранена. '
                             'Повторите подготовку протокола после замены ключа администратором.')
-MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, 'Конференции', 'Мне выполнить', 'Мне проверить',
+MENU_LABELS = {CARD, MEETING, MATERIALS, HELP, HOME, EVENT, TRANSCRIPTS, RECORDINGS, MORE, MAIN_MENU, TASKS,
+               'Конференции', 'Мне выполнить', 'Мне проверить',
                'Активные встречи',
                'Встречи сегодня', 'Свободное время', 'Спросить Wiki', 'История проектов',
                'Отчёт проектного офиса', 'Отчёт по сотруднику', 'Состояние проекта'}
@@ -43,17 +60,22 @@ def authorized(user_id: int) -> bool:
     return str(user_id) in {part.strip() for part in os.getenv('ALLOWED_TELEGRAM_USER_IDS','').split(',')}
 
 
+def cabinet_keyboard(material_id=None):
+    url = cabinet_url()
+    if not url:
+        return None
+    if material_id:
+        url += "?material=" + material_id
+    label = "Открыть результат" if material_id else "Открыть кабинет"
+    return markup([[InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))]])
+
+
 def menu_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=CARD),KeyboardButton(text=MEETING)],
-                                         [KeyboardButton(text=EVENT),KeyboardButton(text='Состояние проекта')],
-                                         [KeyboardButton(text='Встречи сегодня'),KeyboardButton(text='Свободное время')],
-                                         [KeyboardButton(text='Мне выполнить'),KeyboardButton(text='Мне проверить')],
-                                         [KeyboardButton(text='Спросить Wiki'),KeyboardButton(text='История проектов')],
-                                         [KeyboardButton(text='Отчёт проектного офиса'),KeyboardButton(text='Отчёт по сотруднику')],
-                                         [KeyboardButton(text='Активные встречи'),KeyboardButton(text='Конференции')],
-                                         [KeyboardButton(text=MATERIALS),KeyboardButton(text=HELP)]],
+    rows = [[KeyboardButton(text=MAIN_MENU)],
+            [KeyboardButton(text=MATERIALS), KeyboardButton(text=TASKS)]]
+    return ReplyKeyboardMarkup(keyboard=rows,
                                resize_keyboard=True,is_persistent=True,
-                               input_field_placeholder='Выберите действие или отправьте текст')
+                               input_field_placeholder='Прикрепите запись или вставьте ссылку')
 
 
 def button(text: str, callback: str) -> InlineKeyboardButton:
@@ -66,28 +88,21 @@ def markup(rows: list) -> InlineKeyboardMarkup:
 
 def home_text() -> str:
     return ('Что хотите сделать?\n\n'
-            '«Создать карточку» — поручение текстом или голосом.\n'
-            '«Обработать встречу» — запись созвона, расшифровка и протокол.\n'
-            'Ссылку на Телемост можно просто прислать: запись начнётся автоматически. «Активные встречи» — управление записями.\n'
-            '«Создать событие» — встреча в календаре по отдельному запросу.\n'
-            '«Мне выполнить» и «Мне проверить» — личные задачи и контроль результата.\n'
-            '«Встречи сегодня» и «Свободное время» — календари и подбор интервалов.\n'
-            '«Спросить Wiki» — короткие ответы по доступным статьям со ссылками.\n'
-            '«История проектов» — изменения карточек и Wiki с автором и временем из журнала.\n'
-            '«Отчёт проектного офиса» и «Отчёт по сотруднику» — результаты периода и текущее состояние задач.\n'
-            '«Состояние проекта» — статья Wiki и обзорная карточка с подтверждённым обновлением.\n'
-            '«Мои материалы» — результаты, предложения и задачи Deck.\n'
-            '«Помощь» — все действия, повторная обработка и диагностика.\n'
-            'Перед работой подключите личный Nextcloud: /account.\n'
-            'Создание объектов — после вашего подтверждения.')
+            'Чтобы получить расшифровку, прикрепите аудио или видео прямо здесь.\n'
+            'Чтобы записать встречу, пришлите ссылку на Телемост.\n\n'
+            'Готовые записи ищите в «Моих материалах».\n'
+            'Для задач, календаря, Wiki и отчётов нажмите «Главное меню».')
 
 
-def help_text() -> str:
-    return ('Как пользоваться\n\n1. Выберите «Создать карточку» или «Обработать встречу».\n'
-            '2. Отправьте текст, голос или аудио/видеофайл.\n'
-            '3. Откройте результат, исправьте поля и подтвердите нужные действия.\n\n'
-            'Пример карточки: Подготовить баннер; доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n\n'
-            'Пример события: /event Обсуждение проекта; начало: завтра в 14:00; длительность: 45 минут. '
+def reference_text() -> str:
+    return ('Как пользоваться\n\n'
+            'Прикрепите аудио или видео, чтобы получить расшифровку. '
+            'Для текстового поручения выберите «Создать задачу из текста» в меню команд слева. '
+            'Голосом можно прислать и встречу, и поручение. Бот уточнит, что сделать.\n\n'
+            'Пример поручения голосом: «Подготовить баннер до 15 ноября в 16:00. Ответственная Анна Иванова. '
+            'Проект Маркетинг». Бот заполнит поля в черновике и покажет, что осталось уточнить.\n\n'
+            'Пример события: /event Обсуждение проекта; начало: завтра в 14:00. '
+            'Длительность по умолчанию — 60 минут. '
             'Проверьте дату и часовой пояс, выберите календарь и подтвердите создание. '
             'Недостающие поля заполняются в редакторе; запись встречи не нужна.\n\n'
             '«Встречи сегодня» показывает повестку. «Свободное время» ищет интервалы в выбранных календарях. '
@@ -103,8 +118,8 @@ def help_text() -> str:
             'Фильтры: проект, период и статус; внешние изменения видны при обновлении списка.\n\n'
             'Речь и проверка текста обрабатываются локально на компьютере с ботом. Внешняя обработка протокола требует отдельного согласия.\n'
             'Исходная расшифровка доступна по кнопке: её выдача в чат означает передачу Telegram.\n'
-            'Во время проверки дождитесь сообщения о завершении. Затем нажмите «Подготовить протокол», '
-            'проверьте предложения и подтвердите нужные по одному.\n\n'
+            'После проверки откройте «Другие действия» в карточке встречи для работы с протоколом. '
+            'Каждое предложение можно проверить и подтвердить отдельно.\n\n'
             'Статья встречи содержит ссылки на опубликованные карточки. Если карточки созданы позже статьи, '
             'нажмите «Обновить связи в протоколе» и подтвердите предпросмотр. Ручные дополнения статьи сохраняются.\n\n'
             'Если найдены чувствительные фрагменты, откройте очищенный текст. '
@@ -121,23 +136,85 @@ def help_text() -> str:
             '/report — отчёт офиса; /employee — отчёт сотрудника; /direction 12 Название — направление доски; '
             '/project — состояние проекта в Wiki и Deck; '
             '/conference — комнаты, запись и учёт участия Talk; '
-            '/materials — материалы; /drafts — предложения; /reprocess — записи без расшифровки; '
+            '/transcripts — расшифровки; /materials — материалы; /drafts — предложения; /reprocess — записи без расшифровки; '
             '/account — личный Nextcloud; /status — диагностика; /cancel — отмена ввода.\n'
-            '«Меню» или /cancel отменяет текущий ввод. Сохранённые материалы остаются.')
+            '«В главное меню» и /cancel отменяют текущий ввод.')
 
 
 def help_keyboard() -> InlineKeyboardMarkup:
-    return markup([[button('Личный Nextcloud', 'a:status')],
-                   [button('История проектов', 'h:list:0')],
-                   [button('Отчёт офиса', 'rep:office:0'), button('Отчёт сотрудника', 'rep:people:0')],
-                   [button('Состояние проекта', 'ps:boards:0')],
-                   [button('Спросить Wiki', 'w:ask')],
-                   [button('Встречи сегодня', 'cal:today'), button('Свободное время', 'cal:free')],
-                   [button('Мне выполнить', 'p:role:do'), button('Мне проверить', 'p:role:check')],
-                   [button('Задачи в Deck', 'd:back'), button('Карточки и предложения', 'm:legacy')],
-                   [button('Записи без расшифровки', 'm:repair')],
-                   [button('Диагностика', 'm:diagnostics'), button('Отменить ввод', 'm:cancel')],
-                   [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]])
+    return markup([[button('Подробная инструкция', 'm:section:guide')],
+                   [button('Подключения', 'm:section:connections'), button(MAIN_MENU, 'm:section:more')]])
+
+
+def help_text() -> str:
+    return ('Прикрепите аудио или видео, чтобы получить текст. Для записи созвона пришлите ссылку на Телемост.\n\n'
+            'Статус созвона — в «Активных записях», результат — в «Моих материалах».\n\n'
+            'Откройте нижнюю кнопку «Главное меню», чтобы выбрать задачи, календарь, Wiki или отчёты. '
+            'Полный список команд также доступен слева от поля сообщения.')
+
+
+def section(name):
+    if name == 'guide':
+        return reference_text(), markup([[button('Назад к помощи', 'm:help')]])
+    sections = {
+        'more': ('Главное меню\n\n'
+                 'Задачи — создать поручение, открыть доски или проверить результат.\n'
+                 'Календарь — запланировать встречу и найти свободное время.\n'
+                 'Проекты и отчёты — состояние проекта, записи встреч, Wiki и отчёты.\n'
+                 'Подключения — личный Nextcloud и источники записей.', [
+            [(TASKS, 'm:section:tasks'), ('Календарь', 'm:section:calendar')],
+            [('Проекты и отчёты', 'm:section:projects')],
+            [('Подключения', 'm:section:connections'), ('Помощь', 'm:help')],
+        ]),
+        'tasks': ('Задачи', [
+            [('Создать задачу', 'm:input:card')],
+            [('Мне выполнить', 'p:role:do'), ('Мне проверить', 'p:role:check')],
+            [('Доски задач', 'd:back'), ('Черновики', 'm:legacy')],
+        ]),
+        'calendar': ('Календарь', [
+            [('Создать событие', 'm:input:event')],
+            [('Повестка на сегодня', 'cal:today'), ('Найти свободное время', 'cal:free')],
+        ]),
+        'projects': ('Проекты и отчёты', [
+            [('Открыть Wiki', 'ps:wiki')],
+            [('Состояние проекта', 'ps:boards:0'), ('История проектов', 'h:list:0')],
+            [('Отчёт офиса', 'rep:office:0'), ('Отчёт по сотруднику', 'rep:people:0')],
+            [('Задать вопрос по Wiki', 'w:ask')],
+        ]),
+        'connections': ('Подключения', [
+            [('Личный Nextcloud', 'a:account')],
+            [('Комнаты Talk', 'cf:rooms:0'), (RECORDINGS, 'tm:list:0')],
+            [('Записи без расшифровки', 'm:repair')],
+            [('Все материалы', 'm:history:0')],
+        ]),
+    }
+    text, rows = sections.get(name, sections['more'])
+    if name == 'connections' and os.getenv('ZOOM_SPOOL'):
+        rows.append([('Записи Zoom', 'm:zoom')])
+    if name != 'more':
+        rows.append([('Назад в меню', 'm:section:more')])
+    return text, markup([[button(label, callback) for label, callback in row] for row in rows])
+
+
+def reset_input(user_id):
+    from calendar_read import clear_input as clear_calendar
+    from material_checks import clear_input as clear_check
+    from personal_tasks import clear_input as clear_task
+    from review_ui import _deck_edit_requests
+    from wiki_ui import clear_input as clear_wiki
+    clear_calendar(user_id)
+    clear_check(user_id)
+    clear_task(user_id)
+    clear_wiki(user_id)
+    store.cancel_ready_actions(user_id)
+    store.clear_edit_request(user_id)
+    store.set_input_mode(user_id, None)
+    _deck_edit_requests.pop(user_id, None)
+
+
+async def begin_input(message, user_id, mode):
+    store.set_input_mode(user_id, mode)
+    await message.answer(INPUT_PROMPTS[mode], reply_markup=markup([[button('Отменить', 'm:cancel')]]))
 
 
 def pages(text: str, limit: int = 2800) -> list[str]:
@@ -158,9 +235,22 @@ def pages(text: str, limit: int = 2800) -> list[str]:
     return result
 
 
+def source_label(item):
+    name = item['source_name']
+    return 'Голосовое сообщение' if re.fullmatch(r'voice-message\.[a-z0-9]+', name, re.I) else name
+
+
+def visible_document(text):
+    text = re.sub(r'(?m)^- Модель: `GigaAM v3 E2E RNNT`, ONNX CPU `int8`\r?\n', '', text)
+    return re.sub(r'\n---\nМодель: `[^\n]+`\nТокены API: [^\n]*\n?\Z', '\n', text)
+
+
 def material_text(item: dict) -> str:
     kind = 'Событие' if store.is_text_event(item) else ('Встреча' if item['kind'] == 'meeting' else 'Карточка')
-    text = f"{kind}: {item['source_name']}\n{STATUS_LABELS.get(item['status'],'Сохранено')}"
+    name = source_label(item)
+    text = f"{kind}: {name}\n{STATUS_LABELS.get(item['status'],'Сохранено')}"
+    if name != item['source_name']:
+        text += '\n' + moment(item['created_at'])
     if item.get('capture_partial'):
         text += '\nНеполная запись: сохранена доступная часть встречи. Расшифровка относится только к этой части.'
     if item.get('duration'):
@@ -221,13 +311,23 @@ def material_text(item: dict) -> str:
     if item['kind'] == 'voice_card' and item['status'] in {'passed','flagged','review'} and not item['draft_id']:
         text += '\n\nПоручение в записи не найдено. Пришлите голос заново или напишите текст.'
     if item['generation_state'] == 'generating':
-        text += '\n\nГотовлю протокол. Дождитесь сообщения о готовности.'
+        text += ('\n\nГотовлю протокол. Проверьте готовность через «Другие действия».' if cabinet_paused()
+                 else '\n\nГотовлю протокол. Дождитесь сообщения о готовности.')
+    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_paused() and not item['protocol_text']:
+        state = local_protocol.state(item)
+        if state in {'available', 'failed'}:
+            text += '\n\nПротокол можно подготовить в «Других действиях».'
+        elif state == 'too-long':
+            text += '\n\nДля протокола нужна расшифровка до 100 000 символов.'
+    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_url() and not item['protocol_text']:
+        text += '\n\nЛокальный протокол можно подготовить в кабинете.'
     elif item['generation_state'] == 'attention':
         reason = {'openai_region': PROTOCOL_REGION_UNAVAILABLE, 'openai_auth': PROTOCOL_KEY_UNAVAILABLE}
         text += '\n\n' + reason.get(item.get('failure_stage'),
                     'Получение протокола не подтверждено. Администратору нужно проверить результат; повторный запрос заблокирован.')
     elif item['generation_state'] == 'done':
-        text += '\n\nПротокол и предложения готовы к просмотру.'
+        text += ('\n\nПротокол и предложения готовы к просмотру.' if item['draft_id']
+                 else '\n\nПротокол готов к просмотру.')
     elif item['kind'] == 'meeting' and item['status'] == 'passed' and not os.getenv('OPENAI_API_KEY','').strip():
         text += '\n\nПротокол пока недоступен: администратору нужно настроить внешний генератор.'
     elif item['kind'] == 'meeting' and item['status'] == 'passed':
@@ -240,7 +340,25 @@ def material_text(item: dict) -> str:
     return text
 
 
-def material_buttons(item: dict) -> InlineKeyboardMarkup:
+def can_prepare_protocol(item) -> bool:
+    return (item['kind'] == 'meeting' and item['status'] == 'passed'
+            and (item['generation_state'] == 'ready' or store.can_retry_generation(item))
+            and bool(os.getenv('OPENAI_API_KEY','').strip())
+            and 0 < len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000')))
+
+
+def result_text(item):
+    from miniapp_tools import running_in_cabinet
+    if item['kind'] != 'meeting' or item['status'] != 'passed' or not item['checked_text'] or running_in_cabinet.get():
+        return material_text(item)
+    text = f"Расшифровка готова\n{source_label(item)}\n{moment(item['created_at'])}"
+    if item.get('capture_partial'):
+        text += '\nНеполная запись. Текст относится к сохранённой части встречи.'
+    return text
+
+
+def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
+    from miniapp_tools import running_in_cabinet
     ident, rows = item['id'], []
     if item['status']=='failed':
         from media_jobs import can_retry
@@ -264,16 +382,44 @@ def material_buttons(item: dict) -> InlineKeyboardMarkup:
         rows.append([button('Создать черновик', f't:card:{ident}')])
     if item['protocol_text']:
         rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
-    elif (item['kind'] == 'meeting' and item['status'] == 'passed'
-          and (item['generation_state'] == 'ready' or store.can_retry_generation(item))
-          and os.getenv('OPENAI_API_KEY','').strip()
-          and len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
+    elif item['kind'] == 'meeting' and cabinet_paused():
+        state = local_protocol.state(item)
+        if state in {'available', 'failed'}:
+            label = 'Повторить подготовку протокола' if state == 'failed' else 'Подготовить протокол'
+            rows.append([button(label, f'm:protocol:{ident}')])
+        elif state in {'queued', 'running'}:
+            rows.append([button('Проверить готовность протокола', f'm:protocol-status:{ident}')])
+    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_url():
+        rows.extend(cabinet_keyboard(ident).inline_keyboard)
+    elif can_prepare_protocol(item):
         label = 'Подготовить протокол заново' if store.can_retry_generation(item) else 'Подготовить протокол'
         rows.append([button(label,f'm:consent:{ident}')])
     if item['raw_text'] or item['recording_name']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
     if item['kind'] not in {'text_card', 'text_event'}:
         rows.append([button('Файлы и ссылки Nextcloud', f'm:sources:{ident}')])
+    if item['kind'] == 'meeting' and not running_in_cabinet.get():
+        if details:
+            rows.append([button('К встрече', f'm:open:{ident}')])
+            return markup(rows)
+        shortcuts = {row[0].callback_data: row[0] for row in rows if row[0].callback_data}
+        primary = next((shortcuts[key] for key in (f'm:retry:{ident}', f'v:clean:{ident}',
+                                                  f'm:view:{ident}:checked:0', f'm:raw:{ident}')
+                        if key in shortcuts), None)
+        result = []
+        if primary:
+            if primary.callback_data.startswith('m:view:'):
+                primary = button('Читать расшифровку', primary.callback_data)
+            result.append([primary])
+        actions = []
+        if f'm:files:{ident}' in shortcuts:
+            actions.append(shortcuts[f'm:files:{ident}'])
+        if f'm:view:{ident}:protocol:0' in shortcuts:
+            actions.append(button('Читать протокол', f'm:view:{ident}:protocol:0'))
+        if actions:
+            result.append(actions)
+        result.append([button('Другие действия', f'm:details:{ident}'), button('К расшифровкам', 'm:transcripts:0')])
+        return markup(result)
     rows.append([button(MATERIALS,'m:history:0'),button(HOME,'m:home')])
     return markup(rows)
 
@@ -294,34 +440,68 @@ async def present(query: CallbackQuery, text: str, keyboard, *, preserve_progres
 async def send_material(message: Message, material_id: str, user_id: int) -> None:
     item = store.get_material(material_id,user_id)
     if item:
-        await message.answer(material_text(item),reply_markup=material_buttons(item),parse_mode=None)
+        await message.answer(result_text(item),reply_markup=material_buttons(item),parse_mode=None)
 
 
-async def history(message: Message, user_id: int, offset: int = 0, query=None) -> None:
-    entries = store.recent_materials(user_id,offset,9)
+async def show_local_protocol(query, item, *, enqueue=False):
+    ident = item['id']
+    current = local_protocol.enqueue(item['user_id'], ident) if enqueue else local_protocol.state(item)
+    if item['status'] == 'passed' and item['protocol_text']:
+        current = 'done'
+    labels = {
+        'queued': 'Протокол в очереди. К этой встрече можно вернуться позже.',
+        'running': 'Готовлю протокол на сервере.',
+        'done': 'Протокол готов.',
+        'busy': 'Другой ваш протокол уже готовится. Попробуйте позже.',
+        'failed': 'Подготовить протокол не удалось. Попробуйте ещё раз.',
+        'too-long': 'Для протокола нужна расшифровка до 100 000 символов.',
+        'available': 'Протокол ещё не запущен.',
+    }
+    rows = []
+    if current in {'queued', 'running'}:
+        rows.append([button('Проверить готовность', f'm:protocol-status:{ident}')])
+    elif current in {'available', 'failed'}:
+        rows.append([button('Подготовить протокол', f'm:protocol:{ident}')])
+    elif current == 'done':
+        rows.append([button('Читать протокол', f'm:view:{ident}:protocol:0')])
+    rows.append([button('К встрече', f'm:open:{ident}')])
+    await present(query, labels.get(current, 'Протокол для этой встречи пока недоступен.'), markup(rows))
+
+
+async def history(message: Message, user_id: int, offset: int = 0, query=None, *, transcripts=False) -> None:
+    entries = store.recent_materials(user_id,offset,9,meetings_only=transcripts)
     rows = []
     summaries = []
     tz = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
     for number, item in enumerate(entries[:8], start=offset+1):
-        stamp = datetime.fromtimestamp(item['created_at'],tz).strftime('%d.%m')
-        state = STATUS_LABELS.get(item['status'],'Сохранено')
-        summaries.append(f"{number}. {item['source_name'][:60]} · {stamp}\n{state}" +
+        stamp = datetime.fromtimestamp(item['created_at'],tz).strftime('%d.%m.%Y %H:%M')
+        state = 'Готово' if item['status'] == 'passed' else STATUS_LABELS.get(item['status'],'Сохранено')
+        name = source_label(item)
+        summaries.append(f"{number}. {name[:60]} · {stamp}\n{state}" +
                          (f" · К проверке: {item['pending_count']}" if item['draft_id'] else ''))
-        rows.append([button(f"{number}. {item['source_name'][:45]}",f'm:open:{item["id"]}')])
+        label = f"{number}. {stamp} · {name[:28]}"
+        rows.append([button(label,f'm:open:{item["id"]}')])
     nav = []
+    route = 'transcripts' if transcripts else 'history'
     if offset:
-        nav.append(button('Назад',f'm:history:{max(0,offset-8)}'))
+        nav.append(button('Назад',f'm:{route}:{max(0,offset-8)}'))
     if len(entries) > 8:
-        nav.append(button('Далее',f'm:history:{offset+8}'))
+        nav.append(button('Старые записи' if transcripts else 'Далее',f'm:{route}:{offset+8}'))
     if nav:
         rows.append(nav)
-    # Preserve access to drafts created before the materials table migration.
-    rows.append([button('Ранее сохранённые предложения','m:legacy'),button(HOME,'m:home')])
-    rows.append([button('Задачи в Deck','d:back'),button('Записи без расшифровки','m:repair')])
-    from telegram_receipts import attention
-    if attention(user_id,1):
-        rows.append([button('Прерванные действия','m:received')])
-    text = 'Мои материалы\n\n' + '\n\n'.join(summaries) + '\n\nВыберите результат:' if entries else 'Материалов пока нет. Создайте карточку или отправьте запись встречи.'
+    if transcripts:
+        rows.append([button('В главное меню','m:home')])
+        text = ('Мои расшифровки\n\n' + '\n\n'.join(summaries) + '\n\nНажмите на нужную запись.'
+                if entries else 'Расшифровок пока нет. Прикрепите аудио или видео, и здесь появится готовый текст.')
+    else:
+        # Preserve access to drafts created before the materials table migration.
+        rows.append([button('Ранее сохранённые предложения','m:legacy'),button(HOME,'m:home')])
+        rows.append([button('Задачи в Deck','d:back'),button('Записи без расшифровки','m:repair')])
+        from telegram_receipts import attention
+        if attention(user_id,1):
+            rows.append([button('Прерванные действия','m:received')])
+        text = ('Мои материалы\n\n' + '\n\n'.join(summaries) + '\n\nВыберите результат:'
+                if entries else 'Материалов пока нет. Создайте карточку или отправьте запись встречи.')
     if query:
         await present(query,text,markup(rows))
     else:
@@ -334,15 +514,23 @@ async def materials_command(message: Message) -> None:
         await history(message,message.from_user.id)
 
 
+@router.message(Command('transcripts'))
+async def transcripts_command(message: Message) -> None:
+    if message.from_user and authorized(message.from_user.id):
+        await history(message, message.from_user.id, transcripts=True)
+
+
 async def send_original_recording(query, item: dict, user_id: int) -> None:
     import identity
     import media_jobs
     import nextcloud_objects as nc
+    import miniapp_uploads
     from media_limits import safe_filename
 
     name = item['recording_name']
     telegram = None if name else media_jobs.telegram_original(item['id'],user_id)
-    if not name and not telegram:
+    uploaded = None if name or telegram else miniapp_uploads.original(item['id'], user_id)
+    if not name and not telegram and not uploaded:
         await query.message.answer('Оригинальная запись недоступна.')
         return
     try:
@@ -363,6 +551,9 @@ async def send_original_recording(query, item: dict, user_id: int) -> None:
                 expected = expected or api_size
                 if not 0 < actual <= limit or expected and actual != expected:
                     raise ValueError('Telegram original download size does not match')
+            elif uploaded:
+                name = safe_filename(uploaded['original_filename'])
+                await asyncio.to_thread(miniapp_uploads.copy, uploaded, destination)
             else:
                 with identity.acting_as(user_id):
                     await nc.download_recording(name,destination)
@@ -381,8 +572,30 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     parts, user_id = query.data.split(':'), query.from_user.id
     action = parts[1]
-    if action == 'download' and (query.message.chat.type != 'private' or query.message.chat.id != user_id):
-        await query.answer('Скачивание доступно в личном чате с ботом.', show_alert=True)
+    raw_view = action == 'raw' or (action == 'view' and len(parts) == 5 and parts[3] == 'raw')
+    if (action == 'download' or raw_view) and (query.message.chat.type != 'private' or query.message.chat.id != user_id):
+        await query.answer('Исходники доступны в личном чате с ботом.' if raw_view
+                           else 'Скачивание доступно в личном чате с ботом.', show_alert=True)
+        return
+    if action == 'section':
+        await query.answer()
+        await present(query, *section(parts[2] if len(parts) == 3 else 'more'))
+        return
+    if action == 'input' and len(parts) == 3 and parts[2] in {'card', 'event'}:
+        await query.answer()
+        reset_input(user_id)
+        await begin_input(query.message, user_id, parts[2])
+        return
+    if action == 'zoom' and os.getenv('ZOOM_SPOOL'):
+        from zoom_ui import entry
+        await query.answer()
+        await entry(query.message.model_copy(update={'from_user': query.from_user, 'text': '/zoom'}))
+        return
+    if action == 'active' and len(parts) == 3 and parts[2].isdigit():
+        from telemost_ui import listing
+        await query.answer()
+        if os.getenv('TELEMOST_SPOOL'):
+            await listing(query.message, user_id, int(parts[2]), compact=True, query=query)
         return
     if action == 'received':
         from telegram_receipts import attention,attention_message
@@ -431,13 +644,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
             await (diagnostics_handler if action == 'diagnostics' else cancel_handler)(owner_message)
         return
     if action == 'home':
-        from material_checks import clear_input
-        clear_input(user_id)
-        store.cancel_ready_actions(user_id)
-        store.set_input_mode(user_id,None)
-        store.clear_edit_request(user_id)
-        from review_ui import _deck_edit_requests
-        _deck_edit_requests.pop(user_id,None)
+        reset_input(user_id)
         await query.answer()
         await query.message.answer(home_text(),reply_markup=menu_keyboard())
         return
@@ -447,14 +654,14 @@ async def navigation_callback(query: CallbackQuery) -> None:
         owner_message = query.message.model_copy(update={'from_user':query.from_user})
         await reprocess_handler(owner_message)
         return
-    if action == 'history':
+    if action in {'history', 'transcripts'}:
         try:
             offset = max(0,int(parts[2]))
         except (ValueError,IndexError):
             await query.answer('Откройте список заново.')
             return
         await query.answer()
-        await history(query.message,user_id,offset,query)
+        await history(query.message,user_id,offset,query,transcripts=action == 'transcripts')
         return
     if action == 'legacy':
         # Callback message belongs to the bot; use the clicking user's owner ID.
@@ -473,37 +680,41 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     if action == 'open':
-        await present(query,material_text(item),material_buttons(item),
+        await present(query,result_text(item),material_buttons(item),
                       preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
-    elif action == 'raw':
-        await present(query,'Исходный текст\n\nПоказать исходник в этом чате? Текст будет передан и сохранён на стороне Telegram.',
-                      markup([[button('Показать текст',f'm:view:{item["id"]}:raw:0')],[button('Назад',f'm:open:{item["id"]}')]]),
-                      preserve_progress=item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
-    elif action == 'view':
-        if len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}:
+    elif action == 'details' and item['kind'] == 'meeting':
+        await present(query, material_text(item), material_buttons(item, details=True))
+    elif action in {'protocol', 'protocol-status'} and item['kind'] == 'meeting' and cabinet_paused():
+        await show_local_protocol(query, item, enqueue=action == 'protocol')
+    elif action in {'raw', 'view'}:
+        if action == 'view' and (len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}):
             return
+        variant, page_number = ('raw', '0') if action == 'raw' else (parts[3], parts[4])
         fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
-        content = item[fields[parts[3]]]
-        if parts[3] in {'raw','checked'} and '## Текст с таймкодами' in content:
+        content = visible_document(item[fields[variant]])
+        if variant in {'raw','checked'} and '## Текст с таймкодами' in content:
             content = content.split('## Текст с таймкодами',1)[1].strip()
         chunks = pages(content)
         try:
-            index = max(0,min(int(parts[4]),len(chunks)-1))
+            index = max(0,min(int(page_number),len(chunks)-1))
         except ValueError:
             return
         row = []
         if index:
-            row.append(button('Назад',f'm:view:{item["id"]}:{parts[3]}:{index-1}'))
+            row.append(button('Назад',f'm:view:{item["id"]}:{variant}:{index-1}'))
         if index + 1 < len(chunks):
-            row.append(button('Далее',f'm:view:{item["id"]}:{parts[3]}:{index+1}'))
+            row.append(button('Далее',f'm:view:{item["id"]}:{variant}:{index+1}'))
         rows = [row] if row else []
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
-        await present(query,f'{item["source_name"]}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows))
+        await present(query,f'{source_label(item)} · {moment(item["created_at"])}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows),
+                      preserve_progress=action == 'raw' and item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
     elif action == 'files':
         from media_jobs import telegram_original
+        from miniapp_uploads import original as miniapp_original
         rows = []
-        if item['recording_name'] or telegram_original(item['id'],user_id):
-            label = 'Оригинальная запись' if item['recording_name'] else 'Оригинальная запись из Telegram'
+        local_original = item['recording_name'] or miniapp_original(item['id'],user_id)
+        if local_original or telegram_original(item['id'],user_id):
+            label = 'Оригинальная запись' if local_original else 'Оригинальная запись из Telegram'
             rows.append([button(label,f'm:download:{item["id"]}:recording')])
         for key, field, label in [('raw','raw_text','Исходная расшифровка'),
                                   ('checked','checked_text','Очищенный текст'),('protocol','protocol_text','Протокол')]:
@@ -541,9 +752,15 @@ async def navigation_callback(query: CallbackQuery) -> None:
         stem = os.path.splitext(item['source_name'])[0]
         stem = ''.join(char if char.isalnum() or char in ' ._-' else '_' for char in stem).strip(' .')[:80] or 'Встреча'
         suffix = {'raw':'расшифровка','checked':'проверенный_текст','protocol':'протокол'}[parts[3]]
-        document = BufferedInputFile(item[fields[parts[3]]].encode('utf-8'),filename=f'{stem}_{suffix}.md')
+        document = BufferedInputFile(visible_document(item[fields[parts[3]]]).encode('utf-8'),filename=f'{stem}_{suffix}.md')
         await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
     elif action == 'consent':
+        if item['kind'] == 'meeting' and cabinet_paused():
+            await show_local_protocol(query, item)
+            return
+        if item['kind'] == 'meeting' and cabinet_url():
+            await present(query, 'Подготовьте протокол локально в кабинете.', cabinet_keyboard(item['id']))
+            return
         if item['status'] != 'passed' or (item['generation_state'] != 'ready' and not store.can_retry_generation(item)):
             await present(query,material_text(item),material_buttons(item))
             return

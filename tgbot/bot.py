@@ -21,7 +21,9 @@ from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import Command
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+                           MenuButtonCommands, MenuButtonWebApp, WebAppInfo)
 import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
 from transcription import TranscriptionSettings, load_transcription_model
@@ -30,6 +32,8 @@ from media_limits import MediaLimits, safe_filename
 from openai_pipeline import create_meeting_draft, render_draft_markdown
 from review_ui import router as review_router
 from material_ui import router as material_router
+from material_ui import cabinet_url
+import miniapp
 import workflow_store as store
 import identity
 import identity_ui
@@ -47,6 +51,9 @@ import zoom_jobs
 import zoom_ui
 import attendance_ui
 import wiki_answers
+import project_recordings
+import project_wiki
+from cabinet_config import cabinet_paused
 from intake import register
 from telegram_receipts import DurableDispatcher
 from workflow_store import initialize as initialize_review_store
@@ -157,7 +164,6 @@ def write_transcript(filename: str, segments: list, language_probability: float 
         "",
         f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
         "- Язык распознавания: русский",
-        "- Модель: `GigaAM v3 E2E RNNT`, ONNX CPU `int8`",
         "",
         "## Текст с таймкодами",
         "",
@@ -295,6 +301,54 @@ async def reprocess_callback(query: CallbackQuery, bot: Bot) -> None:
 register(router, sys.modules[__name__])
 
 
+async def configure_chat_menu(bot, url, users):
+    if not url and not cabinet_paused():
+        return
+    menu = MenuButtonWebApp(text="Кабинет", web_app=WebAppInfo(url=url)) if url else MenuButtonCommands()
+    # Telegram retains both the global menu and individual overrides across
+    # container restarts. Reset both when the cabinet is paused.
+    targets = sorted(users) if url else [None, *sorted(users)]
+    for user in targets:
+        try:
+            await bot.set_chat_menu_button(chat_id=user, menu_button=menu)
+        except TelegramAPIError as error:
+            logging.warning("Could not configure the Telegram chat menu (%s)", type(error).__name__)
+
+
+def chat_commands(*, telemost_enabled, zoom_enabled, cabinet_enabled):
+    entries = [
+        ("start", "Главное меню"),
+        ("transcripts", "Мои расшифровки"),
+        *([("meetings", "Активные записи Телемоста"), ("telemost", "Начать запись Телемоста")]
+          if telemost_enabled else []),
+        ("materials", "Все материалы и результаты"),
+        ("reprocess", "Записи Nextcloud без расшифровки"),
+        ("task", "Создать задачу из текста"),
+        ("tasks", "Открыть доски задач"),
+        ("mytasks", "Мои задачи на выполнение"),
+        ("control", "Мои задачи на проверку"),
+        ("drafts", "Черновики и предложения"),
+        ("event", "Создать событие в календаре"),
+        ("agenda", "Повестка и встречи"),
+        ("free", "Найти свободное время"),
+        ("wiki", "Задать вопрос по Wiki"),
+        ("project", "Состояние проекта"),
+        ("history", "История изменений проектов"),
+        ("report", "Отчёт проектного офиса"),
+        ("employee", "Отчёт по сотруднику"),
+        ("direction", "Настроить направления для отчётов"),
+        ("conference", "Комнаты и запись Nextcloud Talk"),
+        *([("zoom", "Получить запись Zoom")] if zoom_enabled else []),
+        ("account", "Подключить личный Nextcloud"),
+        ("login", "Войти в Nextcloud по логину и паролю"),
+        ("help", "Как пользоваться ботом"),
+        ("status", "Проверить доступ и настройки"),
+        ("cancel", "Отменить текущий ввод"),
+        *([("cabinet", "Открыть кабинет")] if cabinet_enabled else []),
+    ]
+    return [BotCommand(command=command, description=description) for command, description in entries]
+
+
 async def run() -> None:
     TranscriptionSettings.from_env()
     MediaLimits.from_env()
@@ -338,7 +392,7 @@ async def run() -> None:
     api_server = TelegramAPIServer.from_base(api_base, is_local=api_is_local)
     session = AiohttpSession(api=api_server)
     bot = Bot(token=token, session=session)
-    dispatcher = DurableDispatcher(allowed_user_ids)
+    dispatcher = DurableDispatcher(allowed_user_ids, refresh_keyboards=True)
     dispatcher.include_router(identity_ui.router)
     dispatcher.include_router(personal_task_ui.router)
     dispatcher.include_router(calendar_ui.router)
@@ -353,49 +407,30 @@ async def run() -> None:
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
     dispatcher.include_router(review_router)
-    worker_task = polling_task = identity_task = attendance_task = telemost_task = zoom_task = None
+    worker_task = polling_task = identity_task = attendance_task = telemost_task = zoom_task = wiki_task = None
+    catalogue_task = None
+    cabinet = None
     try:
-        await bot.set_my_commands(
-            [
-                BotCommand(command="start", description="Начать и узнать, как пользоваться"),
-                BotCommand(command="help", description="Показать инструкцию"),
-                BotCommand(command="status", description="Проверить доступ и настройки"),
-                BotCommand(command="account", description="Подключить личный Nextcloud"),
-                BotCommand(command="materials", description="Мои встречи и карточки"),
-                BotCommand(command="task", description="Создать черновик из текста"),
-                BotCommand(command="event", description="Создать событие без записи"),
-                BotCommand(command="tasks", description="Просмотр и правка задач Deck"),
-                BotCommand(command="mytasks", description="Мне выполнить"),
-                BotCommand(command="control", description="Мне проверить"),
-                BotCommand(command="agenda", description="Встречи сегодня и за период"),
-                BotCommand(command="free", description="Свободное время для встречи"),
-                BotCommand(command="wiki", description="Задать вопрос по Wiki"),
-                BotCommand(command="history", description="История изменений проектов"),
-                BotCommand(command="report", description="Отчёт проектного офиса"),
-                BotCommand(command="employee", description="Отчёт по сотруднику"),
-                BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
-                BotCommand(command="conference", description="Комнаты, запись и учёт участия Talk"),
-                *([BotCommand(command="telemost", description="Подключиться к встрече и записать её")]
-                  if telemost_enabled else []),
-                *([BotCommand(command="meetings", description="Активные встречи и управление записью")]
-                  if telemost_enabled else []),
-                *([BotCommand(command="zoom", description="Получить разрешённую запись Zoom")]
-                  if zoom_enabled else []),
-                BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
-                BotCommand(command="drafts", description="Мои предложения на проверку"),
-                BotCommand(command="cancel", description="Отменить редактирование"),
-            ]
-        )
+        url = cabinet_url()
+        if url:
+            account = await bot.me()
+            cabinet = await miniapp.listen(token, allowed_user_ids, account.username, SUPPORTED_EXTENSIONS,
+                                           telemost_enabled, dispatcher, zoom_enabled)
+        await configure_chat_menu(bot, url, allowed_user_ids())
+        await bot.set_my_commands(chat_commands(telemost_enabled=telemost_enabled, zoom_enabled=zoom_enabled,
+                                                cabinet_enabled=bool(url)))
         worker_task = asyncio.create_task(serve_media_jobs(bot))
         identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
         attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))
+        wiki_task = asyncio.create_task(project_recordings.serve(allowed_user_ids, bot))
+        catalogue_task = asyncio.create_task(project_wiki.serve(allowed_user_ids))
         if telemost_enabled:
             telemost_task = asyncio.create_task(telemost_jobs.serve(bot, allowed_user_ids))
         if zoom_enabled:
             zoom_task = asyncio.create_task(zoom_jobs.serve(bot, allowed_user_ids))
         await dispatcher.resume_received(bot)
         polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        tasks = {worker_task, polling_task, identity_task, attendance_task}
+        tasks = {worker_task, polling_task, identity_task, attendance_task, wiki_task, catalogue_task}
         if telemost_task is not None:
             tasks.add(telemost_task)
         if zoom_task is not None:
@@ -404,7 +439,9 @@ async def run() -> None:
         for task in done:
             await task
     finally:
-        tasks = [task for task in (worker_task, polling_task, identity_task, attendance_task, telemost_task, zoom_task)
+        if cabinet is not None:
+            await cabinet.cleanup()
+        tasks = [task for task in (worker_task, polling_task, identity_task, attendance_task, telemost_task, zoom_task, wiki_task, catalogue_task)
                  if task is not None]
         for task in tasks:
             task.cancel()

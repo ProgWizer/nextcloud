@@ -6,11 +6,13 @@ from aiogram import F, Router
 from aiogram.filters import Command
 
 import conference_workflow as flow
+import display_dates
 import history_ui
 import material_ui as ui
 import nextcloud_objects as nc
 import workflow_store as store
 import zoom_jobs as jobs
+from miniapp_tools import running_in_cabinet
 
 router = Router(name="zoom")
 START = ("Откройте приложение транскрибатора в этой встрече Zoom и запустите RTMS. "
@@ -32,6 +34,13 @@ async def entry(message):
         jobs.operator(user)
         parts = message.text.split()
         if len(parts) == 1:
+            if running_in_cabinet.get():
+                runs = await jobs.recent(user)
+                rows = [[ui.button(display_dates.moment(row["created_ms"] / 1000)
+                                   + " · " + row["project"], "zr:status:" + row["id"])] for row in runs]
+                await message.answer("Последние запросы Zoom" if rows else "Запросов Zoom пока нет.",
+                                     reply_markup=ui.markup(rows) if rows else None)
+                return
             await message.answer("Отправьте /zoom и ссылку на встречу, чтобы выбрать номер проекта.")
             return
         meeting = jobs.meeting_id(parts[1])
@@ -67,7 +76,7 @@ async def confirm(query, claimed, token):
         store.finish_object_action(token, "cancelled")
         return
     try:
-        run = await jobs.confirm(user, claimed, token)
+        run = await jobs.confirm(user, claimed, token, cabinet=running_in_cabinet.get())
     except ValueError as exc:
         store.finish_object_action(token, "cancelled")
         await query.message.answer(str(exc), parse_mode=None)

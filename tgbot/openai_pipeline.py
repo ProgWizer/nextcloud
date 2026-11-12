@@ -319,11 +319,4 @@ def render_draft_markdown(draft: dict, usage: dict) -> str:
     lines.extend(f"- {question}" for question in questions)
     if not questions:
         lines.append("- Нет.")
-    lines.extend([
-        "",
-        "---",
-        f"Модель: `{usage.get('model', os.getenv('OPENAI_MODEL', 'gpt-6-luna'))}`",
-        f"Токены API: вход {usage.get('input_tokens', 0)}, выход {usage.get('output_tokens', 0)}, всего {usage.get('total_tokens', 0)}",
-        "",
-    ])
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"

@@ -104,6 +104,18 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(edited, messages[0]["content"])
         self.assertFalse([message for message in messages if message["role"] == "assistant"])
 
+    async def test_builtin_policy_separates_a_spoken_deadline_from_actual_money(self):
+        text = 'Сайт сдать до 11:00 вечера 21 декабря. Бюджет 500 рублей.'
+        self.result = {'status': 'flagged', 'confidence': .99, 'findings': [
+            {'category': 'Денежные суммы', 'quote': quote, 'timecode': '', 'reason': 'Контрольный пример'}
+            for quote in ('11:00 вечера', '500 рублей')]}
+        result = await moderate_transcript(text, self.policy)
+        self.assertEqual([finding.quote for finding in result.findings], ['500 рублей'])
+        self.assertEqual(result.status, 'flagged')
+        custom = self.policy + '\n\nВ этом разделе время также считается закрытым.\n'
+        result = await moderate_transcript(text, custom)
+        self.assertEqual([finding.quote for finding in result.findings], ['11:00 вечера', '500 рублей'])
+
     async def test_clean_copy_still_requires_real_model_pass_and_full_input(self):
         text = "Цена [СКРЫТО: Денежные суммы]. Подготовить пять вариантов."
         decision = await moderate_transcript(text, self.policy)

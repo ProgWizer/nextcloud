@@ -11,6 +11,7 @@ import history_ui
 import identity
 import material_ui as ui
 import nextcloud_objects as nc
+import project_recordings
 import project_summary as summary
 import wiki_sources
 import workflow_store as store
@@ -38,7 +39,8 @@ async def show(message, user, board_id):
     if not board:
         raise ValueError("Проект недоступен.")
     saved = summary.mapping(board_id)
-    rows = [[ui.button("Текущее состояние", f"ps:source:{board_id}:0")]]
+    rows = [[ui.button("Текущее состояние", f"ps:source:{board_id}:0"),
+             ui.button("Записи проекта", f"ps:recordings:{board_id}:0")]]
     text = "Проект: "+str(board.get("title") or board_id)+"\n"
     if saved:
         try:
@@ -69,6 +71,26 @@ async def show(message, user, board_id):
     else:
         text += "\nДоступ к доске только для чтения."
     rows.append([ui.button(ui.HOME, "m:home")])
+    await message.answer(text, reply_markup=ui.markup(rows), parse_mode=None)
+
+
+async def recordings(message, board_id, page=0):
+    from display_dates import moment
+    board, items = await project_recordings.view(board_id, ui.authorized)
+    page = min(max(0, page), max(0, (len(items)-1)//7))
+    rows = []
+    for stamp, partial, links in items[page*7:(page+1)*7]:
+        date = moment(stamp)
+        rows.append([InlineKeyboardButton(text=f"{caption} · {date}" + (" · неполная" if partial else ""), url=url)
+                     for caption, url in links])
+    if page:
+        rows.append([ui.button("Назад", f"ps:recordings:{board_id}:{page-1}")])
+    if (page+1)*7 < len(items):
+        rows.append([ui.button("Старые записи", f"ps:recordings:{board_id}:{page+1}")])
+    rows.append([ui.button("К проекту", f"ps:board:{board_id}")])
+    text = f'Записи проекта «{board.get("title") or board_id}»'
+    if not items:
+        text += "\n\nДоступных вам записей пока нет."
     await message.answer(text, reply_markup=ui.markup(rows), parse_mode=None)
 
 
@@ -143,10 +165,22 @@ async def callback(query):
             await preview(query.message, user, parts[2], int(parts[3]))
             return
         history_ui.prepare(user)
-        if parts[1] == "boards":
+        if parts[1] == "wiki":
+            from project_wiki import home_link, wake
+            link = await home_link()
+            if link:
+                await query.message.answer("Моя база знаний проектов", reply_markup=ui.markup([
+                    [InlineKeyboardButton(text="Открыть Wiki в Nextcloud", url=link)]]))
+            else:
+                wake()
+                await query.message.answer("Личная Wiki ещё готовится. Откройте её через минуту.",
+                                           reply_markup=ui.markup([[ui.button("Проверить Wiki", "ps:wiki")]]))
+        elif parts[1] == "boards":
             await boards(query.message, int(parts[2]))
         elif parts[1] == "board":
             await show(query.message, user, int(parts[2]))
+        elif parts[1] == "recordings":
+            await recordings(query.message, int(parts[2]), int(parts[3]))
         elif parts[1] == "source":
             source = await summary.sources(int(parts[2]))
             pages = ui.pages(source["text"], 3300)

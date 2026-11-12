@@ -67,6 +67,15 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         finally:
             bot.job_lock.release()
 
+    async def test_attached_audio_goes_directly_to_transcription_without_a_mode_question(self):
+        self.message.audio = SimpleNamespace()
+        await bot.media_handler(self.message, self.telegram)
+        material = store.recent_materials(101)[0]
+        self.assertEqual(material['kind'], 'meeting')
+        self.assertEqual(jobs.get(material['id'], 101)['state'], 'queued')
+        self.assertNotIn('голосовое поручение', self.message.answer.await_args.args[0])
+        self.telegram.get_file.assert_not_awaited()
+
     async def test_expired_callback_does_not_lose_accepted_recording(self):
         await bot.media_handler(self.message,self.telegram)
         callback=self.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[1][0].callback_data

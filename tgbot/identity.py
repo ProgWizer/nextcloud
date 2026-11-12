@@ -257,7 +257,7 @@ def credentials():
 
 async def request_json(method, url, *, credentials=None, data=None, expected=(200,)):
     headers = {"OCS-APIRequest": "true", "Accept": "application/json", "User-Agent": "Meeting Bot personal connection"}
-    auth = aiohttp.BasicAuth(credentials.login, credentials.password) if credentials else None
+    auth = aiohttp.BasicAuth(credentials.login, credentials.password, encoding="utf-8") if credentials else None
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35, connect=10), auth=auth) as session:
         async with session.request(method, url, data=data, headers=headers, allow_redirects=False,
                                    **tls_options(personal=True, url=url)) as response:
@@ -308,6 +308,37 @@ async def revoke(credential):
                                credentials=credential)
     if not isinstance(value, dict) or value.get("ocs", {}).get("meta", {}).get("statuscode") not in (100, 200):
         raise IdentityError("Nextcloud не подтвердил отзыв ключа приложения.")
+
+
+async def password_login(user, login, password):
+    server = server_url()
+    try:
+        response = await request_json("GET", server + "/ocs/v2.php/core/getapppassword?format=json",
+                                      credentials=Credentials(server, "", login, password))
+    except IdentityError:
+        raise IdentityError("Nextcloud не принял логин и пароль. Проверьте их. "
+                            "Если включена двухфакторная защита, войдите через браузер в /account.") from None
+    ocs = response.get("ocs", {}) if isinstance(response, dict) else {}
+    meta, data = ocs.get("meta", {}), ocs.get("data", {})
+    key = data.get("apppassword") if isinstance(data, dict) else None
+    if meta.get("statuscode") not in (100, 200) or not isinstance(key, str) or not key or key == password:
+        raise IdentityError("Nextcloud не выдал ключ приложения. Попробуйте вход через браузер в /account.")
+
+    credential = Credentials(server, "", login, key)
+    try:
+        uid, name = await verify_account(credential)
+        with store._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            restored = _save_binding(db, user, uid, name, {"server": server, "login": login, "password": key})
+            db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
+                          WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
+    except (Exception, asyncio.CancelledError):
+        try:
+            await revoke(credential)
+        except Exception:
+            pass
+        raise
+    return name, uid, restored
 
 
 async def start_flow(user, chat):
@@ -404,26 +435,31 @@ async def confirm_flow(ident, user):
     uid, name = await verify_account(credential)
     if uid != job["uid"]:
         raise IdentityError("Аккаунт изменился. Подключение остановлено.")
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        changed = db.execute("""UPDATE identity_flows SET state='done',credential_secret=NULL,poll_secret=NULL
+                                WHERE id=? AND telegram_id=? AND state='preview' AND created_at>=?""",
+                             (ident, user, int(time.time()) - 1200))
+        if changed.rowcount != 1:
+            raise IdentityError("Подтверждение уже использовано.")
+        return _save_binding(db, user, uid, name, value)
+
+
+def _save_binding(db, user, uid, name, value):
+    from identity_archive import restore
+
+    old = db.execute("SELECT uid,server,revision FROM identities WHERE telegram_id=?", (user,)).fetchone()
+    if old and (old["uid"] != uid or old["server"] != value["server"]):
+        raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
     encrypted = seal(user, "binding", value | {"uid": uid})
     try:
-        with store._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT * FROM identities WHERE telegram_id=?", (user,)).fetchone()
-            if old and (old["uid"] != uid or old["server"] != value["server"]):
-                raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
-            changed = db.execute("""UPDATE identity_flows SET state='done',credential_secret=NULL,poll_secret=NULL
-                                    WHERE id=? AND telegram_id=? AND state='preview' AND created_at>=?""",
-                                 (ident, user, int(time.time()) - 1200))
-            if changed.rowcount != 1:
-                raise IdentityError("Подтверждение уже использовано.")
-            from identity_archive import restore
-            restored = restore(db, user, value["server"], uid)
-            revision = next_revision(db, user, old["revision"] if old else 0)
-            db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision)
-                          VALUES(?,?,?,?,?,'active',?,?) ON CONFLICT(telegram_id) DO UPDATE SET
-                          display_name=excluded.display_name,secret=excluded.secret,status='active',
-                          revision=excluded.revision,updated_at=excluded.updated_at""",
-                       (user, value["server"], uid, name, encrypted, int(time.time()), revision))
+        restored = restore(db, user, value["server"], uid)
+        revision = next_revision(db, user, old["revision"] if old else 0)
+        db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision)
+                      VALUES(?,?,?,?,?,'active',?,?) ON CONFLICT(telegram_id) DO UPDATE SET
+                      display_name=excluded.display_name,secret=excluded.secret,status='active',
+                      revision=excluded.revision,updated_at=excluded.updated_at""",
+                   (user, value["server"], uid, name, encrypted, int(time.time()), revision))
     except sqlite3.IntegrityError as exc:
         raise IdentityError("Этот аккаунт уже связан с другим Telegram-пользователем.") from exc
     return restored

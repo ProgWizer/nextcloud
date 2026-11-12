@@ -265,11 +265,12 @@ async def confirm(query, claimed, token):
 
 
 async def confirm_import(query, claimed, token):
+    from miniapp_tools import running_in_cabinet
     user = query.from_user.id
     try:
         if not history_ui.allowed(query.message, user):
             raise ValueError('Импорт доступен только в личном чате владельца.')
-        job = await imports.enqueue(user, query.message.chat.id, claimed, token)
+        job = await imports.enqueue(user, query.message.chat.id, claimed, token, cabinet=running_in_cabinet.get())
     except ValueError as exc:
         store.finish_object_action(token, 'cancelled')
         await query.message.answer(str(exc), parse_mode=None, reply_markup=ui.markup(navigation()))

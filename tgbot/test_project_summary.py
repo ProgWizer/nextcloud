@@ -168,6 +168,9 @@ class SummaryTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first["page_id"], first["card_id"]), (second["page_id"], second["card_id"]))
         self.assertEqual(len(self.posts()), 2)
         self.assertTrue(any("/files/second/" in path for _, path in self.calls))
+        with store._connect() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT user_id FROM project_recording_pages")},
+                             {101, 202})
 
     async def test_manual_additions_preserved_in_both_objects(self):
         saved = await self.publish()

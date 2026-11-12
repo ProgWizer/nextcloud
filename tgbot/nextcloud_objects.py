@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -163,7 +164,12 @@ async def list_stacks(board_id: int) -> list[dict]:
     result = await _json("GET", f"{DECK_PATH}/boards/{int(board_id)}/stacks")
     if not isinstance(result, list):
         raise NextcloudError("Не удалось получить колонки Deck")
-    return [stack for stack in result if isinstance(stack, dict) and not stack.get("deletedAt")]
+    stacks = [stack for stack in result if isinstance(stack, dict) and not stack.get("deletedAt")]
+    from task_metadata_store import hydrate
+    cards = [card for stack in stacks for card in (stack.get('cards') or []) if isinstance(card, dict)]
+    restored = {id(card): updated for card, updated in zip(cards, hydrate(cards))}
+    return [{**stack, 'cards': [restored.get(id(card), card) for card in stack['cards']]}
+            if isinstance(stack.get('cards'), list) else stack for stack in stacks]
 
 
 async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *, task_metadata=None) -> dict:
@@ -171,10 +177,8 @@ async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *
     card_id = int(card["id"])
     if card.get("stackId") is not None and int(card["stackId"]) != int(stack_id):
         raise NextcloudError("Карточка перемещена. Откройте её в актуальной колонке.")
-    owner = card.get('owner')
-    if isinstance(owner, dict):
-        owner = owner.get('uid') or owner.get('primaryKey')
     import task_schema
+    from task_metadata_store import detach, hydrate, remember
     description = str(changes.get("description", card.get("description") or ""))
     if "description" in changes:
         description = task_schema.replace_body(card.get("description") or "", description)
@@ -193,6 +197,25 @@ async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *
         from task_control import rebase_legacy_content_hash
         rebase_legacy_content_hash(card, meta)
         description = task_schema.render(description, {**card, **changes}, meta)
+    plain, managed = detach(description)
+    previous_plain, previous_managed = detach(card.get('description') or '')
+    same_text = plain == previous_plain and managed != previous_managed
+    fields = _deck_card_fields(card, changes, plain)
+    if not same_text:
+        remember(card_id, plain, managed)
+    result = await _json(
+        "PUT", f"{DECK_PATH}/boards/{int(board_id)}/stacks/{int(stack_id)}/cards/{card_id}",
+        json_data=fields,
+    )
+    if same_text:
+        remember(card_id, plain, managed, expected=previous_managed)
+    return hydrate([result if isinstance(result, dict) else {**card, **fields}])[0]
+
+
+def _deck_card_fields(card, changes, description):
+    owner = card.get('owner')
+    if isinstance(owner, dict):
+        owner = owner.get('uid') or owner.get('primaryKey')
     fields = {
         "title": str(changes.get("title", card.get("title") or "")).strip(),
         "description": description,
@@ -205,11 +228,35 @@ async def update_card(board_id: int, stack_id: int, card: dict, changes: dict, *
     }
     if not fields["title"] or len(fields["title"]) > 255:
         raise ValueError("Название карточки должно содержать от 1 до 255 символов")
-    result = await _json(
-        "PUT", f"{DECK_PATH}/boards/{int(board_id)}/stacks/{int(stack_id)}/cards/{card_id}",
-        json_data=fields,
-    )
-    return result if isinstance(result, dict) else {**card, **fields}
+    return fields
+
+
+async def clean_legacy_task_description(board_id, stack_id, card_id, expected_description):
+    """Remove only the encoded comments from a known legacy card."""
+    return await _rewrite_deck_description(board_id, stack_id, card_id, expected_description, lambda text: text)
+
+
+async def refresh_task_source_labels(board_id, stack_id, card_id, expected_description):
+    from task_schema import refresh_source_labels
+    return await _rewrite_deck_description(board_id, stack_id, card_id, expected_description, refresh_source_labels)
+
+
+async def _rewrite_deck_description(board_id, stack_id, card_id, expected_description, transform):
+    from task_metadata_store import detach, hydrate, remember
+    path = f"{DECK_PATH}/boards/{int(board_id)}/stacks/{int(stack_id)}/cards/{int(card_id)}"
+    card = await _json('GET', path)
+    if (not isinstance(card, dict) or card.get('id') != card_id or card.get('stackId') != stack_id
+            or card.get('description') != expected_description):
+        raise NextcloudError('Карточка изменилась. Откройте её заново.')
+    plain, managed = detach(transform(hydrate([card])[0].get('description') or ''))
+    if managed is None or plain == expected_description:
+        return False
+    remember(card_id, plain, managed)
+    await _json('PUT', path, json_data=_deck_card_fields(card, {}, plain))
+    result = await _json('GET', path)
+    if not isinstance(result, dict) or result.get('description') != plain:
+        raise NextcloudError('Deck не подтвердил сохранение описания карточки.')
+    return True
 
 
 async def get_card(board_id: int, stack_id: int, card_id: int) -> dict:
@@ -218,7 +265,8 @@ async def get_card(board_id: int, stack_id: int, card_id: int) -> dict:
     )
     if not isinstance(result, dict):
         raise NextcloudError("Не удалось получить карточку Deck")
-    return result
+    from task_metadata_store import hydrate
+    return hydrate([result])[0]
 
 
 async def create_stack(board_id: int, title: str) -> dict:
@@ -473,6 +521,9 @@ async def create_card(item: dict) -> str:
         if item.get("source_kind") == "text" or source_name.startswith("Текстовая задача ")
         else f"Источник: запись встречи «{source_name}»."
     )
+    if item.get('source_kind') == 'voice' and item.get('source_received_at') is not None:
+        from display_dates import moment
+        source_line = 'Источник: голосовое сообщение от ' + moment(item['source_received_at']) + '.'
     source_links = await resolve_source_links(item)
     description = "\n\n".join(filter(None, [
         str(payload.get("description") or "").strip(),
@@ -494,17 +545,23 @@ async def create_card(item: dict) -> str:
                   "name": str(payload.get("assignee_name") or payload["assignee_uid"])}]
                 if payload.get("assignee_uid") else [])
     description = task_schema.render(description, {"title": title, "duedate": due}, meta, assigned=assigned)
+    from task_metadata_store import detach, remember
+    plain, managed = detach(description)
     result = await _json("POST", f"{DECK_PATH}/boards/{board_id}/stacks/{stack_id}/cards", json_data={
         "title": title,
         "type": "plain",
         "order": 999,
-        "description": description,
+        "description": plain,
         "duedate": due,
     })
     if not isinstance(result, dict) or not result.get("id"):
         raise NextcloudError("Deck не вернул ID созданной карточки; проверьте доску вручную")
     card_id = int(result["id"])
     link = _public_url(f"/apps/deck/#/board/{board_id}/card/{card_id}")
+    try:
+        remember(card_id, plain, managed)
+    except Exception as exc:
+        raise PartialPublishError("Карточка создана. Сохранение полей не подтвердилось.", link) from exc
     assignee_uid = payload.get("assignee_uid")
     if assignee_uid:
         try:
@@ -648,7 +705,16 @@ async def _file_browser_link(folder: str, filename: str) -> str | None:
         return None
     if not await source_folder_access(folder):
         raise NextcloudError('Файл сохранён, но доступ владельцу Nextcloud не подтверждён. Обратитесь к администратору.')
-    return _public_url(f"/apps/files/files/{file_id}?openfile=true")
+    return file_browser_url(file_id)
+
+
+def file_browser_url(file_id: str) -> str:
+    """Let Nextcloud resolve the file's folder in the current reader's account."""
+    return _public_url(f"/f/{file_id}")
+
+
+def canonical_file_link(url: str) -> str:
+    return re.sub(r"/apps/files/files/([0-9]+)\?openfile=true$", r"/f/\1", url)
 
 
 async def source_folder_access(folder: str) -> bool:
@@ -896,6 +962,7 @@ async def create_event(item: dict) -> str:
     required_prefix = f"/remote.php/dav/calendars/{quote(user, safe='')}/"
     if not calendar_path.startswith(required_prefix) or not calendar_path.endswith("/"):
         raise NextcloudError("Выбран некорректный календарь")
+    link = calendar_event_link(item)
     uid = f"meeting-{item['id']}@nextcloud"
     event_path = calendar_path + quote(f"meeting-{item['id']}.ics", safe="")
     description = "\n".join(filter(None, [
@@ -932,7 +999,18 @@ async def create_event(item: dict) -> str:
     await _request("PUT", event_path, data=data,
                    extra_headers={"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"},
                    expected=(201, 204))
-    return _public_url("/apps/calendar/") + f" (UID: {uid})"
+    return link
+
+
+def calendar_event_link(item: dict) -> str:
+    from zoneinfo import ZoneInfo
+    payload = item['payload']
+    timezone_name = os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')
+    start = parse_event_time(payload.get('start') or '', timezone_name=timezone_name).astimezone(ZoneInfo(timezone_name))
+    prefix = urlparse(_public_url('/')).path.rstrip('/')
+    path = prefix + payload['calendar_url'] + quote(f"meeting-{item['id']}.ics", safe='')
+    target = quote(base64.b64encode(path.encode()).decode(), safe='=')
+    return _public_url(f'/apps/calendar/timeGridDay/{start.date()}/edit/popover/{target}/{int(start.timestamp())}')
 
 
 def _calendar_meeting_title(title: str) -> str:

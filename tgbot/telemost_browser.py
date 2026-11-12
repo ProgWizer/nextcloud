@@ -84,7 +84,7 @@ def record_in_context(context, url, run, limit, max_bytes, audio):
     from telemost_audio import recover
     def state(phase):
         write_json(run / "status.json", {"phase": phase, "updated_at": int(time.time()),
-                                         "capture": "local_audio"})
+                                         "capture": audio.mode})
     def cancelled():
         return (run / "stop.json").is_file()
     def wait(page, condition, seconds, error):
@@ -156,19 +156,25 @@ def record_in_context(context, url, run, limit, max_bytes, audio):
     partial = reason in {"duration_limit","connection_lost","connection_gap"}
     result = recover(run,max_bytes,reason,partial=partial)
     if result is None:
-        raise CaptureError("local_audio_unavailable")
+        raise CaptureError("local_screen_unavailable" if audio.display else "local_audio_unavailable")
     return result
+
+
+def launch_screen_browser(playwright, environment):
+    from telemost_audio import SCREEN_SIZE
+    return playwright.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
+        args=["--use-fake-device-for-media-stream", "--kiosk", "--window-position=0,0",
+              "--window-size=" + SCREEN_SIZE.replace('x', ',')], env=environment)
 
 
 def capture(url, run, limit, max_bytes=MAX_BYTES):
     from playwright.sync_api import sync_playwright
-    from telemost_audio import AudioCapture, recover
+    from telemost_audio import AudioCapture, isolated_display, recover
     try:
-        with AudioCapture(run,max_bytes) as audio, sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="chrome",headless=False,chromium_sandbox=True,
-                args=["--use-fake-device-for-media-stream"],env=audio.environment)
+        with isolated_display() as display, AudioCapture(run,max_bytes,display=display) as audio, sync_playwright() as pw:
+            browser = launch_screen_browser(pw, audio.environment)
             try:
-                context = browser.new_context(locale="ru-RU",accept_downloads=False)
+                context = browser.new_context(locale="ru-RU",accept_downloads=False,no_viewport=True)
                 context.grant_permissions(["microphone","camera"],origin=ORIGIN)
                 return record_in_context(context,url,run,limit,max_bytes,audio)
             finally:

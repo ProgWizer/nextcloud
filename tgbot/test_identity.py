@@ -307,7 +307,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             auth.disconnect(101, auth.binding(101)["revision"])
             await dispatch()
             self.assertEqual(len(calls), 2)
-            self.assertIn("материалы не открываются", session.calls[-1].text)
+            self.assertIn("подключите личный Nextcloud", session.calls[-1].text)
+            self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:account")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=auth.IdentityError("HTTP 401"))):
             await dispatch(202)
             self.assertEqual(len(calls), 2)
@@ -347,7 +348,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                                              message=message, data=button))
             await dispatcher.feed_update(bot, update)
         await send(text="/account")
-        self.assertIn("Вход выполняется в браузере", session.calls[-1].text)
+        self.assertIn("Вход откроется на странице Nextcloud", session.calls[-1].text)
+        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:start")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=[
             {"poll": {"endpoint": "https://cloud.example/poll", "token": "synthetic-poll-token"},
              "login": "https://cloud.example/login"},

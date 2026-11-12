@@ -22,6 +22,7 @@ import personal_tasks as tasks
 import personal_task_ui as ui
 import task_control as control
 import task_schema as schema
+import task_metadata_store as metadata_store
 from test_phone_flow import SyntheticSession
 import workflow_store as store
 
@@ -149,14 +150,17 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
         self.boards = [{"id": 1, "title": "Проект", "permissions": {"PERMISSION_EDIT": True}}]
         self.board_mock = self.enterContext(patch.object(nc, "list_boards", new=AsyncMock(side_effect=lambda **kwargs: copy.deepcopy(self.boards))))
         self.stack_mock = self.enterContext(patch.object(nc, "list_stacks", new=AsyncMock(side_effect=lambda board: [
-            {"id": 2, "title": "В работе", "cards": copy.deepcopy(list(self.cards.values()))}])))
+            {"id": 2, "title": "В работе", "cards": metadata_store.hydrate(copy.deepcopy(list(self.cards.values())))}])))
         self.get_mock = self.enterContext(patch.object(nc, "get_card", new=AsyncMock(side_effect=self.get)))
         self.enterContext(patch.object(nc, "list_board_users", new=AsyncMock(return_value=[
             {"uid": v, "displayname": "Same"} for v in self.identities.values()])))
         self.put_mock = self.enterContext(patch.object(nc, "_json", new=AsyncMock(side_effect=self.write)))
 
     async def get(self, board, stack, ident):
-        return copy.deepcopy(self.cards[ident])
+        return metadata_store.hydrate([copy.deepcopy(self.cards[ident])])[0]
+
+    def saved_state(self):
+        return control.state(metadata_store.hydrate([self.cards[1]])[0])
 
     async def write(self, method, path, **kwargs):
         self.assertEqual(method, "PUT")
@@ -225,10 +229,11 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
         await self.confirm(submit, 101)
         await self.confirm(submit, 101)
         self.assertEqual(self.put_mock.await_count, 1)
-        self.assertEqual(control.state(self.cards[1]), "review")
+        self.assertNotIn(schema.START, self.cards[1]['description'])
+        self.assertEqual(self.saved_state(), "review")
         accept = await self.stage("approve", 202)
         await self.confirm(accept, 202)
-        self.assertEqual(control.state(self.cards[1]), "accepted")
+        self.assertEqual(self.saved_state(), "accepted")
         for key in ("owner", "order", "assignedUsers", "stackId"):
             self.assertEqual(self.cards[1][key], original[key])
         self.assertEqual(self.cards[1]["duedate"], "2026-10-20T09:00:00+00:00")
@@ -241,7 +246,7 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
         first, second = await self.stage("approve", 202), await self.stage("approve", 303)
         await asyncio.gather(self.confirm(first, 202), self.confirm(second, 303))
         self.put_mock.assert_awaited_once()
-        self.assertEqual(control.state(self.cards[1]), "accepted")
+        self.assertEqual(self.saved_state(), "accepted")
         with store._connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM task_control_history").fetchone()[0], 1)
 
@@ -354,9 +359,9 @@ class PersonalTasksTests(unittest.IsolatedAsyncioTestCase):
             await send(202, button="p:act:reject:1:2:1")
             await send(202, text="Добавьте подтверждающую ссылку")
             confirmation = session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
-            self.assertEqual(control.state(self.cards[1]), "review")
+            self.assertEqual(self.saved_state(), "review")
             await send(202, button=confirmation)
-            self.assertEqual(control.state(self.cards[1]), "rejected")
+            self.assertEqual(self.saved_state(), "rejected")
             await send(101, button="p:range")
             await send(101, text="2026-10-20 2026-10-20")
             self.assertEqual(tasks.filters(101)["period"], "custom")

@@ -119,11 +119,12 @@ class TranscriptionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'checksum'):
                 check_models(self.root, verify_hashes=True)
 
-    def test_transcript_names_gigaam_without_invented_language_confidence(self):
+    def test_transcript_omits_internal_model_metadata(self):
         output = self.root/'transcript.md'
         bot.write_transcript('synthetic.wav', [self.segment], None, output)
         text = output.read_text(encoding='utf-8')
-        self.assertIn('GigaAM v3 E2E RNNT', text)
+        self.assertNotIn('GigaAM', text)
+        self.assertNotIn('Модель:', text)
         self.assertIn('00:00:00.100–00:00:00.800', text)
         self.assertNotIn('Уверенность определения языка', text)
         self.assertNotIn('принудительно', text)

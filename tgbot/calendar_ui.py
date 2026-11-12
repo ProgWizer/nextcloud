@@ -100,14 +100,16 @@ async def show(message, user, mode="agenda", page=0):
 
 
 async def entry(message, user, mode, args=""):
-    calendars.clear_input(user)
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        calendars.clear_input(user)
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     first = today(user)
     changes = {"view_mode": mode, "view_first": first.isoformat(), "view_last": first.isoformat()}
     parts = args.split()

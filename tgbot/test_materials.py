@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -155,7 +156,8 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         store.initialize()
         bot.job_lock=asyncio.Lock()
-        self.message=SimpleNamespace(from_user=SimpleNamespace(id=101),chat=SimpleNamespace(id=101),message_id=1,
+        self.message=SimpleNamespace(from_user=SimpleNamespace(id=101),chat=SimpleNamespace(id=101,type='private'),message_id=1,
+                                     date=datetime.now(timezone.utc),
                                      text='Подготовить баннер',answer=AsyncMock())
 
     async def test_selected_card_is_created_locally_without_asr_or_cloud(self):
@@ -190,6 +192,57 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{'OPENAI_API_KEY':'synthetic-not-a-key'}),patch('bot.create_meeting_draft',new=AsyncMock()) as cloud:
             await bot.approve_gpt_handler(query)
         cloud.assert_not_awaited()
+
+    async def test_cabinet_blocks_previously_issued_cloud_confirmation(self):
+        ident = store.create_material(101, 'Тест', 'meeting')
+        store.update_material(ident, 101, status='passed', checked_text='Текст', policy_hash='p')
+        version = store.generation_version(store.get_material(ident, 101))
+        query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
+                                data=f'gpt:{ident}:{version}', answer=AsyncMock())
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture', 'MINIAPP_PUBLIC_URL': 'https://cabinet.example/miniapp/'}), \
+             patch('bot.create_meeting_draft', new=AsyncMock()) as cloud:
+            await bot.approve_gpt_handler(query)
+        cloud.assert_not_awaited()
+        self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
+        self.assertIn('локально в кабинете', query.answer.await_args.args[0])
+
+    async def test_paused_cabinet_keeps_protocol_generation_local_in_chat(self):
+        ident = store.create_material(101, 'Тестовая встреча', 'meeting')
+        store.update_material(ident, 101, status='passed', checked_text='Проверенный текст', policy_hash='fixture')
+        item = store.get_material(ident, 101)
+        version = store.generation_version(item)
+        query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
+                                data=f'gpt:{ident}:{version}', answer=AsyncMock())
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture', 'MINIAPP_PAUSED': 'true',
+                                     'MINIAPP_PUBLIC_URL': 'https://cabinet.example/miniapp/'}), \
+             patch('bot.create_meeting_draft', new=AsyncMock()) as cloud:
+            self.assertIsNone(ui.cabinet_keyboard())
+            await bot.approve_gpt_handler(query)
+            cloud.assert_not_awaited()
+            self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
+            buttons = ui.material_buttons(item, details=True).inline_keyboard
+            self.assertIn(f'm:protocol:{ident}', {b.callback_data for row in buttons for b in row})
+            self.message.edit_text = AsyncMock()
+            query.data = f'm:protocol:{ident}'
+            await ui.navigation_callback(query)
+            first = store.get_material(ident, 101)
+            self.assertTrue(first['generation_nonce'].startswith('local:queued:'))
+            await ui.navigation_callback(query)
+            self.assertEqual(store.get_material(ident, 101)['generation_nonce'], first['generation_nonce'])
+            import local_protocol
+            local_protocol.complete(local_protocol.claim(), 'Решения встречи')
+            query.data = f'm:protocol-status:{ident}'
+            await ui.navigation_callback(query)
+            self.assertEqual(self.message.edit_text.await_args.args[0], 'Протокол готов.')
+            cloud.assert_not_awaited()
+
+    async def test_pause_resets_global_and_personal_telegram_menu(self):
+        client = SimpleNamespace(set_chat_menu_button=AsyncMock())
+        with patch.dict(os.environ, {'MINIAPP_PAUSED': '1'}):
+            await bot.configure_chat_menu(client, '', {202, 101})
+        calls = client.set_chat_menu_button.await_args_list
+        self.assertEqual([call.kwargs['chat_id'] for call in calls], [None, 101, 202])
+        self.assertEqual([call.kwargs['menu_button'].type for call in calls], ['commands'] * 3)
 
     async def test_approved_generation_saves_result_and_double_click_does_not_resend(self):
         ident = store.create_material(101,'Тест','meeting')
@@ -250,7 +303,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture','OPENAI_EGRESS_PROXY_FILE':'/private/proxy.json'}), \
              patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
             self.assertIn('Подготовить протокол заново',
-                          [button.text for row in ui.material_buttons(material).inline_keyboard for button in row])
+                          [button.text for row in ui.material_buttons(material, details=True).inline_keyboard for button in row])
             await bot.approve_gpt_handler(query)
             cloud.assert_not_awaited()
             retry_version = store.generation_version(material)
@@ -273,6 +326,13 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         await ui.navigation_callback(query)
         self.message.edit_text.assert_not_awaited()
         self.message.answer.assert_awaited_once()
+        self.assertIn('Синтетическая расшифровка', self.message.answer.await_args.args[0])
+        self.message.answer.reset_mock()
+        self.message.chat = SimpleNamespace(id=-50,type='group')
+        query.data = f'm:view:{ident}:raw:0'
+        await ui.navigation_callback(query)
+        self.message.answer.assert_not_awaited()
+        self.assertTrue(query.answer.await_args.kwargs['show_alert'])
 
     async def test_unconfirmed_edit_blocks_publication(self):
         ident = store.save_draft(101,'Сообщение','Баннер',draft_from_text('Баннер'),source_kind='text')

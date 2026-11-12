@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -56,6 +57,91 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
         unlabelled = draft_from_text('Анна обсуждала маркетинг 15 октября.')['tasks'][0]
         self.assertIsNone(unlabelled['assignee'])
         self.assertIsNone(unlabelled['due_date'])
+
+    async def test_inline_fields_and_plain_hour_are_preserved(self):
+        reference = datetime(2026, 11, 9, 10, tzinfo=timezone.utc)
+        text = 'Подготовить тестовый отчёт срок 10.11.2026 исполнитель минион доска qwe'
+        task = draft_from_text(text, reference=reference)['tasks'][0]
+        self.assertEqual((task['due_date'], task['assignee'], task['board']), ('2026-11-10', 'минион', 'qwe'))
+        users = [{'uid': 'minion', 'displayname': 'minion'}]
+        self.assertEqual(review._board_person(users, task['assignee'])['uid'], 'minion')
+        for deadline, expected in [('до 11', '2026-11-09T11:00:00+03:00'),
+                                   ('до 11 21 декабря', '2026-12-21T11:00:00+03:00'),
+                                   ('до 11:00 вечера 21 декабря', '2026-12-21T23:00:00+03:00')]:
+            with self.subTest(deadline=deadline):
+                task = draft_from_text('Сдать сайт ' + deadline, reference=reference)['tasks'][0]
+                self.assertEqual(task['due_date'], expected)
+        self.assertIsNone(draft_from_text('Пригласить до 11 человек', reference=reference)['tasks'][0]['due_date'])
+
+    async def test_unresolved_assignee_can_be_kept_without_board_account(self):
+        item = self.task('Сдать сайт; исполнитель: Саша')
+        store.change_payload(item['id'], 101, {'board_id': 1, 'stack_id': 2})
+        query = self.query(f'r:publish:{item["id"]}')
+        with patch.object(nc, 'list_board_users', new=AsyncMock(return_value=[])):
+            await review.publish_callback(query)
+        keyboard = query.message.answer.await_args.kwargs['reply_markup']
+        keep = next(button for row in keyboard.inline_keyboard for button in row if button.text == 'Имя в описании')
+        await review.user_callback(self.query(keep.callback_data))
+        chosen = store.get_item(item['id'], 101)
+        self.assertEqual(chosen['payload']['assignee_custom'], 'Саша')
+        self.assertTrue(chosen['payload']['assignee_resolved'])
+        self.assertIsNone(chosen['payload']['assignee_uid'])
+
+    async def test_spoken_fields_are_prefilled_and_checked_against_deck(self):
+        text = ('Подготовить график до двенадцатого ноября 2026 года в пятнадцать часов. '
+                'Ответственная Анна. Проект «Поставки». Колонка «На неделе». '
+                'Контролирующий Пётр Сидоров. Ожидаемый результат График согласован.')
+        item = self.task(text)
+        self.assertEqual(item['payload']['title'], 'Подготовить график')
+        self.assertEqual(item['payload']['due_date'], '2026-11-12T15:00:00+03:00')
+        self.assertEqual(item['payload']['task_result'], 'График согласован')
+        with patch.object(nc, 'list_boards', new=AsyncMock(return_value=[{'id': 8, 'title': 'Поставки'}])), \
+             patch.object(nc, 'list_stacks', new=AsyncMock(return_value=[{'id': 9, 'title': 'На неделе'}])), \
+             patch.object(nc, 'list_board_users', new=AsyncMock(return_value=[
+                 {'uid': 'worker', 'displayname': 'Анна Иванова'}, {'uid': 'checker', 'displayname': 'Петр Сидоров'}])):
+            payload = (await review._resolve_assignee(item, 101))['payload']
+        self.assertEqual((payload['board_id'], payload['stack_id'], payload['assignee_uid']), (8, 9, 'worker'))
+        self.assertEqual(payload['controllers'][0]['uid'], 'checker')
+        self.assertTrue(payload['controllers_confirmed'])
+
+    async def test_two_spoken_deadlines_require_review(self):
+        text = 'Подготовить график до 12 ноября 2026. Или до 13 ноября 2026.'
+        payload = self.task(text)['payload']
+        self.assertIsNone(payload['due_date'])
+        self.assertIn('разные сроки', payload['due_date_error'])
+
+    async def test_dictated_backlog_selects_the_matching_column_on_the_requested_board(self):
+        text = 'На доске бот-тест нужно сделать задачу, которая будет лежать в бэклоге.'
+        item = self.task(text)
+        self.assertEqual((item['payload']['board'], item['payload']['stack']), ('бот-тест', 'Бэклог'))
+        with patch.object(nc, 'list_boards', new=AsyncMock(return_value=[{'id': 22, 'title': 'qwe'}, {'id': 23, 'title': 'БотТест'}])), \
+             patch.object(nc, 'list_stacks', new=AsyncMock(return_value=[{'id': 103, 'title': 'Сделать'}, {'id': 104, 'title': 'бэклог'}])) as stacks:
+            resolved = await review._resolve_assignee(item, 101)
+        stacks.assert_awaited_once_with(23)
+        self.assertEqual((resolved['payload']['board_id'], resolved['payload']['stack_id']), (23, 104))
+        another = self.task(text)
+        with patch.object(nc, 'list_boards', new=AsyncMock(return_value=[{'id': 22, 'title': 'qwe'}])), \
+             patch.object(nc, 'list_stacks', new=AsyncMock()) as stacks:
+            resolved = await review._resolve_assignee(another, 101)
+        stacks.assert_not_awaited()
+        self.assertIsNone(resolved['payload']['board_id'])
+
+    async def test_older_voice_draft_recovers_clear_fields_and_keeps_manual_choice(self):
+        text = ('Подготовить график. Исполнитель этой задачи Анна Иванова. '
+                'Срок выполнения: 12 ноября 2026 г. Ответственный Пётр.')
+        old = {'tasks': [{'title': 'График', 'description': text, 'draft_origin': 'local'}]}
+        draft = store.save_draft(101, 'Голосовое поручение', text, old, source_kind='voice')
+        item = store.list_items(draft, 101)[0]
+        payload = (await review._resolve_assignee(item, 101))['payload']
+        self.assertEqual(payload['assignee'], 'Анна Иванова')
+        self.assertEqual(payload['due_date'], '2026-11-12')
+        self.assertFalse(payload['assignee_resolved'])
+        draft = store.save_draft(101, 'Голосовое поручение', text, old, source_kind='voice')
+        item = store.list_items(draft, 101)[0]
+        store.change_payload(item['id'], 101, {'due_date': None, 'assignee_name': None, 'assignee_resolved': True})
+        payload = (await review._resolve_assignee(store.get_item(item['id'], 101), 101))['payload']
+        self.assertIsNone(payload['due_date'])
+        self.assertNotIn('assignee', payload)
 
     async def test_bad_or_conflicting_explicit_date_requires_resolution(self):
         for text in ['Баннер; срок: 31.02.2026', 'Баннер; срок: 2026-10-15; срок: 2026-10-20', 'Баннер; срок:']:

@@ -85,17 +85,21 @@ class SegmentRecoveryTests(unittest.TestCase):
 class ParallelChromeAudioTests(unittest.TestCase):
     def test_local_capture_starts_and_stops_without_any_provider_recording_controls(self):
         from playwright.sync_api import sync_playwright
-        html = """<!doctype html><meta charset="utf-8"><input aria-label="Имя"><button>Включить микрофон</button>
+        from telemost_audio import isolated_display
+        from telemost_browser import launch_screen_browser
+        html = """<!doctype html><meta charset="utf-8"><style>html,body{height:100%;margin:0}</style>
+          <input aria-label="Имя"><button>Включить микрофон</button>
           <button>Включить камеру</button>
           <button onclick="document.body.innerHTML='<button>Выйти из встречи</button><button aria-label=Участники>2</button>';
+          document.body.style.background='linear-gradient(90deg, red 50%, blue 50%)';
           window.ac=new AudioContext();let o=ac.createOscillator();o.frequency.value=740;
           o.connect(ac.destination);o.start();">Подключиться</button>"""
-        with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
+        with tempfile.TemporaryDirectory() as folder, isolated_display() as display, sync_playwright() as pw:
             run=Path(folder)/uuid.uuid4().hex;run.mkdir()
-            with AudioCapture(run,10*1024*1024) as audio:
-                browser=pw.chromium.launch(channel="chrome",headless=False,chromium_sandbox=True,env=audio.environment)
+            with AudioCapture(run,10*1024*1024,display=display) as audio:
+                browser=launch_screen_browser(pw, audio.environment)
                 try:
-                    context=browser.new_context(locale="ru-RU",accept_downloads=False)
+                    context=browser.new_context(locale="ru-RU",accept_downloads=False,no_viewport=True)
                     context.route("https://telemost.yandex.ru/**",
                                   lambda route:route.fulfill(status=200,content_type="text/html",body=html))
                     cancelled=threading.Event()
@@ -114,11 +118,22 @@ class ParallelChromeAudioTests(unittest.TestCase):
                                                  run,25,10*1024*1024,audio)
                     finally:
                         cancelled.set();stopper.join(timeout=5)
-                    self.assertEqual(result["capture"],"local_audio")
+                    self.assertEqual(result["capture"],"local_screen")
                     self.assertEqual(result["reason"],"user_stop")
                     self.assertFalse(result["partial"])
-                    self.assertGreater(duration(run/RECORDING),1)
-                    self.assertGreater((run/RECORDING).stat().st_size,1000)
+                    path = run / RECORDING
+                    self.assertGreater(duration(path, video=True), 1)
+                    frame = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", "2", "-i", str(path),
+                        "-an", "-vf", "scale=8:4", "-frames:v", "1", "-threads", "1", "-f", "rawvideo",
+                        "-pix_fmt", "rgb24", "-"], timeout=15)
+                    self.assertEqual(len(frame), 8*4*3)
+                    for row in (1, 2, 3):
+                        left = frame[(row*8)*3:(row*8)*3+3]
+                        right = frame[(row*8+7)*3:(row*8+8)*3]
+                        self.assertGreater(left[0], 170)
+                        self.assertLess(left[2], 80)
+                        self.assertGreater(right[2], 170, list(frame))
+                        self.assertLess(right[0], 80)
                 finally:
                     browser.close()
 
@@ -135,19 +150,22 @@ class ParallelChromeAudioTests(unittest.TestCase):
             self.assertFalse(result["partial"])
 
     def test_six_chrome_sessions_have_separate_audio_and_recoverable_files(self):
+        from contextlib import ExitStack
         from playwright.sync_api import sync_playwright
+        from telemost_audio import isolated_display
+        from telemost_browser import launch_screen_browser
         subprocess.run(["pactl", "info"], check=True, capture_output=True, timeout=5)
         frequencies = [420, 620, 820, 1020, 1220, 1420]
-        with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as displays, sync_playwright() as pw:
             backups, browsers = [], []
             try:
                 for frequency in frequencies:
                     run = Path(folder) / uuid.uuid4().hex
                     run.mkdir()
-                    backup = AudioBackup(run, 10*1024*1024).__enter__()
+                    display = displays.enter_context(isolated_display())
+                    backup = AudioBackup(run, 10*1024*1024, display=display).__enter__()
                     backups.append(backup)
-                    browser = pw.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True,
-                                                   env=backup.environment)
+                    browser = launch_screen_browser(pw, backup.environment)
                     browsers.append(browser)
                     page = browser.new_page()
                     page.set_content('<button onclick="const c=new AudioContext();'
@@ -161,6 +179,7 @@ class ParallelChromeAudioTests(unittest.TestCase):
                     backup.stop()
                     result = recover(backup.run, 10*1024*1024, "synthetic_acceptance")
                     self.assertIsNotNone(result)
+                    self.assertEqual(result['capture'], 'local_screen')
                     data = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(backup.run/RECORDING),
                         "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], timeout=15)
                     values = struct.unpack("<"+"h"*(len(data)//2), data)

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Транскрибатор</title>
+  <link rel="stylesheet" href="./app.css">
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="top"><p>Транскрибатор</p><a id="chat-link" hidden>Чат с ботом</a></header>
+  <main>
+    <section id="gate" aria-labelledby="gate-title">
+      <h1 id="gate-title">Кабинет транскрибатора</h1>
+      <p id="gate-message" role="status">Проверяю доступ…</p>
+      <a id="connect" class="primary action" hidden>Подключить Nextcloud</a>
+      <button id="connect-here" type="button" class="primary" hidden>Подключить Nextcloud</button>
+      <button id="try-again" type="button" hidden>Повторить проверку</button>
+    </section>
+
+    <section id="home" aria-labelledby="home-title" hidden>
+      <h1 id="home-title">Встречи и записи</h1>
+      <button type="button" class="primary wide" data-view="new">Новая запись</button>
+      <p id="home-hint" class="muted">Загрузите аудио или видео либо запишите встречу по ссылке на Телемост.</p>
+      <button id="office-entry" type="button" class="wide" data-view="office" hidden>Рабочие инструменты</button>
+      <button id="account-entry" type="button" class="wide" hidden>Личный аккаунт</button>
+      <h2>Последние встречи</h2>
+      <div id="recent" class="record-list" aria-live="polite"></div>
+    </section>
+
+    <section id="account" aria-labelledby="account-title" hidden>
+      <button id="account-back" type="button" class="back">← Вернуться</button>
+      <h1 id="account-title">Личный аккаунт</h1>
+      <p id="account-status" class="message" role="status"></p>
+      <div id="account-result" aria-live="polite"></div>
+      <button id="account-refresh" type="button" hidden>Проверить доступ к кабинету</button>
+    </section>
+
+    <section id="office" aria-labelledby="office-title" hidden>
+      <button type="button" class="back" data-view="home">← На главную</button>
+      <h1 id="office-title">Рабочие инструменты</h1>
+      <form id="office-form">
+        <label for="office-tool">Что хотите сделать?</label>
+        <select id="office-tool" required>
+          <option value="">Выберите инструмент</option>
+          <optgroup label="Задачи и черновики">
+            <option value="task">Создать черновик задачи</option>
+            <option value="tasks">Задачи по доскам</option>
+            <option value="mytasks">Мне выполнить</option>
+            <option value="control">Мне проверить</option>
+            <option value="drafts">Черновики</option>
+            <option value="materials">Мои материалы</option>
+          </optgroup>
+          <optgroup label="Календарь и конференции">
+            <option value="event">Создать черновик встречи</option>
+            <option value="agenda">Повестка</option>
+            <option value="free">Свободное время</option>
+            <option value="conference">Комнаты Talk</option>
+            <option id="office-telemost-option" value="meetings" hidden>Записи Телемоста</option>
+            <option id="office-zoom-option" value="zoom" hidden>Записи Zoom</option>
+            <option value="reprocess">Записи Nextcloud без расшифровки</option>
+          </optgroup>
+          <optgroup label="Проекты и отчёты">
+            <option value="wiki">Вопрос по Wiki</option>
+            <option value="history">История проектов</option>
+            <option value="project">Состояние проекта</option>
+            <option value="report">Отчёт проектного офиса</option>
+            <option value="employee">Отчёт по сотруднику</option>
+          </optgroup>
+        </select>
+        <div id="office-dates" class="dates" hidden>
+          <label>С <input id="office-from" type="date"></label>
+          <label>По <input id="office-to" type="date"></label>
+        </div>
+        <div id="office-free" class="dates" hidden>
+          <label>Минут на встречу <input id="office-minutes" type="number" value="45" min="5" max="720"></label>
+          <label>Дней для поиска <input id="office-days" type="number" value="3" min="1" max="31"></label>
+        </div>
+        <div id="office-question" hidden>
+          <label for="office-ask">Вопрос по доступным статьям</label>
+          <input id="office-ask" type="text" maxlength="2000">
+        </div>
+        <div id="office-zoom" hidden>
+          <label for="office-zoom-link">Ссылка на встречу Zoom</label>
+          <input id="office-zoom-link" type="text" inputmode="url" maxlength="512">
+          <label for="office-zoom-project">Номер проекта</label>
+          <input id="office-zoom-project" type="text" inputmode="numeric" pattern="[0-9]{1,12}">
+          <p class="muted">Пустая форма покажет предыдущие запросы. Чтобы найти номер проекта, укажите только ссылку.</p>
+        </div>
+        <div id="office-draft" hidden>
+          <label for="office-draft-text">Текст черновика</label>
+          <p id="office-draft-hint" class="muted"></p>
+          <textarea id="office-draft-text" rows="5" maxlength="12000" aria-describedby="office-draft-hint"></textarea>
+        </div>
+        <button id="office-submit" type="submit" class="primary">Открыть</button>
+      </form>
+      <p id="office-status" class="message" role="status"></p>
+      <div id="office-result" aria-live="polite"></div>
+    </section>
+
+    <section id="new" aria-labelledby="new-title" hidden>
+      <button type="button" class="back" data-view="home">← На главную</button>
+      <h1 id="new-title">Новая запись</h1>
+      <div id="methods" class="choices" aria-label="Источник записи">
+        <button type="button" id="pick-file" aria-pressed="true">Загрузить файл</button>
+        <button type="button" id="pick-link" aria-pressed="false">Записать Телемост</button>
+      </div>
+      <form id="upload-form">
+        <label for="recording">Аудио или видео</label>
+        <input id="recording" type="file" required>
+        <p id="upload-limit" class="muted"></p>
+        <label for="recording-kind">Что подготовить?</label>
+        <select id="recording-kind">
+          <option value="meeting">Расшифровку встречи</option>
+          <option value="voice_card">Черновик задачи</option>
+        </select>
+        <button type="submit" class="primary wide">Отправить на расшифровку</button>
+        <progress id="upload-progress" max="100" value="0" aria-label="Загрузка файла" hidden></progress>
+      </form>
+      <form id="link-form" hidden>
+        <label for="invite">Ссылка на встречу</label>
+        <input id="invite" type="url" placeholder="https://telemost.yandex.ru/j/…" required>
+        <p class="muted">После запуска бот попросит допуск, если это нужно для входа.</p>
+        <button type="submit" class="primary wide">Начать запись</button>
+      </form>
+      <p id="new-status" class="message" role="status"></p>
+    </section>
+
+    <section id="active" aria-labelledby="active-title" hidden>
+      <h1 id="active-title">Активные записи</h1>
+      <p id="active-status" class="message" role="status"></p>
+      <div id="captures" class="record-list"></div>
+      <div id="processing" class="record-list"></div>
+      <button id="active-new" class="primary" type="button" data-view="new" hidden>Новая запись</button>
+    </section>
+
+    <section id="archive" aria-labelledby="archive-title" hidden>
+      <h1 id="archive-title">Архив расшифровок</h1>
+      <label for="search">Поиск по названию</label>
+      <input id="search" type="search" placeholder="Например, поставки">
+      <details class="filters">
+        <summary>Период</summary>
+        <div class="dates">
+          <label>С <input id="since" type="date"></label>
+          <label>По <input id="until" type="date"></label>
+        </div>
+      </details>
+      <p id="time-zone" class="muted"></p>
+      <button type="button" data-view="meeting-report">Отчёт по встречам</button>
+      <p id="archive-status" class="message" role="status"></p>
+      <div id="history" class="record-list"></div>
+      <button id="more" type="button" hidden>Загрузить ещё</button>
+    </section>
+
+    <section id="meeting-report" aria-labelledby="meeting-report-title" hidden>
+      <button type="button" class="back" data-view="archive">← В архив</button>
+      <h1 id="meeting-report-title">Отчёт по встречам</h1>
+      <form id="meeting-report-form">
+        <div class="dates">
+          <label>С <input id="report-from" type="date" required></label>
+          <label>По <input id="report-to" type="date" required></label>
+        </div>
+        <button type="submit" class="primary">Сформировать</button>
+      </form>
+      <p id="meeting-report-status" class="message" role="status"></p>
+      <dl id="meeting-report-summary" class="report-summary" hidden>
+        <dt>Всего встреч</dt><dd id="report-total"></dd>
+        <dt>Готово</dt><dd id="report-ready"></dd>
+        <dt>В работе</dt><dd id="report-active"></dd>
+        <dt>Требуют внимания</dt><dd id="report-attention"></dd>
+        <dt>С протоколом</dt><dd id="report-protocols"></dd>
+      </dl>
+      <button id="download-report" type="button" hidden>Скачать список встреч CSV</button>
+    </section>
+
+    <section id="detail" aria-labelledby="detail-title" hidden>
+      <button id="back" class="back" type="button">← Назад</button>
+      <h1 id="detail-title">Расшифровка</h1>
+      <p id="record-info" class="muted"></p>
+      <p id="record-status" class="message" role="status"></p>
+      <p id="record-partial" class="notice" hidden>Неполная запись. Текст относится к сохранённой части встречи.</p>
+      <div id="reading" class="reading" hidden>
+        <h2>Расшифровка</h2>
+        <div class="transcript-actions" aria-label="Действия с расшифровкой" role="group">
+          <button id="copy-transcript" type="button">Скопировать текст</button>
+          <button id="download-transcript" type="button">Скачать TXT</button>
+        </div>
+        <p id="transcript-status" class="message" role="status"></p>
+        <div id="transcript" class="transcript"></div>
+      </div>
+      <div class="reading">
+        <button id="prepare-protocol" type="button" class="primary" hidden>Подготовить протокол</button>
+        <p id="protocol-generation-status" class="message" role="status"></p>
+      </div>
+      <details id="protocol-panel" hidden>
+        <summary>Протокол</summary>
+        <div class="reading">
+          <div id="protocol-actions" class="transcript-actions" aria-label="Действия с протоколом" role="group">
+            <button id="edit-protocol" type="button" class="primary" hidden>Редактировать</button>
+            <button id="copy-protocol" type="button">Скопировать протокол</button>
+            <button id="download-protocol" type="button">Скачать протокол TXT</button>
+          </div>
+          <p id="protocol-status" class="message" role="status"></p>
+          <div id="protocol" class="transcript"></div>
+          <form id="protocol-edit" hidden>
+            <label for="protocol-input">Текст протокола</label>
+            <textarea id="protocol-input" rows="12" required></textarea>
+            <div class="transcript-actions">
+              <button id="save-protocol" type="submit" class="primary">Сохранить</button>
+              <button id="cancel-protocol" type="button">Отмена</button>
+            </div>
+          </form>
+        </div>
+      </details>
+      <details id="original-files" hidden>
+        <summary>Исходные файлы</summary>
+        <div class="reading">
+          <div class="transcript-actions">
+            <button id="download-original-text" type="button" hidden>Скачать исходную расшифровку</button>
+            <button id="download-original-recording" type="button" hidden>Скачать исходную запись</button>
+          </div>
+          <p id="original-files-status" class="message" role="status"></p>
+        </div>
+      </details>
+      <a id="record-chat" class="action secondary" hidden>Файлы и действия в чате</a>
+    </section>
+  </main>
+  <nav id="tabs" aria-label="Разделы кабинета" hidden>
+    <button type="button" data-view="home">Главная</button>
+    <button type="button" data-view="active">Записи</button>
+    <button type="button" data-view="archive">Архив</button>
+  </nav>
+</body>
+</html>

@@ -34,6 +34,7 @@ def preview(job, page=0):
 
 
 async def receive_text(message, receipt):
+    from miniapp_tools import running_in_cabinet
     user = message.from_user.id
     previous = checks.by_receipt(receipt, user)
     if previous:
@@ -52,6 +53,8 @@ async def receive_text(message, receipt):
     if not job:
         await message.answer('Версия изменилась или текст пустой/слишком длинный. Откройте материал заново.')
         return True
+    if running_in_cabinet.get():
+        checks.clear_input(user)
     text, keyboard = preview(job)
     await message.answer(text, reply_markup=keyboard, parse_mode=None)
     return True
@@ -60,6 +63,8 @@ async def receive_text(message, receipt):
 def register(router, runner):
     @router.callback_query(F.data.startswith('v:'))
     async def callback(query):
+        from miniapp_tools import running_in_cabinet
+        cabinet = running_in_cabinet.get()
         if not query.from_user or not query.message or not ui.authorized(query.from_user.id):
             await query.answer('Нет доступа.', show_alert=True)
             return
@@ -95,8 +100,9 @@ def register(router, runner):
                 return
             store.clear_edit_request(user)
             store.set_input_mode(user, None)
-            from review_ui import _deck_edit_requests
-            _deck_edit_requests.pop(user, None)
+            if not cabinet:
+                from review_ui import _deck_edit_requests
+                _deck_edit_requests.pop(user, None)
             await query.answer()
             await query.message.answer('Пришлите полный исправленный текст одним сообщением. '
                                        'Перед проверкой покажу сохранённую версию. Отмена: /cancel.')
@@ -106,7 +112,8 @@ def register(router, runner):
             if not item:
                 await query.answer('Материал недоступен.', show_alert=True)
                 return
-            checks.clear_input(user)
+            if not cabinet:
+                checks.clear_input(user)
             await query.answer()
             await ui.present(query, ui.material_text(item), ui.material_buttons(item))
             return
@@ -142,7 +149,7 @@ def register(router, runner):
                 return
             action = 'view'
         if action == 'run':
-            if not checks.enqueue(job['id'], user, query.message.chat.id):
+            if not checks.enqueue(job['id'], user, 0 if cabinet else query.message.chat.id):
                 await query.answer('Версия устарела или проверка уже принята. Откройте материал.', show_alert=True)
                 return
             runner.wake.set()

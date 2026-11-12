@@ -184,6 +184,27 @@ def _quote_at_timecode(text: str, start: int, timecode: str) -> bool:
     return timecode in text[line_start:None if line_end == -1 else line_end]
 
 
+def _money_finding_is_clock(text, matches):
+    from spoken_time import DAYPART, clock_spans
+
+    def at_clock(match):
+        start = text.rfind('\n', 0, match.start()) + 1
+        end = text.find('\n', match.end())
+        line = text[start:] if end < 0 else text[start:end]
+        left, right = match.start() - start, match.end() - start
+        for a, b in clock_spans(line):
+            if not a <= left < right <= b:
+                continue
+            clock = line[a:b].replace('ё', 'е')
+            explicit = (re.search(r'\b' + DAYPART + r'$', clock, re.I)
+                        or (':' in clock and re.search(r'\b(?:в|до|к|на|срок)\s*[:—-]?\s*$', line[:a], re.I)))
+            if explicit and not any(x < b and a < y for x, y in money_spans(line)):
+                return True
+        return False
+
+    return all(at_clock(match) for match in matches)
+
+
 async def moderate_transcript(text: str, policy: str) -> ModerationResult:
     import aiohttp
 
@@ -201,12 +222,13 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
     had_review = False
     chunk_confidences: list[float] = []
     allowed_categories = _policy_categories(policy)
+    standard_policy = hashlib.sha256(policy.strip().encode('utf-8')).hexdigest() == DEFAULT_POLICY_SHA256
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for chunk, inspection_chunk in zip(chunks, inspection_chunks, strict=True):
             started = time.monotonic()
             messages = [{"role": "system", "content": _system_prompt(policy)}]
-            if hashlib.sha256(policy.strip().encode("utf-8")).hexdigest() == DEFAULT_POLICY_SHA256:
+            if standard_policy:
                 # Teach both sides of rechecking without overriding an edited
                 # owner policy: a marker is empty, a nearby value is still data.
                 for example, answer in [
@@ -283,11 +305,12 @@ async def moderate_transcript(text: str, policy: str) -> ModerationResult:
                     had_review = True
                     logging.warning("Moderation returned an unverifiable finding; failing closed")
                     continue
-                if finding.timecode and not any(
-                    _quote_at_timecode(chunk, match.start(), finding.timecode)
-                    for match in matches
-                ):
+                timed_matches = [match for match in matches if _quote_at_timecode(chunk, match.start(), finding.timecode)] if finding.timecode else matches
+                if not timed_matches:
                     had_review = True
+                if (standard_policy and finding.category.casefold() == 'денежные суммы' and timed_matches
+                        and _money_finding_is_clock(chunk, timed_matches)):
+                    continue
                 if finding.category.casefold() not in allowed_categories:
                     had_review = True
                     finding = Finding(

@@ -2,6 +2,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -139,6 +140,27 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         bot.unload_model.assert_awaited_once()
         self.assertEqual(bot.unload_moderator.await_count, 2)
 
+    async def test_cabinet_upload_reaches_the_worker_without_sending_to_chat(self):
+        import miniapp_uploads
+
+        miniapp_uploads.prune()
+        source = miniapp_uploads.root() / ("a" * 32)
+        source.write_bytes(b"synthetic-only-media")
+        job, created = miniapp_uploads.enqueue(
+            101, "miniapp:101:test", "Кабинет.wav", source.stat().st_size, source)
+        self.assertTrue(created)
+        self.telegram.send_message = AsyncMock(return_value=self.status)
+        self.telegram.edit_message_text = AsyncMock(return_value=self.status)
+        with patch.dict(os.environ, {"MINIAPP_PUBLIC_URL": "https://cabinet.example/miniapp/"}):
+            await bot.resume_media_jobs(self.telegram)
+        result = store.get_material(job["material_id"], 101)
+        self.assertIn("Синтетическая тестовая встреча.", result["raw_text"])
+        self.assertTrue(result["recording_name"])
+        self.assertFalse(source.exists())
+        self.telegram.get_file.assert_not_awaited()
+        self.telegram.send_message.assert_not_awaited()
+        self.telegram.edit_message_text.assert_not_awaited()
+
     async def test_revoked_personal_access_stops_queued_work_before_models_and_uploads(self):
         import identity
         await bot.media_handler(self.message, self.telegram, selected_mode='meeting')
@@ -228,6 +250,32 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(store.citation_valid(item))
         self.assertEqual(item['payload']['evidence_quote'],self.segment.text)
         bot.create_meeting_draft.assert_not_awaited()
+
+    async def test_voice_actions_keep_separate_dates_and_original_message_timestamp(self):
+        self.message.date = datetime.fromisoformat('2026-11-08T23:56:00+03:00')
+        self.segment.text = 'Актуальная задача на сегодня — это сделать парсер до завтрашнего дня одиннадцати вечера.'
+        next_segment = SimpleNamespace(start=9.91, end=25.0, text=(
+            'Также Дима должен сделать список задач. Вот и отдать Саше на проверку всё это. '
+            'Ответственность Саша сайт сдать можно до 11:00 вечера 21 декабря. '
+            'Также на завтра поставь встречу на 10:00 утра.'))
+        bot.transcribe_file.return_value = ([self.segment, next_segment], self.info)
+        await self.submit(self.message, self.telegram, selected_mode='card')
+        material = store.recent_materials(101)[0]
+        self.assertEqual(material['created_at'], int(self.message.date.timestamp()))
+        items = store.list_items(material['draft_id'], 101)
+        self.assertTrue(all(store.citation_valid(item) for item in items))
+        tasks = [item['payload'] for item in items if item['kind']=='task']
+        self.assertEqual([task['due_date'] for task in tasks], ['2026-11-09T23:00:00+03:00', None, '2026-12-21T23:00:00+03:00'])
+        self.assertEqual([task['assignee'] for task in tasks], [None, 'Дима', 'Саша'])
+        self.assertEqual(tasks[1]['controller_names'], ['Саша'])
+        event = next(item['payload'] for item in items if item['kind']=='event')
+        self.assertEqual(event['start'], '2026-11-09T10:00:00+03:00')
+        self.assertEqual(event['end'], '2026-11-09T11:00:00+03:00')
+        self.assertEqual(event['duration_minutes'], 60)
+        import material_ui
+        message = SimpleNamespace(answer=AsyncMock())
+        await material_ui.history(message, 101)
+        self.assertIn('08.11.2026 23:56', message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0].text)
 
     async def test_silence_does_not_produce_an_invented_card(self):
         bot.transcribe_file.return_value = ([],self.info)

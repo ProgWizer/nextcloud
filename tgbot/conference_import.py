@@ -73,7 +73,7 @@ async def stage(user, ident, notice_id):
     return token, value
 
 
-async def enqueue(user, chat_id, claimed, token):
+async def enqueue(user, chat_id, claimed, token, *, cabinet=False):
     if claimed["kind"] != KIND or chat_id != user:
         raise ValueError("Импорт доступен только в личном чате владельца.")
     value = claimed["value"]
@@ -99,9 +99,10 @@ async def enqueue(user, chat_id, claimed, token):
             OR (server=? AND actor_uid=? AND file_id=?)""",
             (value["session_id"], value["server"], value["uid"], file["file_id"])).fetchone():
             raise ValueError("У записи уже есть материал или её состояние изменилось.")
-        job, created = jobs.enqueue(user, submission_key="talk:" + key, chat_id=chat_id, file_id=SOURCE,
+        job, created = jobs.enqueue(user, submission_key="talk:" + key, chat_id=0 if cabinet else chat_id, file_id=SOURCE,
             file_size=file["size"], source_name=file["name"], kind="meeting", original_filename=file["name"],
-            stamp=stamp, recording_target=stamp + "_" + safe_filename(file["name"]), connection=db)
+            stamp=stamp, recording_target=stamp + "_" + safe_filename(file["name"]), connection=db,
+            clear_input=not cabinet)
         if not created:
             raise ValueError("Файл уже поставлен в очередь.")
         db.execute("INSERT INTO conference_imports VALUES(?,?,?,?,?,?,?)",

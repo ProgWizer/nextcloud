@@ -1,20 +1,26 @@
 """Private-chat account linking and a gate before access to personal data."""
 import asyncio
 import logging
+import time
 
 from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import ForceReply, InlineKeyboardButton
 
 import identity
 import material_ui as ui
 import workflow_store as store
+from miniapp_tools import running_in_cabinet
 
 router = Router(name="identity")
+LOGIN_PROMPT = "Введите логин Nextcloud:"
+PASSWORD_PROMPT = "Введите пароль Nextcloud ответом на это сообщение. Бот удалит ваш ответ."
+_login_prompts = {}
 
 
 def keyboard():
-    return ui.markup([[ui.button("Подключить личный Nextcloud", "a:start")],
+    login = [] if running_in_cabinet.get() else [[ui.button("Войти по логину и паролю", "a:login")]]
+    return ui.markup([*login, [ui.button("Войти через браузер", "a:start")],
                       [ui.button("Проверить подключение", "a:status")],
                       [ui.button("Отключить доступ бота", "a:disconnect")],
                       [ui.button("Полностью отвязать Telegram", "a:unlink")],
@@ -25,9 +31,16 @@ async def show(message, user):
     saved = identity.binding(user)
     text = ("Личный Nextcloud\n\n" +
             (f'Сохранён аккаунт: {saved["display_name"]} ({saved["uid"]}).\n' if saved else "") +
-            "Вход выполняется в браузере на сайте Nextcloud. Бот получит отдельный ключ приложения; "
-            "пароль в Telegram отправлять не нужно. Проекты и файлы доступны только в рамках прав этого аккаунта.")
-    await message.answer(text, reply_markup=keyboard(), parse_mode=None)
+            "Проекты и файлы доступны в рамках прав этого аккаунта.")
+    markup = keyboard()
+    if running_in_cabinet.get():
+        with store._connect() as db:
+            pending = db.execute("""SELECT id FROM identity_flows WHERE telegram_id=? AND chat_id=0
+                AND state IN ('pending','polling','verifying','preview') AND created_at>=?
+                ORDER BY created_at DESC LIMIT 1""", (user, int(time.time()) - 1200)).fetchone()
+        if pending:
+            markup.inline_keyboard.insert(0, [ui.button("Продолжить вход", "a:check:" + pending["id"])])
+    await message.answer(text, reply_markup=markup, parse_mode=None)
 
 
 class IdentityMiddleware(BaseMiddleware):
@@ -47,8 +60,11 @@ class IdentityMiddleware(BaseMiddleware):
             return None
         command = ((event.text or "").split()[0].split("@")[0] if not update.callback_query and event.text else "")
         callback = event.data or "" if update.callback_query else ""
-        public = (command in {"/start", "/help", "/status", "/cancel", "/account"} or
-                  (not update.callback_query and event.text in {ui.HOME, ui.HELP}) or
+        if command in {"/start", "/cancel", "/account"} or callback in {"m:home", "m:cancel"}:
+            _login_prompts.pop(user, None)
+        public = (command in {"/start", "/help", "/status", "/cancel", "/account", "/cabinet", "/login"} or
+                  (not update.callback_query and event.text in {ui.HOME, ui.HELP, ui.MORE, ui.MAIN_MENU}) or
+                  callback.startswith("m:section:") or
                   callback.startswith("a:") or callback in {"m:home", "m:help", "m:diagnostics", "m:cancel"})
         with identity.acting_as(user):
             if not public:
@@ -58,15 +74,98 @@ class IdentityMiddleware(BaseMiddleware):
                     logging.warning("Personal access not confirmed (%s)", type(exc).__name__)
                     if update.callback_query:
                         await event.answer("Личный доступ не подтверждён.")
-                    await message.answer("Подключите или проверьте личный аккаунт Nextcloud. "
-                                         "До подтверждения доступа материалы не открываются.",
-                                         reply_markup=keyboard())
+                    await message.answer("Чтобы открыть записи и задачи, подключите личный Nextcloud.",
+                                         reply_markup=ui.markup([[ui.button("Подключить Nextcloud", "a:account")],
+                                                                 [ui.button("В главное меню", "m:home")]]))
                     return None
             return await handler(update, data)
 
 
 def allowed(message, user):
     return bool(message and message.chat.type == "private" and message.chat.id == user and ui.authorized(user))
+
+
+def is_credential_reply(message, bot_id):
+    if not message or not message.from_user or message.chat.type != "private" or message.chat.id != message.from_user.id:
+        return False
+    prompt = message.reply_to_message
+    return bool(prompt and prompt.from_user and prompt.from_user.id == bot_id
+                and prompt.text in {LOGIN_PROMPT, PASSWORD_PROMPT})
+
+
+async def prompt_login(message, user, login=None):
+    prompt = await message.answer(LOGIN_PROMPT if login is None else PASSWORD_PROMPT,
+                                  reply_markup=ForceReply(force_reply=True))
+    _login_prompts[user] = (prompt.message_id, time.monotonic() + 300, login)
+
+
+@router.message(Command("login"))
+async def login_command(message):
+    if not message.from_user:
+        return
+    user = message.from_user.id
+    if allowed(message, user):
+        _login_prompts.pop(user, None)
+        await prompt_login(message, user)
+    elif message.chat.type == "private":
+        await message.answer("Откройте /start и передайте свой Telegram ID администратору.")
+
+
+async def credential_reply(message, authorized):
+    user = message.from_user.id
+    password_reply = message.reply_to_message.text == PASSWORD_PROMPT
+    if password_reply:
+        try:
+            if not await message.delete():
+                raise RuntimeError("Telegram did not delete the password reply")
+        except Exception as exc:
+            _login_prompts.pop(user, None)
+            logging.warning("Could not delete Telegram credential reply (%s)", type(exc).__name__)
+            await message.answer("Удалите своё сообщение с паролем и начните заново через /login.")
+            return
+    if not authorized:
+        _login_prompts.pop(user, None)
+        return
+    pending = _login_prompts.get(user)
+    if not pending or pending[0] != message.reply_to_message.message_id:
+        await message.answer("Этот запрос входа уже закрыт. Чтобы войти, отправьте /login.")
+        return
+    _, expires, login = _login_prompts.pop(user)
+    if expires < time.monotonic():
+        await message.answer("Время входа истекло. Начните заново через /login.")
+        return
+    text = message.text or ""
+    if text == "/cancel":
+        await message.answer("Вход отменён.")
+        return
+    if not password_reply:
+        login = text.strip()
+        if not login or len(login) > 255 or ":" in login or any(ord(char) < 32 for char in login):
+            await message.answer("Введите логин одной строкой, ответив на следующий запрос.")
+            await prompt_login(message, user)
+        else:
+            await prompt_login(message, user, login)
+        return
+    if not text:
+        await message.answer("Пароль нужно отправить текстом. Начните заново через /login.")
+        return
+    try:
+        name, uid, restored = await identity.password_login(user, login, text)
+        from project_wiki import wake
+        wake()
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+    except identity.IdentityError as exc:
+        await message.answer(str(exc), reply_markup=keyboard(), parse_mode=None)
+        return
+    except Exception as exc:
+        logging.warning("Nextcloud password login failed (%s)", type(exc).__name__)
+        await message.answer("Не удалось завершить вход. Попробуйте снова через /login.",
+                             reply_markup=keyboard())
+        return
+    note = " Сохранённые материалы и черновики доступны в этом Telegram." if restored else ""
+    await message.answer(f"Подключён аккаунт Nextcloud: {name} ({uid}).{note}",
+                         reply_markup=ui.menu_keyboard(), parse_mode=None)
 
 
 @router.message(Command("account"))
@@ -77,6 +176,7 @@ async def account_command(message):
 
 @router.callback_query(F.data.startswith("a:"))
 async def callback(query):
+    cabinet = running_in_cabinet.get()
     user = query.from_user.id
     if not allowed(query.message, user):
         await query.answer("Откройте личный чат с ботом.", show_alert=True)
@@ -85,8 +185,12 @@ async def callback(query):
     parts = query.data.split(":")
     try:
         action = parts[1]
-        if action == "start":
-            flow = await identity.start_flow(user, query.message.chat.id)
+        if action == "login" and not cabinet:
+            _login_prompts.pop(user, None)
+            await prompt_login(query.message, user)
+        elif action == "start":
+            _login_prompts.pop(user, None)
+            flow = await identity.start_flow(user, 0 if cabinet else query.message.chat.id)
             await query.message.answer("Откройте Nextcloud и разрешите подключение. Затем здесь появится "
                                        "найденный аккаунт для окончательного подтверждения. Ссылка действует 20 минут.",
                                        reply_markup=ui.markup([
@@ -99,10 +203,14 @@ async def callback(query):
             if flow["state"] == "preview":
                 await preview(query.message, flow)
             else:
-                await query.message.answer("Ожидаю вход в браузере." if flow["state"] in {"pending", "polling", "verifying"}
-                                           else "Вход завершён или прерван. Откройте /account.")
+                pending = flow["state"] in {"pending", "polling", "verifying"}
+                await query.message.answer("Ожидаю вход в браузере." if pending else "Вход завершён или прерван. Начните вход заново.",
+                    reply_markup=ui.markup([[ui.button("Проверить вход", "a:check:" + flow["id"])]])
+                    if cabinet and pending else keyboard() if cabinet else None)
         elif action == "confirm":
             restored = await identity.confirm_flow(parts[2], user)
+            from project_wiki import wake
+            wake()
             store.clear_edit_request(user)
             store.cancel_ready_actions(user)
             note = " Сохранённые материалы и черновики доступны в этом Telegram." if restored else ""
@@ -115,6 +223,7 @@ async def callback(query):
                                        reply_markup=ui.markup([[ui.button("Отключить", f'a:revoke:{saved["revision"]}')],
                                                               [ui.button("Отменить", "a:status")]]))
         elif action == "revoke":
+            _login_prompts.pop(user, None)
             with identity.acting_as(user):
                 credential = identity.credentials()
             if not identity.disconnect(user, int(parts[2])):
@@ -139,6 +248,7 @@ async def callback(query):
                 reply_markup=ui.markup([[ui.button("Подтвердить полную отвязку", f'a:release:{saved["revision"]}')],
                                         [ui.button("Отменить", "a:account")]]), parse_mode=None)
         elif action == "release":
+            _login_prompts.pop(user, None)
             saved = identity.binding(user)
             credential = None
             if saved and saved["status"] == "active":
@@ -201,7 +311,7 @@ async def serve(bot, allowed_user_ids):
                 if not await identity.poll_once(job):
                     continue
                 job = identity.flow(job["id"], job["telegram_id"])
-            if job and await identity.verify_flow(job):
+            if job and await identity.verify_flow(job) and job["chat_id"]:
                 completed = identity.flow(job["id"], job["telegram_id"])
                 class Reply:
                     async def answer(self, text, **kwargs):
@@ -215,7 +325,8 @@ async def serve(bot, allowed_user_ids):
         except Exception as exc:
             logging.warning("Personal login check failed (%s)", type(exc).__name__)
             identity.fail_flow(job["id"])
-            try:
-                await bot.send_message(job["chat_id"], "Подключение Nextcloud не завершилось. Начните вход заново через /account.")
-            except Exception:
-                pass
+            if job["chat_id"]:
+                try:
+                    await bot.send_message(job["chat_id"], "Подключение Nextcloud не завершилось. Начните вход заново через /account.")
+                except Exception:
+                    pass

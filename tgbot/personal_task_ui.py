@@ -66,25 +66,29 @@ async def show(message, user, page=0):
 
 
 async def entry(message, user, role, today=False):
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     tasks.filters(user, {**tasks.DEFAULT, "role": role, "period": "today" if today else "all"})
     await show(message, user)
 
 
 def begin_input(user, kind, value):
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     tasks.set_input(user, kind, value)
 
 

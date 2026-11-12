@@ -145,8 +145,11 @@ class DeckCreationTests(unittest.IsolatedAsyncioTestCase):
                 "timecode": "", "due_date": None,
             },
         }
-        with patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "http://nextcloud.example"}), \
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "http://nextcloud.example",
+                                     "REVIEW_DB_PATH": str(Path(folder) / "state.sqlite3")}), \
              patch.object(nc, "_json", new=AsyncMock(return_value={"id": 42})) as create:
+            store.initialize()
             await nc.create_card(item)
         payload = create.await_args.kwargs["json_data"]
         self.assertIn("Ответственный: Александр", payload["description"])

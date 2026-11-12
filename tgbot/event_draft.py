@@ -9,6 +9,8 @@ import nextcloud_objects as nc
 FIELDS = {"название": "title", "дата": "date", "время": "time", "начало": "start",
           "конец": "end", "длительность": "duration", "календарь": "calendar",
           "описание": "details"}
+DEFAULT_DURATION = 60
+TIME_HINT = "Укажите дату и время, например 21.10.2026 в 14:00."
 
 
 def duration_minutes(value):
@@ -26,16 +28,24 @@ def duration_minutes(value):
     return int(minutes)
 
 
-def explicit_time(value, *, reference=None):
+def explicit_time(value, *, reference=None, date_hint=None):
     """Require an actual clock time; a date alone must never become midnight."""
-    text = str(value or "").strip()
-    if not re.search(r"\d{1,2}:\d{2}", text):
-        raise ValueError("Укажите дату и время, например 21.10.2026 в 14:00.")
     zone = ZoneInfo(os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+    text = str(value or "").strip().rstrip(".")
+    if zone.key == "Europe/Moscow":
+        text = re.sub(r"(?:\.\s*|\s+)(?:время московское|мск)$", "", text, flags=re.I).rstrip(". ")
+    if date_hint and re.fullmatch(r"\d{1,2}:\d{2}", text):
+        date = explicit_time(date_hint).astimezone(zone).date()
+        text = f"{date.isoformat()} {text.zfill(5)}"
+    if not re.search(r"\d{1,2}:\d{2}", text):
+        raise ValueError(TIME_HINT)
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
-        parsed = nc.parse_human_datetime(text, timezone_name=str(zone), now=reference)
+        try:
+            parsed = nc.parse_human_datetime(text, timezone_name=str(zone), now=reference)
+        except ValueError as exc:
+            raise ValueError(TIME_HINT) from exc
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=zone)
     # Detect nonexistent local wall times in time zones with daylight saving.
@@ -52,6 +62,27 @@ def elapsed_minutes(start, end):
 
 def add_duration(start, minutes):
     return (start.astimezone(timezone.utc)+timedelta(minutes=minutes)).astimezone(start.tzinfo)
+
+
+def _interval_minutes(start, end):
+    actual = elapsed_minutes(start, end)
+    if actual <= 0:
+        raise ValueError("Конец встречи должен быть позже начала.")
+    if actual != int(actual):
+        raise ValueError("Выберите время, чтобы длительность была в целых минутах.")
+    return duration_minutes(int(actual))
+
+
+def with_default_duration(payload):
+    if (not payload.get("start") or payload.get("end") or payload.get("duration_minutes") is not None
+            or payload.get("event_input_errors")):
+        return payload
+    try:
+        start = explicit_time(payload["start"])
+    except (ValueError, TypeError):
+        return payload
+    return {**payload, "end": add_duration(start, DEFAULT_DURATION).isoformat(),
+            "duration_minutes": DEFAULT_DURATION, "duration_default": True}
 
 
 def draft_from_text(text, *, reference=None):
@@ -79,7 +110,7 @@ def draft_from_text(text, *, reference=None):
                "evidence_quote": text[:300], "timecode": ""}
     start = end = duration = None
     try:
-        duration = duration_minutes(values["duration"]) if values.get("duration") else None
+        duration = duration_minutes(values["duration"]) if "duration" in values else None
     except ValueError as exc:
         errors["duration"] = str(exc)
     try:
@@ -98,13 +129,13 @@ def draft_from_text(text, *, reference=None):
     except ValueError as exc:
         errors["start"] = str(exc)
     try:
-        end = explicit_time(values["end"], reference=reference) if values.get("end") else None
+        end = explicit_time(values["end"], reference=reference,
+                            date_hint=start.isoformat() if start else None) if "end" in values else None
         if start and end:
-            actual = elapsed_minutes(start, end)
-            duration_minutes(actual if actual != int(actual) else int(actual))
+            actual = _interval_minutes(start, end)
             if duration is not None and actual != duration:
                 raise ValueError("Конец и длительность противоречат друг другу. Уточните длительность или конец.")
-            duration = int(actual)
+            duration = actual
         elif start and duration is not None:
             end = add_duration(start, duration)
         if any(key in errors for key in ("end", "duration")):
@@ -114,7 +145,7 @@ def draft_from_text(text, *, reference=None):
         errors["end"] = str(exc)
     payload.update(start=start.isoformat() if start else None, end=end.isoformat() if end else None,
                    duration_minutes=duration, event_input_errors=errors)
-    return {"tasks": [], "wiki_draft": {}, "calendar_events": [payload]}
+    return {"tasks": [], "wiki_draft": {}, "calendar_events": [with_default_duration(payload)]}
 
 
 def edit(payload, field, value):
@@ -123,19 +154,18 @@ def edit(payload, field, value):
     errors = dict(result.get("event_input_errors") or {})
     errors.pop(field, None)
     if field in {"start", "end", "duration_minutes"}:
-        for key in ("start", "date", "time", "end", "duration"):
+        corrected = ("start", "date", "time") if field == "start" else ("end", "duration")
+        for key in corrected:
             errors.pop(key, None)
+        if field != "start":
+            result.pop("duration_default", None)
         start = explicit_time(result["start"]) if result.get("start") else None
         if field in {"start", "duration_minutes"} and start and result.get("duration_minutes"):
             result["end"] = add_duration(start, duration_minutes(result["duration_minutes"])).isoformat()
-        elif field == "end" and start:
-            end = explicit_time(value)
-            actual = elapsed_minutes(start, end)
-            if actual != int(actual):
-                raise ValueError("Укажите длительность в целых минутах.")
-            result["duration_minutes"] = duration_minutes(int(actual))
+        elif start and result.get("end"):
+            result["duration_minutes"] = _interval_minutes(start, explicit_time(result["end"]))
     result["event_input_errors"] = errors
-    return result
+    return with_default_duration(result)
 
 
 def problems(payload):
@@ -150,10 +180,7 @@ def problems(payload):
     try:
         end = explicit_time(payload.get("end"))
         if start:
-            actual = elapsed_minutes(start, end)
-            duration_minutes(int(actual))
-            if actual != int(actual):
-                raise ValueError()
+            _interval_minutes(start, end)
     except (ValueError, TypeError):
         result.append("длительность или дата и время конца")
     if not payload.get("calendar_url"):

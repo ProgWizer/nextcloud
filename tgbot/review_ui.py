@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -64,8 +65,6 @@ def _short(value: object, limit: int = 900) -> str:
 
 
 def _updated_clarification(payload: dict, field: str) -> str | None:
-    import re
-
     text = str(payload.get("clarification") or "").strip()
     if not text:
         return None
@@ -100,19 +99,30 @@ def _item_text(item: dict) -> str:
     payload = item["payload"]
     source_name = str(item["source_name"])
     source_label = "Письменное поручение" if source_name.startswith("Текстовая задача ") else source_name
+    if item.get('source_kind') == 'voice' and item.get('source_received_at') is not None:
+        from display_dates import moment
+        source_label = 'Голосовое сообщение · ' + moment(item['source_received_at'])
     lines = [
         f"{KIND_LABELS[item['kind']]} · {'Удалено' if item.get('deleted_at') else STATUS_LABELS[item['status']]}",
         f"Источник: {source_label}",
         "",
     ]
     if item["kind"] == "task":
+        requested = str(payload.get('assignee') or '').strip()
+        selected = str(payload.get('assignee_custom') or payload.get('assignee_name') or '').strip()
+        assignee = selected or 'Не назначен'
+        if not payload.get('assignee_resolved') and requested:
+            assignee = f'{requested} (из записи, аккаунт ещё не выбран)'
+        elif payload.get('assignee_custom'):
+            assignee += ' (имя в описании)'
         lines += [
             f"Название: {_short(payload.get('title'), 250)}",
             f"Описание: {_short(payload.get('description'))}",
             f"Доска: {_short(payload.get('board_name') or payload.get('board_title') or payload.get('board') or 'Выбрать')}",
-            f"Колонка: {_short(payload.get('stack_name') or payload.get('stack_title') or 'Выбрать')}",
-            f"Исполнитель: {_short(payload.get('assignee_custom') or payload.get('assignee_name') or (payload.get('assignee') if not payload.get('assignee_resolved') else None) or 'Не назначен')}",
-            "Контролирующие: " + (", ".join(p["name"] for p in payload.get("controllers") or []) or "Не назначены"),
+            f"Колонка: {_short(payload.get('stack_name') or payload.get('stack_title') or payload.get('stack') or 'Выбрать')}",
+            f"Исполнитель: {_short(assignee)}",
+            "Контролирующие: " + (", ".join(p["name"] for p in payload.get("controllers") or [])
+                                   or ", ".join(payload.get('controller_names') or []) or "Не назначены"),
             "Результат: " + _short(payload.get("task_result") or "Не указан"),
             f"Срок: {_display_date(payload.get('due_date'))}",
             f"Теги: {', '.join(payload.get('tags') or []) or 'Не указаны'}",
@@ -124,7 +134,7 @@ def _item_text(item: dict) -> str:
             if not payload.get('board_id') or not payload.get('stack_id'):
                 instructions.append('Выберите доску и колонку.')
             if not payload.get('assignee_resolved'):
-                instructions.append('Выберите аккаунт исполнителя или сохраните имя через «Другой человек».')
+                instructions.append('Выберите аккаунт или один из вариантов под карточкой.')
             if payload.get("controllers_confirmed") is False:
                 instructions.append("Выберите аккаунты контролирующих: " + ", ".join(payload.get("controller_names") or []))
             date_error = _task_date_error(item)
@@ -135,10 +145,14 @@ def _item_text(item: dict) -> str:
                 instructions.append(str(payload['clarification']))
             if instructions:
                 lines.append('Уточнить: ' + ' '.join(instructions))
-        requested = str(payload.get('assignee') or '').strip()
-        selected = str(payload.get('assignee_custom') or payload.get('assignee_name') or '').strip()
         if requested and selected and requested.casefold() != selected.casefold():
             lines.append(f'Исполнитель в исходном тексте: {requested}. Выбран: {selected}.')
+        if item['status'] == 'pending':
+            for field, label in (('board', 'Доска'), ('stack', 'Колонка')):
+                requested = payload.get(field)
+                chosen = payload.get(field + '_name') or payload.get(field + '_title')
+                if requested and chosen and not _deck_destination([{'title': chosen}], requested, column=field == 'stack'):
+                    lines.append(f'{label} в поручении: {_short(requested, 90)}. Выбрано: {_short(chosen, 90)}.')
     elif item["kind"] == "wiki":
         lines += [
             f"Заголовок: {_short(payload.get('title'), 250)}",
@@ -158,7 +172,11 @@ def _item_text(item: dict) -> str:
         ]
         if payload.get('draft_origin') == 'local_event':
             from event_draft import problems
-            lines.append(f"Длительность: {payload.get('duration_minutes') or 'не указана'} мин.")
+            duration = payload.get('duration_minutes')
+            label = f'{duration} мин.' if duration else 'не указана'
+            if payload.get('duration_default'):
+                label += ' по умолчанию'
+            lines.append(f'Длительность: {label}')
             if payload.get('calendar_hint'):
                 lines.append(f"Календарь в запросе: {_short(payload['calendar_hint'], 200)}. Выберите его из доступных.")
             if item['status'] == 'pending' and problems(payload):
@@ -170,7 +188,7 @@ def _item_text(item: dict) -> str:
             "Цитата найдена в исходном тексте." if store.citation_valid(item)
             else "⚠️ Основание не совпадает с исходным текстом. Исправьте перед созданием.",
         ]
-    if item["resource_url"] and not item.get('deleted_at'):
+    if item["resource_url"] and item['kind'] != 'event' and not item.get('deleted_at'):
         lines.append(f"Ссылка: {item['resource_url']}")
     if item["error_hint"]:
         lines.append(f"Проверка: {item['error_hint']}")
@@ -195,7 +213,15 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     if item["status"] != "pending":
         rows = []
         if item.get('resource_url') and not item.get('deleted_at'):
-            rows.append([InlineKeyboardButton(text='Открыть результат',url=item['resource_url'].split(' (UID:', 1)[0])])
+            url = item['resource_url'].split(' (UID:', 1)[0]
+            if item['kind'] == 'event' and ' (UID:' in item['resource_url']:
+                try:
+                    if url == nc._public_url('/apps/calendar/'):
+                        url = nc.calendar_event_link(item)
+                except (KeyError, ValueError, nc.NextcloudError):
+                    pass
+            label = 'Открыть встречу' if item['kind'] == 'event' else 'Открыть результат'
+            rows.append([InlineKeyboardButton(text=label, url=url)])
         if item['status'] == 'done' and not item.get('deleted_at'):
             if item['kind'] == 'wiki':
                 rows.append([button('Обновить связи с карточками', f'r:links:{item["id"]}')])
@@ -207,6 +233,8 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     if item["kind"] == "task":
         rows.append([_button("Выбрать доску и колонку", f"r:boards:{item_id}")])
         rows.append([_button("Выбрать исполнителя", f"r:users:{item_id}")])
+        if not item['payload'].get('assignee_resolved'):
+            rows.append(_assignee_alternatives(item))
         rows.append([_button("Контролирующие", f"tc:draft:{item_id}")])
     elif item["kind"] == "wiki":
         rows.append([_button("Выбрать раздел Wiki", f"r:collectives:{item_id}")])
@@ -214,7 +242,7 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     else:
         rows.append([_button("Выбрать календарь", f"r:calendars:{item_id}")])
     edit_label = {'task': 'Изменить поля карточки', 'wiki': 'Изменить заголовок или текст',
-                  'event': 'Изменить текст или дату'}[item['kind']]
+                  'event': 'Изменить поля встречи'}[item['kind']]
     rows.append([_button(edit_label, f"r:edit:{item_id}")])
     rows.append([_button("↩ Назад к списку предложений", f"r:list:{item['draft_id']}")])
     rows.append([
@@ -225,35 +253,135 @@ def _item_buttons(item: dict) -> InlineKeyboardMarkup | None:
     return _markup(rows)
 
 
-async def _resolve_assignee(item: dict, user_id: int) -> dict:
-    payload = item['payload']
-    if (item['kind'] != 'task' or item['status'] != 'pending'
-            or payload.get('assignee_resolved') or not payload.get('board_id')):
-        return item
-    normalize = lambda value: ' '.join(str(value or '').split()).casefold()
-    requested = normalize(payload.get('assignee'))
-    if not requested:
-        return item
-    try:
-        users = await nc.list_board_users(int(payload['board_id']))
-    except nc.NextcloudError:
-        return item
-    matches = {str(u['uid']): u for u in users if u.get('uid') and normalize(u['uid']) == requested}
+def _normalized_field(value):
+    return ' '.join(str(value or '').split()).casefold().replace('ё', 'е')
+
+
+def _assignee_alternatives(item):
+    ident = item['id']
+    name = str(item['payload'].get('assignee') or '').strip()
+    rows = [_button('Имя в описании', f'r:user:{ident}:keep')] if 0 < len(name) <= 100 else []
+    return rows + [_button('Без исполнителя', f'r:user:{ident}:none')]
+
+
+def _deck_destination(choices, requested, *, column=False):
+    def key(value):
+        normalized = ''.join(c for c in _normalized_field(value) if c.isalnum())
+        if column and normalized in {'бэклог', 'беклог', 'backlog'}:
+            return 'backlog'
+        return normalized
+
+    name = key(requested)
+    matches = [value for value in choices if name and key(value.get('title')) == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _board_person(users, name):
+    requested = _normalized_field(name)
+    matches = {str(u['uid']): u for u in users if u.get('uid') and _normalized_field(u['uid']) == requested}
     if not matches:
-        matches = {str(u['uid']): u for u in users if u.get('uid')
-                   and normalize(u.get('displayname') or u.get('displayName')) == requested}
-    if len(matches) != 1:
+        aliases = {requested}
+        if requested in {'дима', 'диме'}:
+            aliases.update({'дима', 'диме', 'дмитрий'})
+        elif requested in {'саша', 'саше'}:
+            aliases.update({'саша', 'саше', 'александр', 'александра'})
+        for user in users:
+            display = _normalized_field(user.get('displayname') or user.get('displayName'))
+            if user.get('uid') and (display == requested or (' ' not in requested and aliases.intersection(display.split()))):
+                matches[str(user['uid'])] = user
+    if not matches and requested and not requested.isascii():
+        # Only transliterate unambiguous letters and match a complete board login.
+        latin = requested.translate(str.maketrans('абвгдезиклмнопрстуф', 'abvgdeziklmnoprstuf'))
+        if latin.isascii() and latin.isalnum():
+            matches = {str(u['uid']): u for u in users if _normalized_field(u.get('uid')) == latin}
+    if len(matches) == 1:
+        uid, user = next(iter(matches.items()))
+        return {'uid': uid, 'name': user.get('displayname') or user.get('displayName') or uid}
+    return None
+
+
+def _refresh_source_fields(item):
+    from datetime import datetime, timezone
+    from card_draft import FIELD_REVISION, draft_from_text
+    payload = item['payload']
+    old_local = str(payload.get('clarification') or '').startswith('Проверьте текст и выберите доску и колонку.')
+    if (item.get('source_kind') not in {'text', 'voice'} or (payload.get('draft_origin') != 'local' and not old_local)
+            or payload.get('card_field_revision') == FIELD_REVISION or item.get('draft_created_at') is None):
+        return {}
+    try:
+        reference = datetime.fromtimestamp(item.get('source_received_at', item['draft_created_at']), timezone.utc)
+        parsed = draft_from_text(payload.get('description') or '', reference=reference)['tasks'][0]
+    except ValueError:
+        return {}
+    changes = {'card_field_revision': FIELD_REVISION}
+    if not payload.get('draft_origin'):
+        changes['draft_origin'] = 'local'
+    if not payload.get('due_date') and payload.get('due_date_origin') != 'user' and parsed['due_date']:
+        changes.update(due_date=parsed['due_date'], due_date_input=parsed['due_date_input'],
+                       due_date_origin='source', due_date_error=None)
+    if (not payload.get('assignee_custom') and not payload.get('assignee_uid') and parsed['assignee']
+            and (not payload.get('assignee_resolved') or not payload.get('assignee') and 'assignee_name' not in payload)):
+        changes.update(assignee=parsed['assignee'], assignee_resolved=False)
+    for field in ('board', 'stack'):
+        if not payload.get(field) and not payload.get(field + '_id') and parsed.get(field):
+            changes[field] = parsed[field]
+    return changes
+
+
+async def _resolve_assignee(item: dict, user_id: int) -> dict:
+    if item['kind'] != 'task' or item['status'] != 'pending':
         return item
-    # A response arriving after a manual edit must not replace that edit.
-    current = store.get_item(item['id'], user_id)
-    if not current or current['payload'] != payload:
-        return item
-    uid, user = next(iter(matches.items()))
-    changes = {'assignee_uid': uid, 'assignee_name': user.get('displayname') or user.get('displayName') or uid,
-               'assignee_custom': None, 'assignee_resolved': True}
-    if not store.change_payload(item['id'], user_id, changes):
+    original = item['payload']
+    changes = _refresh_source_fields(item)
+    payload = original | changes
+    board_id = payload.get('board_id')
+    local = payload.get('draft_origin') == 'local'
+    try:
+        if not board_id and local and payload.get('board'):
+            board = _deck_destination(await nc.list_boards(), payload['board'])
+            if board:
+                board_id = int(board['id'])
+                changes.update(board_id=board_id, board_name=board['title'], board_title=board['title'])
+        if board_id and local and not payload.get('stack_id') and (payload.get('stack') or changes.get('board_id')):
+            stacks = await nc.list_stacks(int(board_id))
+            stack = (_deck_destination(stacks, payload['stack'], column=True) if payload.get('stack')
+                     else stacks[0] if len(stacks) == 1 else None)
+            if stack:
+                changes.update(stack_id=int(stack['id']), stack_name=stack['title'], stack_title=stack['title'])
+        assignee = payload.get('assignee') if not payload.get('assignee_resolved') else None
+        controllers = payload.get('controller_names') if local and payload.get('controllers_confirmed') is False else None
+        if board_id and (assignee or controllers):
+            users = await nc.list_board_users(int(board_id))
+            if assignee and (person := _board_person(users, assignee)):
+                changes.update(assignee_uid=person['uid'], assignee_name=person['name'],
+                               assignee_custom=None, assignee_resolved=True)
+            if controllers and len(controllers) <= 20:
+                people = [_board_person(users, name) for name in controllers]
+                if all(people):
+                    changes.update(controllers=list({person['uid']: person for person in people}.values()),
+                                   controllers_confirmed=True)
+    except nc.NextcloudError:
+        pass
+    if not changes or not store.change_payload(item['id'], user_id, changes, expected_payload=original):
         return item
     return store.get_item(item['id'], user_id)
+
+
+def _fill_event_default(item, user_id):
+    payload = item['payload']
+    if item['kind'] == 'event' and item['status'] == 'pending' and payload.get('draft_origin') == 'local_event':
+        from event_draft import with_default_duration
+        updated = with_default_duration(payload)
+        if updated != payload:
+            store.change_payload(item['id'], user_id, updated, expected_payload=payload)
+            return store.get_item(item['id'], user_id) or item
+    return item
+
+
+async def _prepare_item(item, user_id):
+    if item['kind'] == 'event':
+        return _fill_event_default(item, user_id)
+    return await _resolve_assignee(item, user_id)
 
 
 async def send_review_intro(message: Message, draft_id: str, user_id: int,
@@ -263,7 +391,7 @@ async def send_review_intro(message: Message, draft_id: str, user_id: int,
         await message.answer("Обработка завершена. Явных задач, статьи или встреч для подтверждения не найдено.")
         return
     if len(items) == 1:
-        items[0] = await _resolve_assignee(items[0], user_id)
+        items[0] = await _prepare_item(items[0], user_id)
         await message.answer(_item_text(items[0]),reply_markup=_item_buttons(items[0]),parse_mode=None)
         return
     await message.answer(
@@ -293,7 +421,7 @@ async def _show(query: CallbackQuery, item_id: str) -> None:
         await query.answer("Предложение недоступно", show_alert=True)
         return
     await query.answer()
-    item = await _resolve_assignee(item, query.from_user.id)
+    item = await _prepare_item(item, query.from_user.id)
     await query.message.answer(_item_text(item), reply_markup=_item_buttons(item))
 
 
@@ -505,18 +633,25 @@ async def deck_edit_callback(query: CallbackQuery) -> None:
     if field not in labels:
         await query.answer("Откройте карточку заново.")
         return
-    import personal_tasks
-    personal_tasks.clear_input(query.from_user.id)
-    import calendar_read
-    calendar_read.clear_input(query.from_user.id)
-    import wiki_ui
-    wiki_ui.clear_input(query.from_user.id)
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is None:
+        import personal_tasks
+        personal_tasks.clear_input(query.from_user.id)
+        import calendar_read
+        calendar_read.clear_input(query.from_user.id)
+        import wiki_ui
+        wiki_ui.clear_input(query.from_user.id)
+        import material_checks
+        material_checks.clear_input(query.from_user.id)
     store.clear_edit_request(query.from_user.id)
-    import material_checks
-    material_checks.clear_input(query.from_user.id)
-    _deck_edit_requests[query.from_user.id] = {
+    pending = {
         "board_id": int(board_id), "stack_id": int(stack_id), "card_id": int(card_id), "field": field,
     }
+    if scope is not None:
+        scope["deck"] = pending
+    else:
+        _deck_edit_requests[query.from_user.id] = pending
     hint = " Например: 15.10.2026, завтра в 13:00 или ISO; '-' убирает срок." if field == "duedate" else ""
     await query.answer()
     await query.message.answer(
@@ -545,7 +680,12 @@ async def cancel_deck_edit_callback(query: CallbackQuery) -> None:
     if not query.from_user or not _authorized(query.from_user.id) or not query.message:
         return
     _, _, board_id, stack_id, card_id = query.data.split(":")
-    _deck_edit_requests.pop(query.from_user.id, None)
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope.pop("deck", None)
+    else:
+        _deck_edit_requests.pop(query.from_user.id, None)
     await query.answer("Возврат")
     await _show_deck_card(query.message, int(board_id), int(stack_id), int(card_id))
 
@@ -665,13 +805,20 @@ async def field_callback(query: CallbackQuery) -> None:
     if not item or item["status"] != "pending" or field not in FIELDS[item["kind"]] or not query.message:
         await query.answer("Поле недоступно", show_alert=True)
         return
+    item = _fill_event_default(item, query.from_user.id)
     store.set_edit_request(query.from_user.id, item_id, field)
     await query.answer()
     hint = ""
     if field in {"start", "end"}:
-        hint = " Например: 15.10.2026 в 14:00. Время московское."
+        hint = (" Для той же даты достаточно «14:00». Для другого дня укажите дату и время."
+                if item['payload'].get(field) or item['payload'].get('start')
+                else " Например, «15.10.2026 в 14:00».")
+    elif field == "duration_minutes":
+        hint = " Например, «45» или «1 час 30 минут»."
     elif field == "due_date":
         hint = " Например: 15.10.2026 или завтра в 13:00. Время московское; '-' убирает срок."
+        if item['payload'].get('due_date'):
+            hint += ' Чтобы изменить только время, пришлите «11:00».'
     elif field == "keywords":
         hint = " Укажите слова через запятую; '-' очищает список."
     elif field == "tags":
@@ -689,11 +836,14 @@ async def field_callback(query: CallbackQuery) -> None:
 async def edited_text_handler(message: Message) -> None:
     if not message.from_user or not _authorized(message.from_user.id) or (message.text or "").startswith("/"):
         return
-    deck_request = _deck_edit_requests.pop(message.from_user.id, None)
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    requests, owner = (scope, "deck") if scope is not None else (_deck_edit_requests, message.from_user.id)
+    deck_request = requests.pop(owner, None)
     if deck_request:
         value = (message.text or "").strip()
         if not value or len(value) > (12_000 if deck_request["field"] == "description" else 1_000):
-            _deck_edit_requests[message.from_user.id] = deck_request
+            requests[owner] = deck_request
             await message.answer("Значение пустое или слишком длинное. Попробуйте ещё раз.")
             return
         field = deck_request["field"]
@@ -714,12 +864,12 @@ async def edited_text_handler(message: Message) -> None:
             await stage_deck_edit(message, message.from_user.id,
                                   deck_resource(deck_request['board_id'], deck_request['stack_id'], deck_request['card_id']), changes)
         except (ValueError, nc.NextcloudError) as exc:
-            _deck_edit_requests[message.from_user.id] = deck_request
+            requests[owner] = deck_request
             await message.answer(f"Не удалось изменить карточку: {exc}")
             return
         except Exception:
             logging.exception("Could not update Deck card")
-            _deck_edit_requests[message.from_user.id] = deck_request
+            requests[owner] = deck_request
             await message.answer("Не удалось изменить карточку. Проверьте права на доске и попробуйте снова.")
             return
         return
@@ -811,7 +961,11 @@ async def edited_text_handler(message: Message) -> None:
             value = None
         else:
             try:
-                value = nc.normalise_due_date(value, timezone_name=os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
+                zone = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
+                if item['payload'].get('due_date') and re.fullmatch(r'\d{1,2}:\d{2}', value):
+                    due = nc.parse_human_datetime(item['payload']['due_date'], timezone_name=zone)
+                    value = f'{due.astimezone(ZoneInfo(zone)).date()} {value.zfill(5)}'
+                value = nc.normalise_due_date(value, timezone_name=zone)
             except (ValueError, TypeError):
                 await message.answer("Укажите срок, например 15.10.2026 или завтра в 13:00. Время московское.")
                 return
@@ -823,10 +977,11 @@ async def edited_text_handler(message: Message) -> None:
     if request["field"] in {"start", "end"}:
         try:
             from event_draft import explicit_time
-            parsed = explicit_time(value)
+            date_hint = item['payload'].get(request['field']) or item['payload'].get('start')
+            parsed = explicit_time(value, date_hint=date_hint)
             value = parsed.isoformat(timespec="minutes")
-        except (ValueError, TypeError):
-            await message.answer("Укажите дату и время, например 15.10.2026 в 14:00. Время московское.")
+        except ValueError as exc:
+            await message.answer(str(exc))
             return
     if request["field"] == "duration_minutes":
         from event_draft import duration_minutes
@@ -932,10 +1087,10 @@ async def _choices(query: CallbackQuery, item_id: str, mode: str, page: int = 0,
                             f"r:user:{item_id}:" + store.save_object_choice(item_id, query.from_user.id, 'user',
                                 {'uid': user['uid'], 'board_id': board_id}))]
                     for user in visible(choices)]
-            rows.append([_button("Создать без исполнителя", f"r:user:{item_id}:none")])
-            rows.append([_button("Другой человек", f"r:usercustom:{item_id}")])
+            rows.append(_assignee_alternatives(item))
+            rows.append([_button("Ввести другое имя", f"r:usercustom:{item_id}")])
             empty = ""
-            title = "Выберите аккаунт исполнителя. Имя из речи не связывается с аккаунтом автоматически:"
+            title = "Выберите аккаунт на доске или сохраните имя в описании:"
         elif mode == 'stacks':
             board_id = item['payload'].get('board_id')
             if not board_id or not any(int(b['id']) == board_id for b in await nc.list_boards()):
@@ -1157,7 +1312,10 @@ async def board_callback(query: CallbackQuery) -> None:
                            assignee_uid=None, assignee_name=None,
                            assignee_resolved=bool(item['payload'].get('assignee_custom')) or not bool(item['payload'].get('assignee')))
         store.change_payload(item_id, query.from_user.id, changes)
-        await _resolve_assignee(store.get_item(item_id, query.from_user.id), query.from_user.id)
+        changed = await _resolve_assignee(store.get_item(item_id, query.from_user.id), query.from_user.id)
+        if changed['payload'].get('stack') and changed['payload'].get('stack_id'):
+            await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed), parse_mode=None)
+            return
         await _choices(query, item_id, 'stacks', acknowledge=False)
     except Exception:
         logging.exception("Could not choose Deck board")
@@ -1199,9 +1357,15 @@ async def user_callback(query: CallbackQuery) -> None:
         await query.answer("Предложение недоступно", show_alert=True)
         return
     await query.answer()
-    if index == "none":
+    custom = None
+    if index in {'none', 'keep'}:
         uid = None
         name = None
+        if index == 'keep':
+            custom = str(item['payload'].get('assignee') or '').strip()
+            if item['payload'].get('assignee_resolved') or not 0 < len(custom) <= 100:
+                await query.message.answer('Откройте актуальную карточку и проверьте исполнителя.')
+                return
     else:
         try:
             choice = store.consume_object_choice(index, item_id, query.from_user.id, 'user')
@@ -1215,8 +1379,11 @@ async def user_callback(query: CallbackQuery) -> None:
         except (StopIteration, ValueError, IndexError, KeyError, TypeError, nc.NextcloudError):
             await query.message.answer("Список участников изменился; откройте выбор заново.")
             return
-    store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_custom": None, "assignee_name":name, "assignee_resolved": True})
-    await query.message.answer("Исполнитель выбран." if uid else "Подтверждено создание без исполнителя.")
+    if not store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_custom": custom,
+                                                               "assignee_name": name, "assignee_resolved": True},
+                                expected_payload=item['payload']):
+        await query.message.answer('Карточка изменилась. Откройте её заново.')
+        return
     changed = store.get_item(item_id, query.from_user.id)
     await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
 
@@ -1260,7 +1427,7 @@ async def calendar_callback(query: CallbackQuery) -> None:
             "calendar_url": selected["url_path"], "calendar_name": selected["name"],
             "event_input_errors": {k: v for k, v in (item['payload'].get('event_input_errors') or {}).items() if k != 'calendar'},
         })
-        changed = store.get_item(item_id, query.from_user.id)
+        changed = _fill_event_default(store.get_item(item_id, query.from_user.id), query.from_user.id)
         await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))
     except (StopIteration, KeyError, ValueError, IndexError, nc.NextcloudError):
         await query.message.answer("Календарь больше не доступен. Откройте выбор заново.")
@@ -1391,14 +1558,31 @@ async def publish_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     try:
-        item = await _resolve_assignee(item, query.from_user.id)
+        previous = item['payload']
+        item = await _prepare_item(item, query.from_user.id)
+        if item['kind'] == 'event' and not previous.get('end') and item['payload'].get('duration_default'):
+            await query.message.answer('Добавил длительность по умолчанию. Проверьте время встречи и подтвердите создание.\n\n'
+                                       + _item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
+            return
+        if item['kind'] == 'task' and any(previous.get(field) != item['payload'].get(field)
+                                         for field in ('board_id', 'stack_id', 'due_date', 'assignee_uid')):
+            await query.message.answer('Заполнил поля из поручения. Проверьте карточку и подтвердите создание.\n\n'
+                                       + _item_text(item), reply_markup=_item_buttons(item), parse_mode=None)
+            return
         problem = await _preflight(item)
     except Exception:
         logging.exception("Nextcloud preflight failed")
         await query.message.answer("Не удалось проверить права и место назначения в Nextcloud. Черновик сохранён; попробуйте позже.")
         return
     if problem:
-        await query.message.answer(problem)
+        keyboard = None
+        if item['kind'] == 'task' and item['payload'].get('board_id') and item['payload'].get('stack_id'):
+            if _task_date_error(item):
+                keyboard = _markup([[_button('Уточнить срок', f'r:dates:{item_id}')]])
+            elif not item['payload'].get('assignee_resolved'):
+                keyboard = _markup([[_button('Выбрать исполнителя', f'r:users:{item_id}')],
+                                    _assignee_alternatives(item)])
+        await query.message.answer(problem, reply_markup=keyboard)
         return
     if not store.claim_publish(item_id, query.from_user.id, expected_payload=item['payload']):
         await query.message.answer('Карточка изменилась или уже обрабатывается. Откройте её и подтвердите актуальные поля.')

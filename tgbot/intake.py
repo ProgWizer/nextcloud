@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import F
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, Message
 
 import material_ui as ui
@@ -36,7 +36,7 @@ def register(router, backend):
                 await asyncio.sleep(25)
                 elapsed = int(time.monotonic()-started)
                 try:
-                    await status.edit_text(f'{label}\nПрошло {elapsed} сек. Можно вернуться позже через «Мои материалы».', reply_markup=keyboard)
+                    await status.edit_text(f'{label}\nПрошло {elapsed} сек. К этому сообщению можно вернуться позже.', reply_markup=keyboard)
                 except Exception:
                     logging.warning('Could not update progress message')
         task = asyncio.create_task(heartbeat())
@@ -54,17 +54,61 @@ def register(router, backend):
         await message.answer('Доступ пока не настроен. Откройте /start и передайте свой Telegram ID администратору.')
 
     @router.message(CommandStart())
-    async def start_handler(message: Message):
+    async def start_handler(message: Message, command: CommandObject):
         if not backend.is_allowed(message):
             await message.answer(f'Для доступа передайте администратору свой Telegram ID: {message.from_user.id if message.from_user else "—"}.')
             return
-        store.clear_edit_request(message.from_user.id)
-        material_checks.clear_input(message.from_user.id)
-        store.cancel_ready_actions(message.from_user.id)
-        from review_ui import _deck_edit_requests
-        _deck_edit_requests.pop(message.from_user.id,None)
-        store.set_input_mode(message.from_user.id,None)
+        project = re.fullmatch(r"project-recordings_([1-9][0-9]{0,11})", command.args or "")
+        if project:
+            import identity
+            from identity_ui import show
+            from project_ui import recordings
+            try:
+                await identity.validate_current()
+            except identity.IdentityError:
+                await show(message, message.from_user.id)
+                return
+            try:
+                await recordings(message, int(project[1]))
+            except Exception as exc:
+                logging.warning("Project recordings link unavailable (%s)", type(exc).__name__)
+                await message.answer("Проект или его записи сейчас недоступны.")
+            return
+        if ui.cabinet_url() and command.args:
+            user = message.from_user.id
+            if command.args == "cabinet-account":
+                from identity_ui import show
+                await show(message, user)
+                return
+            match = re.fullmatch(r"cabinet-record_([A-Za-z0-9_-]{12})", command.args)
+            if match:
+                import identity
+                try:
+                    await identity.validate_current()
+                except Exception:
+                    from identity_ui import show
+                    await show(message, user)
+                    return
+                item = store.get_material(match[1], user)
+                if item and item["kind"] == "meeting":
+                    await ui.send_material(message, match[1], user)
+                else:
+                    await message.answer("Эта встреча недоступна.")
+                return
+        ui.reset_input(message.from_user.id)
         await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
+
+    @router.message(Command("cabinet"))
+    async def cabinet_handler(message: Message):
+        if not backend.is_allowed(message):
+            await reject_access(message)
+            return
+        keyboard = ui.cabinet_keyboard()
+        if ui.cabinet_paused():
+            text = "Кабинет временно закрыт. Расшифровки и протоколы доступны в чате."
+        else:
+            text = "Кабинет транскрибатора" if keyboard else "Кабинет пока не подключён."
+        await message.answer(text, reply_markup=keyboard)
 
     @router.message(Command('help'))
     async def help_handler(message: Message):
@@ -77,7 +121,6 @@ def register(router, backend):
             return
         await message.answer('Диагностика\nДоступ разрешён.\n'
                              f'Ваш Telegram ID: {message.from_user.id}\n'
-                             f'Локальная модель: {os.getenv("OLLAMA_MODEL","qwen3.5:4b-q4_K_M")}\n'
                              f'Генератор протокола: {"настроен" if os.getenv("OPENAI_API_KEY","").strip() else "не настроен"}.\n'
                              'Это проверка конфигурации, а не доступности сервисов.')
 
@@ -94,18 +137,17 @@ def register(router, backend):
         await message.answer('Ввод отменён. Сохранённые материалы остались.',reply_markup=ui.menu_keyboard())
         store.cancel_ready_actions(message.from_user.id)
 
-    EVENT_PROMPT = ('Новое событие\n\nПришлите название, дату, время и длительность. Например:\n'
-                    'Обсуждение проекта; начало: завтра в 14:00; длительность: 45 минут; календарь: Работа.\n'
-                    'Или отдельно: дата: 21.10.2026; время: 14:00.\n'
-                    'Календарь выберите из доступных в черновике. Создание — после подтверждения. '
-                    'Запись встречи не требуется.')
-
     @router.message(Command('event'))
     async def event_command(message: Message):
         if not backend.is_allowed(message):
             await reject_access(message)
             return
         user = message.from_user.id
+        from miniapp_tools import cabinet_submission
+        submission = cabinet_submission.get()
+        if submission:
+            await accept_event(message, message.text.split(maxsplit=1)[1].strip(), submission)
+            return
         store.clear_edit_request(user)
         store.cancel_ready_actions(user)
         material_checks.clear_input(user)
@@ -115,7 +157,7 @@ def register(router, backend):
         parts = (message.text or '').split(maxsplit=1)
         text = parts[1].strip() if len(parts) > 1 else ''
         if not text:
-            await message.answer(EVENT_PROMPT, reply_markup=ui.menu_keyboard())
+            await ui.begin_input(message, user, 'event')
             return
         await accept_event(message, text)
 
@@ -128,29 +170,29 @@ def register(router, backend):
             await reject_access(message)
             return
         user = message.from_user.id
-        material_checks.clear_input(user)
-        store.cancel_ready_actions(user)
-        store.clear_edit_request(user)
-        from review_ui import _deck_edit_requests
-        _deck_edit_requests.pop(user,None)
-        store.set_input_mode(user,None)
+        ui.reset_input(user)
         if message.text == ui.MATERIALS:
             await ui.history(message,user)
+        elif message.text == ui.TRANSCRIPTS:
+            await ui.history(message, user, transcripts=True)
+        elif message.text == ui.RECORDINGS:
+            if os.getenv('TELEMOST_SPOOL'):
+                from telemost_ui import listing
+                await listing(message, user, compact=True)
+            else:
+                await message.answer('Запись по ссылке сейчас недоступна.',
+                                     reply_markup=ui.markup([[ui.button('В главное меню', 'm:home')]]))
+        elif message.text in {ui.MAIN_MENU, ui.MORE, ui.TASKS}:
+            text, keyboard = ui.section('tasks' if message.text == ui.TASKS else 'more')
+            await message.answer(text, reply_markup=keyboard)
         elif message.text == ui.HELP:
             await message.answer(ui.help_text(),reply_markup=ui.help_keyboard())
         elif message.text == ui.CARD:
-            store.set_input_mode(user,'card')
-            await message.answer('Новая карточка\n\nНапишите поручение или отправьте голос.\n'
-                                 'Можно указать: доска: Маркетинг; исполнитель: Анна; срок: 2026-10-15.\n'
-                                 'Поля можно будет изменить перед созданием.',reply_markup=ui.menu_keyboard())
+            await ui.begin_input(message, user, 'card')
         elif message.text == ui.MEETING:
-            store.set_input_mode(user,'meeting')
-            await message.answer('Отправьте аудио или видео встречи.\n'
-                                 'Получите расшифровку с таймкодами, очищенный текст и предложения действий.\n'
-                                 'Протокол через внешний сервис готовится после отдельного согласия.',reply_markup=ui.menu_keyboard())
+            await ui.begin_input(message, user, 'meeting')
         elif message.text == ui.EVENT:
-            store.set_input_mode(user, 'event')
-            await message.answer(EVENT_PROMPT, reply_markup=ui.menu_keyboard())
+            await ui.begin_input(message, user, 'event')
         elif message.text in {'Встречи сегодня', 'Свободное время'}:
             from calendar_ui import entry
             await entry(message, user, 'free' if message.text == 'Свободное время' else 'agenda')
@@ -168,11 +210,15 @@ def register(router, backend):
                               transcript_name='',checked_name='',cloud_saved=0,cloud_access=0)
         return checked, result.status
 
-    async def save_local_card(material_id,user_id,text,timecode='',*,evidence_quote=None):
+    async def save_local_card(material_id,user_id,text,*,segments=None):
         material = store.get_material(material_id,user_id)
-        draft = draft_from_text(text,timecode=timecode)
-        if evidence_quote is not None and draft.get('tasks'):
-            draft['tasks'][0]['evidence_quote'] = evidence_quote
+        from datetime import datetime, timezone
+        reference = datetime.fromtimestamp(material['created_at'],timezone.utc)
+        if segments:
+            from voice_draft import draft_from_voice
+            draft = draft_from_voice(segments, reference=reference)
+        else:
+            draft = draft_from_text(text, reference=reference)
         raw = material['raw_text']
         draft_id = store.save_draft(user_id,material.get('transcript_name') or material['source_name'],raw,draft,
                                     source_recording_name=material.get('recording_name'),
@@ -215,6 +261,21 @@ def register(router, backend):
             await reject_access(message)
             return
         from telegram_receipts import text_key
+        from miniapp_tools import cabinet_submission
+        submission = cabinet_submission.get()
+        if submission:
+            user, text = message.from_user.id, message.text.split(maxsplit=1)[1].strip()
+            material, _ = store.admit_text(user, submission, text)
+            if material["raw_text"] != text:
+                await message.answer("Запрос уже был использован для другого черновика.")
+                return
+            await create_text_card(message, material["id"], user)
+            return
+        if text.startswith('/') and len(text.split(maxsplit=1)) == 1:
+            user = message.from_user.id
+            ui.reset_input(user)
+            await ui.begin_input(message, user, 'card')
+            return
         submission_key = text_key(message,message.from_user.id)
         from report_ui import consume_text as receive_direction
         if await receive_direction(message):
@@ -256,7 +317,7 @@ def register(router, backend):
         if store.get_input_mode(user) == 'event':
             await accept_event(message, text)
             return
-        material, created = store.admit_text(user,submission_key,text)
+        material, created = store.admit_text(user,submission_key,text,received_at=int(message.date.timestamp()))
         material_id = material['id']
         if store.get_input_mode(user) != 'card':
             await message.answer('Создать карточку из этого текста?',reply_markup=ui.markup([
@@ -264,15 +325,18 @@ def register(router, backend):
             return
         await create_text_card(message,material_id,user)
 
-    async def accept_event(message, text):
+    async def accept_event(message, text, submission=None):
         if not text or len(text) > 12000:
             await message.answer('Пришлите запрос длиной от 1 до 12000 символов.')
             return
         from telegram_receipts import text_key
-        material, _ = store.admit_text(message.from_user.id, text_key(message, message.from_user.id),
+        material, _ = store.admit_text(message.from_user.id, submission or text_key(message, message.from_user.id),
                                       text, kind='text_event', received_at=int(message.date.timestamp()))
         if not store.is_text_event(material):
             await message.answer('Это сообщение уже сохранено как поручение. Для события отправьте новый запрос.')
+            return
+        if submission and material["raw_text"] != text:
+            await message.answer("Запрос уже был использован для другого черновика.")
             return
         await create_text_event(message, material)
 
@@ -288,7 +352,9 @@ def register(router, backend):
                                         source_kind='text', material_id=material['id'])
         else:
             draft_id = material['draft_id']
-        store.set_input_mode(user, None)
+        from miniapp_tools import cabinet_submission
+        if not cabinet_submission.get():
+            store.set_input_mode(user, None)
         await send_review_intro(message, draft_id, user)
 
     @router.callback_query(F.data.startswith('t:event:'))
@@ -310,7 +376,9 @@ def register(router, backend):
             draft_id = await save_local_card(material_id,user,item['raw_text'])
         else:
             draft_id = item['draft_id']
-        store.set_input_mode(user,None)
+        from miniapp_tools import cabinet_submission
+        if not cabinet_submission.get():
+            store.set_input_mode(user,None)
         from review_ui import send_review_intro
         await send_review_intro(message,draft_id,user)
 
@@ -336,6 +404,12 @@ def register(router, backend):
             await query.answer('Откройте встречу через «Мои материалы» и подтвердите заново.',show_alert=True)
             return
         material = store.get_material(parts[1],query.from_user.id)
+        if material and material['kind'] == 'meeting' and ui.cabinet_paused():
+            await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол».', show_alert=True)
+            return
+        if material and material['kind'] == 'meeting' and ui.cabinet_url():
+            await query.answer('Подготовьте протокол локально в кабинете.', show_alert=True)
+            return
         if (not material or material['kind']!='meeting' or not os.getenv('OPENAI_API_KEY','').strip()
             or len(material['checked_text'])>int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
             await query.answer('Протокол сейчас недоступен.',show_alert=True)
@@ -379,7 +453,9 @@ def register(router, backend):
 
     @router.message(F.document | F.audio | F.voice | F.video | F.video_note)
     async def media_handler(message: Message, bot, *, owner_id=None, attachment_override=None,
-                            selected_mode=None, source_recording_name=None, upload_id=None):
+                            selected_mode=None, source_recording_name=None, upload_id=None, received_at=None):
+        from miniapp_tools import running_in_cabinet
+        cabinet = running_in_cabinet.get()
         if owner_id is None and not backend.is_allowed(message):
             await reject_access(message)
             return
@@ -391,8 +467,11 @@ def register(router, backend):
         if not attachment:
             await message.answer('Формат не поддерживается. Отправьте M4A, MP3, WAV, OGG, MP4, MOV, MKV или WEBM.')
             return
-        chat_id = getattr(getattr(message,'chat',None),'id',user)
+        chat_id = 0 if cabinet else getattr(getattr(message,'chat',None),'id',user)
         message_id = getattr(message,'message_id',None)
+        message_date = getattr(message, 'date', None)
+        if received_at is None and not upload_id and isinstance(message_date, datetime):
+            received_at = int(message_date.timestamp())
         submission_key = (f'upload:{upload_id}' if upload_id else
                           f'telegram:{user}:{chat_id}:{message_id}' if isinstance(message_id,int) and not source_recording_name
                           else f'local:{user}:{secrets.token_urlsafe(12)}')
@@ -406,8 +485,8 @@ def register(router, backend):
             await message.answer(ui.material_text(material),reply_markup=ui.material_buttons(material),parse_mode=None)
             return
         from review_ui import _deck_edit_requests
-        if store.get_edit_request(user) or user in _deck_edit_requests:
-            await message.answer('Сейчас редактируется поле карточки. Отмените ввод кнопкой «Меню» перед новой записью.')
+        if not cabinet and (store.get_edit_request(user) or user in _deck_edit_requests):
+            await message.answer('Сначала сохраните правку или отправьте /cancel. Затем прикрепите запись.')
             return
         file_id,filename,file_size = attachment
         maximum = int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024)))
@@ -415,21 +494,25 @@ def register(router, backend):
             await message.answer(f'Файл слишком большой. Максимум: {maximum//(1024*1024)} МБ.')
             return
         mode = selected_mode or store.get_input_mode(user)
+        if mode is None and any(getattr(message, field, None) for field in ('audio', 'video', 'document')):
+            mode = 'meeting'
         if mode == 'event':
             await message.answer('Для отдельного события пришлите текст с названием, датой и временем. '
-                                 'Для обработки записи выберите «Обработать встречу».')
+                                 'Чтобы расшифровать запись, нажмите «Отменить» и прикрепите файл заново.')
             return
         if mode is None:
-            token = store.save_pending_upload(user,file_id,filename,file_size,submission_key=submission_key)
-            await message.answer('Что сделать с этой записью?',reply_markup=ui.markup([
-                [ui.button('Создать карточку',f'u:card:{token}')],
-                [ui.button('Обработать встречу',f'u:meeting:{token}')],
-                [ui.button('Меню','m:home')]]))
+            token = store.save_pending_upload(user,file_id,filename,file_size,submission_key=submission_key,
+                                              received_at=received_at)
+            await message.answer('Это запись встречи или голосовое поручение?',reply_markup=ui.markup([
+                [ui.button('Создать задачу из голоса',f'u:card:{token}')],
+                [ui.button('Расшифровать встречу',f'u:meeting:{token}')]]))
             return
         if mode not in {'card','meeting'}:
             return
         kind = 'voice_card' if mode=='card' else 'meeting'
-        stamp = datetime.now(ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))).strftime('%Y-%m-%d_%H-%M-%S')
+        tz = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
+        source_time = datetime.fromtimestamp(received_at, tz) if received_at is not None else datetime.now(tz)
+        stamp = source_time.strftime('%Y-%m-%d_%H-%M-%S')
         stamp += '_' + secrets.token_hex(3)
         original_filename = filename
         if source_recording_name:
@@ -441,27 +524,38 @@ def register(router, backend):
                 file_id=file_id,file_size=file_size,source_name=filename,kind=kind,
                 original_filename=original_filename,stamp=stamp,
                 recording_target=source_recording_name or f'{stamp}_{backend.safe_filename(filename)}',
-                source_recording_name=source_recording_name or '',upload_id=upload_id)
+                source_recording_name=source_recording_name or '',upload_id=upload_id,clear_input=not cabinet,
+                received_at=received_at)
         except jobs.QueueFull:
             await message.answer('Ваша очередь заполнена. Дождитесь обработки принятых записей и отправьте новую позже.')
             return
         if not job:
-            await message.answer('Выбор записи уже завершён или устарел. Откройте «Мои материалы».')
+            await message.answer('Выбор уже завершён или устарел. Проверьте «Мои расшифровки» или «Черновики».')
             return
         if created:
-            await media_runner.accept(job,message,bot)
+            if cabinet:
+                media_runner.wake.set()
+                await message.answer("Запись в очереди. Статус доступен в разделе «Записи».")
+            else:
+                await media_runner.accept(job,message,bot)
 
     @router.callback_query(F.data.startswith('m:retry:'))
     async def retry_media_handler(query: CallbackQuery, bot):
+        from miniapp_tools import running_in_cabinet
+        cabinet = running_in_cabinet.get()
         parts = query.data.split(':')
         if (not query.from_user or not ui.authorized(query.from_user.id) or not query.message or len(parts)!=3):
             await query.answer('Нет доступа.',show_alert=True)
             return
         user = query.from_user.id
-        if not jobs.retry(parts[2],user):
+        if not jobs.retry(parts[2],user,cabinet=cabinet):
             await query.answer('Запись уже обрабатывается или продолжение недоступно.',show_alert=True)
             return
         await query.answer('Продолжаю обработку.')
+        if cabinet:
+            media_runner.wake.set()
+            await query.message.answer("Запись снова в очереди. Статус доступен в разделе «Записи».")
+            return
         job = jobs.get(parts[2],user)
         await media_runner.accept(job,query.message,bot)
 
@@ -477,11 +571,11 @@ def register(router, backend):
             return
         upload = jobs.pending_upload(parts[2],query.from_user.id)
         if not upload:
-            await query.answer('Запись уже принята или выбор истёк. Откройте «Мои материалы».',show_alert=True)
+            await query.answer('Запись уже принята или выбор истёк. Проверьте «Мои расшифровки» или «Черновики».',show_alert=True)
             return
         await media_handler(query.message,bot,owner_id=query.from_user.id,
                             attachment_override=(upload['file_id'],upload['filename'],upload['file_size']),selected_mode=parts[1],
-                            upload_id=parts[2])
+                            upload_id=parts[2], received_at=upload['source_sent_at'] or upload['created_at'])
         # The durable queue is committed even if Telegram's callback has expired.
         try:
             await query.answer('Выбор принят.')

@@ -34,16 +34,57 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
     def confirm(self, query):
         return query.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data
 
-    async def test_help_exposes_all_commands_and_button_routes(self):
+    async def test_simple_menu_and_help_keep_advanced_routes_available(self):
+        self.assertEqual([[button.text for button in row] for row in ui.menu_keyboard().keyboard],
+                         [['Главное меню'], ['Мои материалы', 'Задачи']])
+        self.assertNotIn('Кабинет', ui.home_text())
+        self.assertNotIn('/task', ui.help_text())
         for command in ['start','help','task','tasks','materials','drafts','reprocess','status','cancel']:
-            self.assertIn('/'+command, ui.help_text())
-        callbacks = {b.callback_data for row in ui.help_keyboard().inline_keyboard for b in row}
-        self.assertTrue({'d:back','m:legacy','m:repair','m:diagnostics','m:cancel','m:home','m:history:0'} <= callbacks)
+            self.assertIn('/'+command, ui.reference_text())
+        callbacks = {b.callback_data for name in ('more', 'tasks', 'calendar', 'projects', 'connections')
+                     for row in ui.section(name)[1].inline_keyboard for b in row}
+        self.assertTrue({'m:input:card', 'm:input:event', 'd:back', 'm:legacy', 'm:repair',
+                         'tm:list:0', 'm:history:0'} <= callbacks)
+        self.assertFalse({'m:diagnostics', 'm:cancel', 'm:home'} & callbacks)
         query = self.query('m:diagnostics')
         query.message.model_copy = lambda update: SimpleNamespace(**update)
         with patch.object(ui,'diagnostics_handler',new=AsyncMock(),create=True) as diagnostics:
             await ui.navigation_callback(query)
             self.assertEqual(diagnostics.await_args.args[0].from_user.id,101)
+
+    async def test_left_menu_exposes_active_commands_independently_of_the_keyboard(self):
+        import bot
+
+        def commands(*, telemost=False, zoom=False, cabinet=False):
+            return [entry.command for entry in bot.chat_commands(
+                telemost_enabled=telemost, zoom_enabled=zoom, cabinet_enabled=cabinet)]
+
+        base = commands()
+        self.assertEqual(len(base), len(set(base)))
+        self.assertEqual(set(base), {
+            'start', 'transcripts', 'materials', 'reprocess', 'task', 'tasks', 'mytasks',
+            'control', 'drafts', 'event', 'agenda', 'free', 'wiki', 'project', 'history',
+            'report', 'employee', 'direction', 'conference', 'account', 'help', 'status', 'cancel',
+        })
+        self.assertEqual(set(commands(telemost=True, zoom=True, cabinet=True)) - set(base),
+                         {'meetings', 'telemost', 'zoom', 'cabinet'})
+
+    async def test_transcripts_show_only_owned_meetings_in_date_order(self):
+        older = store.create_material(101, 'Первая встреча', 'meeting')
+        latest = store.create_material(101, 'Новая встреча', 'meeting')
+        store.create_material(101, 'Черновик поручения', 'text_card')
+        store.create_material(202, 'Чужая встреча', 'meeting')
+        with store._connect() as connection:
+            connection.execute('UPDATE materials SET created_at=0 WHERE id=?', (older,))
+        message = SimpleNamespace(answer=AsyncMock())
+        await ui.history(message, 101, transcripts=True)
+        text = message.answer.await_args.args[0]
+        self.assertLess(text.index('Новая встреча'), text.index('Первая встреча'))
+        self.assertNotIn('Черновик поручения', text)
+        self.assertNotIn('Чужая встреча', text)
+        rows = message.answer.await_args.kwargs['reply_markup'].inline_keyboard
+        self.assertEqual([row[0].callback_data for row in rows], [f'm:open:{latest}', f'm:open:{older}', 'm:home'])
+        self.assertRegex(rows[1][0].text, r'01\.01\.1970 \d\d:\d\d')
 
     async def test_durable_action_latest_owner_expiry_and_restart(self):
         resource=actions.deck_resource(1,2,3)
@@ -168,6 +209,10 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(nc.NextcloudError,'доступ владельцу'):
                 await nc._file_browser_link('Записи встреч','synthetic.ogg')
             access.assert_awaited_once_with('Записи встреч')
+        with patch.object(nc, '_request', new=AsyncMock(return_value=(207, props))), \
+             patch.object(nc, 'source_folder_access', new=AsyncMock(return_value=True)), \
+             patch.dict(os.environ, {'NEXTCLOUD_PUBLIC_URL': 'https://cloud.example'}):
+            self.assertEqual(await nc._file_browser_link('Записи встреч', 'synthetic.ogg'), 'https://cloud.example/f/123')
 
     async def test_sources_show_each_result_without_inventing_missing_file(self):
         with patch.object(nc,'_file_browser_link',new=AsyncMock(side_effect=[None,'http://synthetic.invalid/file/2',nc.NextcloudError('Нет доступа')])):
@@ -249,7 +294,7 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
              patch('bot.get_model',new=AsyncMock()) as model:
             await bot.media_handler(message,SimpleNamespace(),selected_mode='meeting')
             model.assert_not_awaited()
-            self.assertIn('редактируется',message.answer.await_args.args[0])
+        self.assertIn('/cancel', message.answer.await_args.args[0])
 
     async def test_destination_creation_is_owner_confirmed_and_single_use(self):
         from card_draft import draft_from_text
