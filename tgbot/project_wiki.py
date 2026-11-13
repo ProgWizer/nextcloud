@@ -1,13 +1,17 @@
 """Private, automatically maintained navigation for the user's Deck projects."""
 import asyncio
 import logging
+import os
 import re
 from urllib.parse import quote
 
+import display_dates
 import identity
 import nextcloud_objects as nc
 import project_recordings as recordings
 import project_summary as summary
+import task_control
+import task_schema
 import wiki_sources as wiki
 import workflow_store as store
 from protocol_links import markdown_label
@@ -169,6 +173,22 @@ def _other_sections(collectives, own_id):
     return {int(c["id"]): str(c["name"]) for c in collectives if int(c["id"]) != own_id and c.get("name")}
 
 
+def _task_line(board_id, stack, card):
+    try:
+        _, _, meta = task_schema.parse(card.get("description"))
+        state = task_control.state(card, meta)
+        assignees = task_schema.assignees(card)
+    except (task_schema.TaskFormatError, ValueError, TypeError):
+        state, assignees = "unknown", []
+    people = ", ".join(person["name"] for person in assignees) or "не назначен"
+    url = nc._public_url(f"/apps/deck/#/board/{int(board_id)}/card/{int(card['id'])}")
+    title = markdown_label(card.get("title") or "Без названия")
+    column = markdown_label(stack.get("title") or "Без колонки")
+    assignee_text = markdown_label(people)
+    return (f"- [{title}]({url}) — {column}; {task_control.LABELS[state]}; "
+            f"исполнитель: {assignee_text}; срок: {display_dates.due(card.get('duedate'))}.")
+
+
 async def _linked_articles(board, card_ids, collective_id, server):
     links, _ = await summary.related_materials(card_ids)
     saved = summary.mapping(board)
@@ -218,6 +238,16 @@ async def synchronize(user, allowed):
                                    nc.create_collective, check_identity)
         if not collective or collective.get("level") != 9 or not await recordings.private_section(collective, actor.uid):
             return
+        service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+        if not service_uid:
+            logging.warning("Project Wiki service access deferred: NEXTCLOUD_SERVICE_UID is not configured")
+        elif service_uid == actor.uid:
+            raise ValueError("UID служебной учётки совпадает с владельцем личной Wiki")
+        else:
+            await check_identity()
+            await nc.ensure_collective_member(collective, service_uid)
+            if not await recordings.private_section(collective, actor.uid):
+                raise ValueError("Состав участников личной Wiki изменился")
         collective_id = int(collective["id"])
 
         async def check_private():
@@ -271,8 +301,16 @@ async def synchronize(user, allowed):
                 links = await _linked_articles(board, {int(c["id"]) for c in cards}, collective_id, key[0])
                 deck = nc._public_url(f"/apps/deck/#/board/{board}")
                 lines = [MATERIALS, "", f"[Доска задач]({deck}) · [Встречи и записи]({wiki.page_link(collective, meetings)})",
-                         "", f"Задач на доске: {len(cards)}. Завершено: {sum(bool(c.get('done')) for c in cards)}.",
-                         "", "### Связанные статьи", ""]
+                         "", f"Всего задач: {len(cards)}. Завершено: {sum(bool(c.get('done')) for c in cards)}.",
+                         "", "### Задачи", ""]
+                if cards:
+                    by_card = {int(card["id"]): stack for stack in stacks
+                               for card in stack.get("cards") or [] if card.get("id")}
+                    lines.extend(_task_line(board, by_card[int(card["id"])], card)
+                                 for card in cards if int(card["id"]) in by_card)
+                else:
+                    lines.append("На доске пока нет задач.")
+                lines += ["", "### Связанные статьи", ""]
                 lines.extend(f"- [{markdown_label(label)}]({url})" for url, label in links)
                 if not links:
                     lines.append("Пока нет связанных статей.")

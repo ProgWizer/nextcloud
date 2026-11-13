@@ -10,7 +10,7 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
 
 import aiohttp
 
@@ -606,6 +606,50 @@ async def create_collective(name: str) -> dict:
         except Exception:
             logging.exception('Wiki section created but configured owner membership is unconfirmed')
     return created
+
+
+async def ensure_collective_member(collective: dict, uid: str) -> None:
+    """Add and verify one local user in a bot-managed Collective's Circle.
+
+    This is called only while the current personal account owns the generated
+    project section. The user's service account is the only additional member;
+    callers must separately verify the complete membership set and sharing state.
+    """
+    import identity
+
+    if identity.actor_id() is None:
+        raise NextcloudError("Для изменения участников Wiki нужен её личный владелец")
+    uid = str(uid).strip()
+    circle_id = str(collective.get("circleId") or "").strip()
+    collective_id = int(collective.get("id") or 0)
+    if not uid or not circle_id or collective_id <= 0:
+        raise NextcloudError("Collective не вернул проверяемые идентификаторы")
+    path = "/ocs/v2.php/apps/circles/circles/" + quote(circle_id, safe="") + "/members"
+
+    async def members():
+        result = await _json("GET", path)
+        if not isinstance(result, list):
+            raise NextcloudError("Circles не вернул участников Wiki")
+        return result
+
+    current = await members()
+    if not any(str(member.get("userId") or "") == uid
+               for member in current if isinstance(member, dict)):
+        # Circles' OCS controller reads memberAdd arguments as form parameters.
+        await _request("POST", path, data=urlencode({"userId": uid, "type": 1}).encode(),
+                       extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
+                       expected=(200,))
+    current = await members()
+    if not any(str(member.get("userId") or "") == uid
+               for member in current if isinstance(member, dict)):
+        raise NextcloudError("Добавление служебного аккаунта в Wiki не подтвердилось")
+
+    # Confirm access using the service credentials themselves, not the owner's
+    # response to the membership request.
+    with identity.service_scope():
+        visible = await list_collectives(include_readonly=True)
+    if not any(int(item.get("id") or 0) == collective_id for item in visible):
+        raise NextcloudError("Служебный аккаунт пока не видит созданную Wiki")
 
 
 def _safe_path(*parts: str) -> str:

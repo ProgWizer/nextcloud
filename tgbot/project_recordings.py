@@ -243,7 +243,17 @@ async def private_section(collective, uid):
     shares = await nc._json("GET", f"{nc.COLLECTIVES_PATH}/collectives/{int(collective['id'])}/shares")
     if not isinstance(members, list) or not isinstance(shares, list):
         raise ValueError("Не подтверждены права на раздел Wiki.")
-    if (len(members) != 1 or members[0].get("userId") != uid or members[0].get("level") != 9
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    allowed = {str(uid)}
+    if service_uid:
+        allowed.add(service_uid)
+    by_uid = {str(member.get("userId") or ""): member for member in members
+              if isinstance(member, dict) and member.get("userId")}
+    owner = by_uid.get(str(uid))
+    service_member = by_uid.get(service_uid) if service_uid else None
+    if (not set(by_uid).issubset(allowed) or not owner or owner.get("level") != 9
+            or (service_uid and service_uid != str(uid) and service_member
+                and service_member.get("level") != 1)
             or shares or collective.get("shareToken")):
         return False
     files_shares = await nc._json("GET", "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")
