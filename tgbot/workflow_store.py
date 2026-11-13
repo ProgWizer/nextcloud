@@ -260,6 +260,8 @@ def initialize() -> None:
     initialize_project_file_access()
     from meeting_storage import initialize as initialize_meeting_storage
     initialize_meeting_storage()
+    from protocol_storage import initialize as initialize_protocol_storage
+    initialize_protocol_storage()
 
 
 def _id() -> str:
@@ -925,10 +927,11 @@ def claim_generation(material_id: str, user_id: int, version: str) -> dict | Non
     raise MaterialNeedsLocalReview
 
 
-def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> None:
+def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> bool:
     with _connect() as connection:
-        connection.execute("UPDATE materials SET generation_state='done',draft_id=?,protocol_text=?,updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
-                           (draft_id,protocol,int(time.time()),material_id,user_id))
+        cursor = connection.execute("UPDATE materials SET generation_state='done',draft_id=?,protocol_text=?,updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
+                                    (draft_id,protocol,int(time.time()),material_id,user_id))
+    return cursor.rowcount == 1
 
 
 def generation_attention(material_id: str, user_id: int, *, failure_stage: str | None = None) -> None:

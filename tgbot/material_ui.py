@@ -741,7 +741,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
             lines.append(f"\n{source['label']}\nПапка: {source['folder']}\n{source['message']}")
             if browser_links and source.get('url'):
                 rows.append([InlineKeyboardButton(text=source['label'], url=source['url'])])
-        if item['recording_name'] or item['raw_text'] or item['checked_text']:
+        if item['recording_name'] or item['raw_text'] or item['checked_text'] or item['protocol_text']:
             rows.append([button('Скачать файлы в Telegram', f'm:files:{item["id"]}')])
         rows.append([button('К итогам', f'm:open:{item["id"]}'), button(HOME, 'm:home')])
         await present(query, '\n'.join(lines), markup(rows),

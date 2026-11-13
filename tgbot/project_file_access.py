@@ -166,6 +166,8 @@ async def serve(allowed_users) -> None:
             inbox = [dict(row) for row in db.execute("""SELECT id,user_id,storage_folder
                 FROM materials WHERE storage_folder LIKE '%/Входящие/Встречи/%'
                 AND cloud_saved=1 AND cloud_access=0 ORDER BY updated_at DESC LIMIT 100""")]
+        import protocol_storage
+        await protocol_storage.sync_pending(allowed_users)
         import meeting_storage
         for row in inbox:
             if row['user_id'] not in allowed_users():

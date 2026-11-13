@@ -453,8 +453,20 @@ def register(router, backend):
             markdown = backend.render_draft_markdown(draft,usage)
             draft_id = store.save_draft(query.from_user.id,claimed.get('transcript_name') or claimed['source_name'],claimed['checked_text'],draft,
                                        source_recording_name=claimed.get('recording_name'))
-            store.finish_generation(claimed['id'],query.from_user.id,draft_id,markdown)
-            await progress.edit_text('Протокол готов. Проверьте предложения перед созданием.')
+            finished = store.finish_generation(claimed['id'],query.from_user.id,draft_id,markdown)
+            protocol_saved = False
+            if finished:
+                import protocol_storage
+                protocol_saved = await protocol_storage.sync_one(claimed['id'], query.from_user.id)
+            if not finished:
+                message = ('Не удалось закрепить протокол в записи встречи. Откройте материал и проверьте его; '
+                           'повторный запрос к модели автоматически не выполняется.')
+            elif protocol_saved:
+                message = 'Протокол готов и сохранён в папке встречи Nextcloud. Проверьте предложения перед созданием.'
+            else:
+                message = ('Протокол готов. Сохранение в Nextcloud повторится автоматически; '
+                           'проверьте предложения перед созданием.')
+            await progress.edit_text(message)
             await ui.send_material(query.message,claimed['id'],query.from_user.id)
             logging.info('Protocol completed: model=%s input_tokens=%s output_tokens=%s',usage.get('model'),usage.get('input_tokens'),usage.get('output_tokens'))
         except UnsupportedOpenAIRegion:

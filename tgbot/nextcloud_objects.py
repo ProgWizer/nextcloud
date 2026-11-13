@@ -810,6 +810,32 @@ async def material_sources(material: dict) -> list[dict]:
             except Exception:
                 result['message'] = 'Не удалось проверить файл. Попробуйте открыть этот экран позже.'
         rows.append(result)
+    if material.get('protocol_text'):
+        import protocol_storage
+        location = protocol_storage.info(material)
+        folder, name = location['folder'], location['file_name']
+        result = {'label': 'Протокол', 'folder': folder, 'url': None}
+        if not location['saved']:
+            result['message'] = 'Протокол подготовлен; сохранение в Nextcloud будет повторено автоматически.'
+        else:
+            try:
+                if storage_folder:
+                    if not storage_access:
+                        raise NextcloudError('Доступ к папке проекта ещё не подтверждён.')
+                    with identity.service_scope():
+                        props = await _file_properties(folder, name)
+                    value = props.get('{http://owncloud.org/ns}fileid')
+                    file_id = value.text if value is not None else None
+                    result['url'] = file_browser_url(file_id) if file_id and file_id.isascii() and file_id.isdigit() else None
+                else:
+                    result['url'] = await _file_browser_link(folder, name)
+                result['message'] = ('Сохранено в Nextcloud.' if result['url'] else
+                                     'Файл недоступен. Проверьте его сохранение и доступы.')
+            except NextcloudError as exc:
+                result['message'] = str(exc)
+            except Exception:
+                result['message'] = 'Не удалось проверить файл. Попробуйте открыть этот экран позже.'
+        rows.append(result)
     return rows
 
 

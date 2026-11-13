@@ -395,7 +395,9 @@ def create_app(token, allowed_users, bot_username, extensions, telemost_enabled,
             return fail(409, "Протокол уже изменился. Ваш текст сохранён в поле. Скопируйте правки, чтобы сверить их с текущей версией.")
         if state == "unavailable":
             return fail(409, "Этот протокол сейчас недоступен для редактирования.")
-        return web.json_response({"text": text, "version": local_protocol.version(text)})
+        import protocol_storage
+        cloud_saved = await protocol_storage.sync_one(request.match_info["id"], identity.actor_id())
+        return web.json_response({"text": text, "version": local_protocol.version(text), "cloud_saved": cloud_saved})
 
     async def active(request):
         user = identity.actor_id()

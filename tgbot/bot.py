@@ -180,7 +180,8 @@ def write_transcript(filename: str, segments: list, language_probability: float 
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None) -> None:
+async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None,
+                              timeout_seconds: int = 1800) -> None:
     credential = identity.credentials()
     base_url, username, password = credential.base, credential.uid, credential.password
 
@@ -193,7 +194,9 @@ async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | N
     dav_root = f"{base_url}/remote.php/dav/files/{safe_user}"
     folder_url = f"{dav_root}/{safe_folder}"
     file_url = f"{folder_url}/{safe_filename}"
-    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
+    if not 1 <= timeout_seconds <= 1800:
+        raise ValueError('Invalid Nextcloud upload timeout')
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=20)
     auth_header = aiohttp.BasicAuth(credential.login, password).encode()
     tls = identity.tls_options(personal=identity.actor_id() is not None, url=folder_url)
 

@@ -195,7 +195,9 @@
       protocolVersion = result.version;
       $("edit-protocol").hidden = false;
       endProtocolEdit();
-      $("protocol-status").textContent = "Изменения сохранены.";
+      $("protocol-status").textContent = result.cloud_saved
+        ? "Изменения сохранены и загружены в Nextcloud."
+        : "Изменения сохранены. Выгрузка в Nextcloud повторится автоматически.";
       $("download-protocol").focus();
     } catch (error) {
       if (protocolEdit === edit) {

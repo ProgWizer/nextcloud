@@ -127,13 +127,16 @@ def complete(item, protocol=None):
         current = db.execute("SELECT * FROM materials WHERE id=? AND user_id=? AND generation_state='generating' "
                              "AND generation_nonce=?", (item["id"], item["user_id"], item["generation_nonce"])).fetchone()
         if not current:
-            return
+            return False
         if protocol and current["status"] == "passed" and store.material_version(current) == store.material_version(item):
-            db.execute("""UPDATE materials SET generation_state='done', generation_nonce=NULL, protocol_text=?,
+            cursor = db.execute("""UPDATE materials SET generation_state='done', generation_nonce=NULL, protocol_text=?,
                          updated_at=? WHERE id=?""", (protocol, int(time.time()), item["id"]))
+            completed = cursor.rowcount == 1
         else:
-            db.execute("""UPDATE materials SET generation_state='ready', generation_nonce='local:failed',
+            cursor = db.execute("""UPDATE materials SET generation_state='ready', generation_nonce='local:failed',
                          updated_at=? WHERE id=?""", (int(time.time()), item["id"]))
+            completed = False
+    return completed
 
 
 def batches(text):
@@ -242,7 +245,9 @@ async def process_next(allowed_users, unload):
             finally:
                 await unload()
             if user in allowed_users() and identity.binding(user) == binding:
-                complete(item, protocol)
+                if complete(item, protocol):
+                    import protocol_storage
+                    await protocol_storage.sync_one(item["id"], user)
             else:
                 complete(item)
     except asyncio.CancelledError:
