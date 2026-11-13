@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 
 import workflow_store as store
@@ -23,6 +25,8 @@ def initialize() -> None:
             server TEXT NOT NULL, board_id INTEGER NOT NULL, folder_name TEXT NOT NULL,
             title TEXT NOT NULL, created_at INTEGER NOT NULL,
             PRIMARY KEY(server,board_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS meeting_storage_names (
+            material_id TEXT PRIMARY KEY, folder_name TEXT NOT NULL, created_at INTEGER NOT NULL)""")
 
 
 def _safe_component(value: str) -> str:
@@ -32,6 +36,67 @@ def _safe_component(value: str) -> str:
     while len(name.encode("utf-8")) > 180:
         name = name[:-1].rstrip(" .")
     return name or "Без названия"
+
+
+def _meeting_folder_base(material_id: str) -> str:
+    with store._connect() as db:
+        material = db.execute("SELECT source_name,created_at FROM materials WHERE id=?",
+                              (material_id,)).fetchone()
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        job = db.execute("SELECT stamp,recording_target FROM media_jobs WHERE material_id=?",
+                         (material_id,)).fetchone() if "media_jobs" in tables else None
+    if not material:
+        raise ValueError("Unknown meeting")
+
+    stamp = str(job["stamp"] or "") if job else ""
+    target = str(job["recording_target"] or "") if job else ""
+    recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", stamp)
+    if not recording:
+        recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", target)
+    if recording:
+        date, clock = recording.groups()
+    else:
+        zone_name = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
+        try:
+            zone = ZoneInfo(zone_name)
+        except Exception:
+            zone = timezone.utc
+        created_at = int(material["created_at"] or 0) or int(datetime.now(timezone.utc).timestamp())
+        moment = datetime.fromtimestamp(created_at, zone)
+        date, clock = moment.strftime("%Y-%m-%d"), moment.strftime("%H-%M-%S")
+
+    title = target[len(stamp) + 1:] if stamp and target.startswith(stamp + "_") else ""
+    if not title:
+        title = str(material["source_name"] or "")
+    title = os.path.basename(title.replace("\\", "/"))
+    title = os.path.splitext(title)[0].strip(" .")
+    if title.casefold() in {"telemost", "zoom"}:
+        source = str(material["source_name"] or "")
+        title = re.sub(r"^(?:Телемост|Zoom)\s*[·:-]\s*", "", source, flags=re.IGNORECASE).strip()
+    if title:
+        return _safe_component(f"{date}_{clock} — {title}")
+    return _safe_component(f"{date}_{clock}")
+
+
+def _meeting_folder_name(material_id: str) -> str:
+    base = _meeting_folder_base(material_id)
+    initialize()
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT folder_name FROM meeting_storage_names WHERE material_id=?",
+                         (material_id,)).fetchone()
+        if row:
+            return str(row["folder_name"])
+        used = {str(row[0]).casefold() for row in db.execute(
+            "SELECT folder_name FROM meeting_storage_names")}
+        candidate = base
+        suffix = 2
+        while candidate.casefold() in used:
+            candidate = _safe_component(f"{base} ({suffix})")
+            suffix += 1
+        db.execute("INSERT INTO meeting_storage_names VALUES(?,?,strftime('%s','now'))",
+                   (material_id, candidate))
+        return candidate
 
 
 def folder(material_id: str, board_id: int = 0, project_name: str | None = None) -> str:
@@ -49,7 +114,7 @@ def folder(material_id: str, board_id: int = 0, project_name: str | None = None)
         group = f"Проекты/{_safe_component(project_name)}"
     else:
         group = "Входящие"
-    return f"{root}/{group}/Встречи/{material_id}"
+    return f"{root}/{group}/Встречи/{_meeting_folder_name(material_id)}"
 
 
 def project_details_for(material_id: str) -> dict | None:
@@ -125,6 +190,20 @@ def folder_for_material(material_id: str) -> str:
     return folder_for_project(material_id) or folder(material_id)
 
 
+def legacy_folder(material_id: str, board_id: int = 0) -> str:
+    """Old path format used the internal material ID as the folder name."""
+    current = folder_for_project(material_id, board_id) if board_id else folder(material_id)
+    if not current:
+        return ""
+    return current.rsplit("/", 1)[0] + "/" + material_id
+
+
+def is_inbox_folder(value: str) -> bool:
+    parts = str(value or "").strip(" /\\").replace("\\", "/").split("/")
+    return any(parts[index:index + 2] == ["Входящие", "Встречи"]
+               for index in range(max(0, len(parts) - 1)))
+
+
 def reserve(material_id: str, user_id: int) -> str:
     """Return the persisted folder; never move a legacy material implicitly."""
     with store._connect() as db:
@@ -157,31 +236,16 @@ def require_service_account() -> None:
         raise RuntimeError("NEXTCLOUD_USER must be meeting_bot for project storage")
 
 
-async def relocate(material_id: str, user_id: int, board_id: int) -> bool:
-    """Move a new-layout meeting after explicit project assignment."""
+async def _move_folder(material_id: str, user_id: int, source: str, destination: str) -> bool:
     import identity
     import nextcloud_objects as nc
 
-    destination = folder_for_project(material_id, board_id)
-    if not destination:
-        return False
-    with store._connect() as db:
-        row = db.execute("SELECT storage_folder FROM materials WHERE id=? AND user_id=?",
-                         (material_id, user_id)).fetchone()
-    if not row or not row[0]:
-        return False  # Legacy material: never infer or move its old files.
-    source = row[0]
     if source == destination:
         return True
-    # Project folders that already contain material are left in place. Only
-    # move an inbox item when its project is explicitly assigned later.
-    if source != folder(material_id):
-        return False
-    if not source.endswith('/Встречи/' + material_id):
-        raise ValueError('Unexpected source folder')
     require_service_account()
     from project_file_access import _shares, _delete
-    owner_uid = identity.credentials().uid
+    with identity.acting_as(user_id):
+        owner_uid = identity.credentials().uid
     with identity.service_scope():
         credential = identity.credentials()
         base = f"{credential.base}/remote.php/dav/files/{quote(credential.uid, safe='')}"
@@ -222,6 +286,47 @@ async def relocate(material_id: str, user_id: int, board_id: int) -> bool:
         db.execute('UPDATE materials SET storage_folder=? WHERE id=? AND user_id=? AND storage_folder=?',
                    (destination, material_id, user_id, source))
     return True
+
+
+async def normalize_inbox(material_id: str, user_id: int) -> bool:
+    """Rename an older ID-based inbox folder and keep it private to its owner."""
+    import identity
+    import project_file_access
+
+    with store._connect() as db:
+        row = db.execute("SELECT storage_folder FROM materials WHERE id=? AND user_id=?",
+                         (material_id, user_id)).fetchone()
+    if not row or not row["storage_folder"]:
+        return False
+    source = str(row["storage_folder"])
+    destination = folder(material_id)
+    if source != destination:
+        if source != legacy_folder(material_id) or not is_inbox_folder(source):
+            return False
+        if not await _move_folder(material_id, user_id, source, destination):
+            return False
+    with identity.acting_as(user_id):
+        owner_uid = identity.credentials().uid
+    return await project_file_access.share_inbox(destination, owner_uid)
+
+
+async def relocate(material_id: str, user_id: int, board_id: int) -> bool:
+    """Move one named meeting folder into its selected project."""
+    destination = folder_for_project(material_id, board_id)
+    if not destination:
+        return False
+    with store._connect() as db:
+        row = db.execute("SELECT storage_folder FROM materials WHERE id=? AND user_id=?",
+                         (material_id, user_id)).fetchone()
+    if not row or not row["storage_folder"]:
+        return False  # Legacy material: never infer or move its old files.
+    source = str(row["storage_folder"])
+    if source == destination:
+        return True
+    allowed = {folder(material_id), legacy_folder(material_id), legacy_folder(material_id, board_id)}
+    if source not in allowed:
+        return False
+    return await _move_folder(material_id, user_id, source, destination)
 
 
 async def finalize_project(material_id: str, user_id: int) -> bool:

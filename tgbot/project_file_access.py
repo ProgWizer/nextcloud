@@ -184,8 +184,19 @@ async def serve(allowed_users) -> None:
                 continue
             board_id = meeting_storage.project_for(row['id'])
             material = store.get_material(row['id'], row['user_id']) or {}
-            if (not board_id or '/Входящие/Встречи/' not in str(material.get('storage_folder') or '')
-                    or not meeting_storage.folder_for_project(row['id'], board_id)):
+            source = str(material.get('storage_folder') or '')
+            if not board_id:
+                if (meeting_storage.is_inbox_folder(source)
+                        and source != meeting_storage.folder(row['id'])):
+                    try:
+                        await meeting_storage.normalize_inbox(row['id'], row['user_id'])
+                    except Exception as exc:
+                        logging.warning('Pending inbox folder rename deferred (%s)', type(exc).__name__)
+                continue
+            destination = meeting_storage.folder_for_project(row['id'], board_id)
+            known_paths = {meeting_storage.folder(row['id']), meeting_storage.legacy_folder(row['id']),
+                           meeting_storage.legacy_folder(row['id'], board_id)}
+            if not destination or source == destination or source not in known_paths:
                 continue
             try:
                 with identity.acting_as(row['user_id']):

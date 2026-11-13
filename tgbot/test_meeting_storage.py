@@ -29,11 +29,13 @@ class MeetingStorageTests(unittest.TestCase):
         material_id = store.create_material(7, 'test.webm', 'meeting')
         first = meeting_storage.reserve(material_id, 7)
         self.assertEqual(first, meeting_storage.folder(material_id))
+        self.assertNotIn(material_id, first)
+        self.assertTrue(first.endswith(' — test'))
         with store._connect() as db:
             db.execute('UPDATE materials SET recording_name=? WHERE id=?', ('recording.webm', material_id))
         self.assertEqual(meeting_storage.reserve(material_id, 7), first)
 
-    def test_legacy_material_keeps_flat_folder(self):
+    def test_legacy_material_is_not_moved_implicitly(self):
         material_id = store.create_material(7, 'old.webm', 'meeting')
         with store._connect() as db:
             db.execute('UPDATE materials SET recording_name=? WHERE id=?', ('old.webm', material_id))
@@ -129,3 +131,4 @@ class MeetingStorageTests(unittest.TestCase):
         self.assertEqual(store.get_material(material_id, 7)['storage_folder'],
                          meeting_storage.folder(material_id, 12, 'Логистика'))
         self.assertNotEqual(source, meeting_storage.folder(material_id, 12, 'Логистика'))
+        self.assertNotIn(material_id, meeting_storage.folder(material_id, 12, 'Логистика'))

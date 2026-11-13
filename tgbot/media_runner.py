@@ -282,6 +282,8 @@ class MediaRunner:
                 if material['kind']=='meeting':
                     try:
                         import meeting_storage
+                        if not meeting_storage.project_for(ident):
+                            await meeting_storage.normalize_inbox(ident, user)
                         await meeting_storage.finalize_project(ident, user)
                     except Exception as exc:
                         logging.warning('Project file relocation deferred (%s)', type(exc).__name__)
