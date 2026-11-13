@@ -54,6 +54,7 @@ import wiki_answers
 import project_recordings
 import project_file_access
 import project_wiki
+import project_materials
 from cabinet_config import cabinet_paused
 from intake import register
 from telegram_receipts import DurableDispatcher
@@ -341,6 +342,9 @@ def chat_commands(*, telemost_enabled, zoom_enabled, cabinet_enabled):
         ("agenda", "Повестка и встречи"),
         ("free", "Найти свободное время"),
         ("wiki", "Задать вопрос по Wiki"),
+        ("context", "Собрать контекст из Wiki и файлов"),
+        ("projectcheck", "Проверить доску и Wiki"),
+        ("projectagenda", "Отчёт по доске и календарям"),
         ("project", "Состояние проекта"),
         ("history", "История изменений проектов"),
         ("report", "Отчёт проектного офиса"),
@@ -405,6 +409,7 @@ async def run() -> None:
     dispatcher.include_router(identity_ui.router)
     dispatcher.include_router(personal_task_ui.router)
     dispatcher.include_router(calendar_ui.router)
+    dispatcher.include_router(project_materials.router)
     dispatcher.include_router(wiki_ui.router)
     dispatcher.include_router(history_ui.router)
     dispatcher.include_router(report_ui.router)
