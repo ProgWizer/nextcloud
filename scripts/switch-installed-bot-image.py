@@ -25,7 +25,7 @@ def main(old_path, tag, image_id):
         deploy.require(current and current["State"]["Running"], "Рабочий бот не найден.")
         ident = current["Id"]
         check_jobs = (
-            "import workflow_store as s; db=s._connect(); "
+            "import workflow_store as s; context=s._connect(); db=context.__enter__(); "
             "tables={row[0] for row in db.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")}; "
             "assert 'telemost_jobs' not in tables or not db.execute(\"SELECT 1 FROM telemost_jobs WHERE state IN ('queued','submitted') LIMIT 1\").fetchone(); "
             "assert 'zoom_jobs' not in tables or not db.execute(\"SELECT 1 FROM zoom_jobs WHERE state='waiting' LIMIT 1\").fetchone(); "
