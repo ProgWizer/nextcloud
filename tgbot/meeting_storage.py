@@ -1,11 +1,13 @@
 """Stable Nextcloud locations for newly processed meeting materials.
 
-Existing materials keep their legacy folders. New locations are reserved in
-SQLite before any WebDAV write, so a retry uses exactly the same destination.
+Existing materials move only through an explicit migration or confirmed
+project selection. New locations are reserved in SQLite before any WebDAV
+write, so a retry uses exactly the same destination. Source files are retained.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import unicodedata
@@ -40,7 +42,7 @@ def _safe_component(value: str) -> str:
 
 def _meeting_folder_base(material_id: str) -> str:
     with store._connect() as db:
-        material = db.execute("SELECT source_name,created_at FROM materials WHERE id=?",
+        material = db.execute("SELECT source_name,recording_name,created_at FROM materials WHERE id=?",
                               (material_id,)).fetchone()
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         job = db.execute("SELECT stamp,recording_target FROM media_jobs WHERE material_id=?",
@@ -64,6 +66,9 @@ def _meeting_folder_base(material_id: str) -> str:
     recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", stamp)
     if not recording:
         recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", target)
+    if not recording:
+        recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})",
+                             str(material["recording_name"] or ""))
     if call_start > 0:
         moment = datetime.fromtimestamp(call_start, zone)
     elif recording:
@@ -75,14 +80,18 @@ def _meeting_folder_base(material_id: str) -> str:
     if moment is not None:
         date, clock = moment.strftime("%Y-%m-%d"), moment.strftime("%H-%M-%S")
 
-    title = target[len(stamp) + 1:] if stamp and target.startswith(stamp + "_") else ""
-    if not title:
-        title = str(material["source_name"] or "")
+    # Folder labels must be human-readable. The generated recording filename
+    # contains provider/session tokens, so prefer the original meeting title.
+    title = str(material["source_name"] or "")
     title = os.path.basename(title.replace("\\", "/"))
     title = os.path.splitext(title)[0].strip(" .")
+    title = re.sub(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_", "", title)
+    title = re.sub(r"^[0-9a-f]{6,16}_", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"^(?:Телемост|Zoom)\s*[·:-]\s*", "", title, flags=re.IGNORECASE).strip()
     if title.casefold() in {"telemost", "zoom"}:
-        source = str(material["source_name"] or "")
-        title = re.sub(r"^(?:Телемост|Zoom)\s*[·:-]\s*", "", source, flags=re.IGNORECASE).strip()
+        title = ""
+    if title.casefold() == "входящие":
+        title = ""
     if title:
         return _safe_component(f"{date}_{clock} — {title}")
     return _safe_component(f"{date}_{clock}")
@@ -128,7 +137,7 @@ def folder(material_id: str, board_id: int = 0, project_name: str | None = None)
 
 
 def project_details_for(material_id: str) -> dict | None:
-    """Return only the explicitly linked Deck board and its saved title."""
+    """Return the explicit conference project or a confirmed voice-task board."""
     with store._connect() as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in ("telemost_jobs", "zoom_jobs"):
@@ -139,6 +148,36 @@ def project_details_for(material_id: str) -> dict | None:
                     return {"board_id": max(0, int(row["board_id"] or 0)),
                             "project_name": str(row["project_name"] or "").strip(),
                             "server": str(row["server"] or "").rstrip("/")}
+        # Voice-card recordings start in Inbox because no task board is known at
+        # upload time. Once a task is published, use its saved board only when
+        # the task URL belongs to the user's current Nextcloud identity.
+        candidates = []
+        if "identities" in tables and "items" in tables and "drafts" in tables:
+            rows = db.execute("""SELECT i.payload_json,i.resource_url,x.server
+                FROM materials m JOIN drafts d ON d.id=m.draft_id
+                JOIN items i ON i.draft_id=d.id AND i.kind='task' AND i.status='done'
+                JOIN identities x ON x.telegram_id=d.user_id AND x.status='active'
+                WHERE m.id=? AND m.user_id=d.user_id AND m.kind='voice_card'""",
+                              (material_id,)).fetchall()
+            for row in rows:
+                server = str(row["server"] or "").rstrip("/")
+                resource_url = str(row["resource_url"] or "")
+                if not server or not resource_url.startswith(server + "/apps/deck/"):
+                    continue
+                try:
+                    payload = json.loads(row["payload_json"] or "{}")
+                    board_id = int(payload.get("board_id") or 0)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                project_name = str(payload.get("board_name") or payload.get("board_title") or "").strip()
+                if board_id > 0 and project_name:
+                    candidates.append((server, board_id, project_name))
+        unique = set(candidates)
+        if len(unique) == 1:
+            server, board_id, project_name = unique.pop()
+            return {"board_id": board_id, "project_name": project_name, "server": server}
+        if unique:
+            return None
         if {"conference_imports", "conference_sessions"} <= tables:
             columns = {row[1] for row in db.execute("PRAGMA table_info(conference_imports)")}
             title = "i.project_name" if "project_name" in columns else "''"
@@ -202,7 +241,7 @@ def folder_for_material(material_id: str) -> str:
 
 def legacy_folder(material_id: str, board_id: int = 0) -> str:
     """Old path format used the internal material ID as the folder name."""
-    current = folder_for_project(material_id, board_id) if board_id else folder(material_id)
+    current = folder_for_project(material_id, board_id) if board_id else folder(material_id, 0)
     if not current:
         return ""
     return current.rsplit("/", 1)[0] + "/" + material_id
@@ -333,7 +372,8 @@ async def relocate(material_id: str, user_id: int, board_id: int) -> bool:
     source = str(row["storage_folder"])
     if source == destination:
         return True
-    allowed = {folder(material_id), legacy_folder(material_id), legacy_folder(material_id, board_id)}
+    allowed = {folder(material_id), folder(material_id, 0), legacy_folder(material_id),
+               legacy_folder(material_id, board_id)}
     if source not in allowed:
         return False
     return await _move_folder(material_id, user_id, source, destination)
