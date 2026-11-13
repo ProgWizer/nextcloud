@@ -93,7 +93,7 @@ async def browser_login(message, user, *, cabinet=False):
     if not cabinet:
         await message.answer(
             "Подключитесь к корпоративной сети на устройстве, где будете открывать Nextcloud. "
-            "Вне офиса включите корпоративный VPN. После подключения нажмите кнопку ниже.",
+            "Вне офиса включите корпоративный VPN. Если его нет, используйте /login request UID для заявки администратору.",
             reply_markup=ui.markup([[ui.button("Сеть подключена — открыть вход", "a:ready")]]))
         return
     await issue_login_link(message, user, cabinet=True)
@@ -124,7 +124,19 @@ async def login_command(message):
     user = message.from_user.id
     if allowed(message, user):
         try:
+            parts = (message.text or "").split()
+            if len(parts) == 3 and parts[1] == "request":
+                from approve_nextcloud_binding import request
+                request(user, parts[2])
+                await message.answer("Заявка сохранена на 24 часа. Передайте администратору ваш Telegram ID "
+                                     f"{user} по корпоративному каналу. Пароль и ключ в чат не отправляйте.")
+                return
+            if len(parts) > 1:
+                await message.answer("Для заявки используйте /login request UID. Пароль и ключ не отправляйте.")
+                return
             await browser_login(message, user)
+        except ValueError:
+            await message.answer("Укажите UID Nextcloud после /login request. Пароль и ключ не отправляйте.")
         except Exception as exc:
             logging.warning("Nextcloud browser login failed (%s)", type(exc).__name__)
             await message.answer("Не удалось открыть вход Nextcloud. Попробуйте позже через /login.")
