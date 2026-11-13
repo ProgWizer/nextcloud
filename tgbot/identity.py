@@ -312,37 +312,6 @@ async def revoke(credential):
         raise IdentityError("Nextcloud не подтвердил отзыв ключа приложения.")
 
 
-async def password_login(user, login, password):
-    server = server_url()
-    try:
-        response = await request_json("GET", server + "/ocs/v2.php/core/getapppassword?format=json",
-                                      credentials=Credentials(server, "", login, password))
-    except IdentityError:
-        raise IdentityError("Nextcloud не принял логин и пароль. Проверьте их. "
-                            "Если включена двухфакторная защита, войдите через браузер в /account.") from None
-    ocs = response.get("ocs", {}) if isinstance(response, dict) else {}
-    meta, data = ocs.get("meta", {}), ocs.get("data", {})
-    key = data.get("apppassword") if isinstance(data, dict) else None
-    if meta.get("statuscode") not in (100, 200) or not isinstance(key, str) or not key or key == password:
-        raise IdentityError("Nextcloud не выдал ключ приложения. Попробуйте вход через браузер в /account.")
-
-    credential = Credentials(server, "", login, key)
-    try:
-        uid, name = await verify_account(credential)
-        with store._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            restored = _save_binding(db, user, uid, name, {"server": server, "login": login, "password": key})
-            db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
-                          WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
-    except (Exception, asyncio.CancelledError):
-        try:
-            await revoke(credential)
-        except Exception:
-            pass
-        raise
-    return name, uid, restored
-
-
 async def start_flow(user, chat):
     server = server_url()
     value = await request_json("POST", server + "/index.php/login/v2")

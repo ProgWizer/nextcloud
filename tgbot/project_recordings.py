@@ -69,6 +69,7 @@ def register_service(board_id, collective_id, page_id):
 
 
 def associated(server, board_id, *, owner=None):
+    server = str(server or "").rstrip("/")
     with store._connect() as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         branches = []
@@ -83,17 +84,51 @@ def associated(server, board_id, *, owner=None):
         }.items():
             if name in tables:
                 branches.append(sql)
-        if not branches:
-            return []
-        return [dict(row) for row in db.execute(f"""WITH inputs AS ({" UNION ALL ".join(branches)})
-            SELECT m.id,m.user_id,m.status,m.source_name,m.recording_name,m.transcript_name,m.checked_name,
-                   m.protocol_text,m.storage_folder,m.capture_partial,
-                   i.actor_uid,COALESCE(NULLIF(i.stamp,0),m.created_at) AS stamp
-            FROM inputs i JOIN materials m ON m.id=i.material_id AND m.user_id=i.user_id
-            WHERE rtrim(i.server,'/')=? AND i.board_id=? AND m.kind='meeting'
-            AND (? IS NULL OR m.user_id=?)
-            AND (m.recording_name!='' OR m.transcript_name!='' OR m.checked_name!='' OR m.protocol_text!='')
-            ORDER BY stamp DESC,m.id LIMIT ?""", (server, board_id, owner, owner, MAX_RECORDINGS))]
+        rows = []
+        if branches:
+            rows = [dict(row) for row in db.execute(f"""WITH inputs AS ({" UNION ALL ".join(branches)})
+                SELECT m.id,m.user_id,m.kind,m.status,m.source_name,m.recording_name,m.transcript_name,m.checked_name,
+                       m.protocol_text,m.storage_folder,m.capture_partial,
+                       i.actor_uid,COALESCE(NULLIF(i.stamp,0),m.created_at) AS stamp
+                FROM inputs i JOIN materials m ON m.id=i.material_id AND m.user_id=i.user_id
+                WHERE rtrim(i.server,'/')=? AND i.board_id=? AND m.kind='meeting'
+                AND (? IS NULL OR m.user_id=?)
+                AND (m.recording_name!='' OR m.transcript_name!='' OR m.checked_name!='' OR m.protocol_text!='')
+                ORDER BY stamp DESC,m.id LIMIT ?""", (server, board_id, owner, owner, MAX_RECORDINGS))]
+
+        required = {"items", "drafts", "identities"}
+        if required <= tables:
+            voice_cards = [dict(row) for row in db.execute("""SELECT DISTINCT
+                m.id,m.user_id,m.kind,m.status,m.source_name,m.recording_name,m.transcript_name,m.checked_name,
+                m.protocol_text,m.storage_folder,m.capture_partial,x.uid AS actor_uid,
+                rtrim(x.server,'/') AS server,m.created_at AS stamp
+                FROM materials m JOIN drafts d ON d.id=m.draft_id AND m.user_id=d.user_id
+                JOIN items i ON i.draft_id=d.id AND i.kind='task' AND i.status='done'
+                JOIN identities x ON x.telegram_id=d.user_id AND x.status='active'
+                WHERE m.kind='voice_card' AND rtrim(x.server,'/')=?
+                  AND (? IS NULL OR m.user_id=?)
+                  AND (m.recording_name!='' OR m.transcript_name!='' OR m.checked_name!='' OR m.protocol_text!='')""",
+                (server, owner, owner))]
+            project = db.execute("""SELECT folder_name FROM meeting_project_folders
+                WHERE server=? AND board_id=?""", (server, int(board_id))).fetchone()
+        else:
+            voice_cards, project = [], None
+
+    if voice_cards and project:
+        import meeting_storage
+        expected_folder = (os.getenv("MEETING_STORAGE_ROOT", "Встречи проектов").strip(" /\\")
+                           + "/Проекты/" + str(project["folder_name"]) + "/Встречи/")
+        for row in voice_cards:
+            if not str(row.get("storage_folder") or "").startswith(expected_folder):
+                continue  # Inbox and other-project files are never shown on this board.
+            details = meeting_storage.project_details_for(row["id"])
+            if (details and details["server"] == server
+                    and int(details["board_id"]) == int(board_id)
+                    and details["project_name"]):
+                rows.append(row)
+
+    unique = {(row["id"], int(row["user_id"])): row for row in rows}
+    return sorted(unique.values(), key=lambda row: (-int(row.get("stamp") or 0), str(row["id"])))[:MAX_RECORDINGS]
 
 
 async def readable_board(board_id):
@@ -197,7 +232,13 @@ def select_links(sources, visible):
         links = [(label, nc.file_browser_url(ident))
                  for label, ident in row["links"].items() if ident in visible]
         if links:
-            result.append((row["stamp"], row["capture_partial"], row.get("source_name") or "", links))
+            title = str(row.get("source_name") or "")
+            if row.get("kind") == "voice_card":
+                name = _meeting_title(title)
+                title = ("Голосовое сообщение — " + name
+                         if name and name.casefold() not in {"voice-message", "voice message", "voice_message"}
+                         else "Голосовое сообщение")
+            result.append((row["stamp"], row["capture_partial"], title, links))
     return result
 
 
@@ -350,7 +391,8 @@ def _meeting_title(value):
 
 
 def wiki_body(records, private, board_readable):
-    intro = ("Здесь собраны встречи, привязанные к этой доске. В каждой строке — дата, название "
+    intro = ("Здесь собраны записи встреч и голосовые сообщения, привязанные к этой доске. "
+             "В каждой строке — дата, название "
              "и подтверждённые ссылки на исходную запись, исходную расшифровку, проверенную расшифровку "
              "и протокол. Все файлы остаются в Nextcloud; в Telegram они не копируются.")
     if not board_readable:

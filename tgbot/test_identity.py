@@ -337,6 +337,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         dispatcher, router = Dispatcher(), Router()
         dispatcher.update.outer_middleware(IdentityMiddleware())
         router.message.register(identity_ui.account_command, Command("account"))
+        router.message.register(identity_ui.login_command, Command("login"))
         router.callback_query.register(identity_ui.callback, F.data.startswith("a:"))
         dispatcher.include_router(router)
         session = SyntheticSession()
@@ -355,15 +356,14 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         await send(text="/account")
         self.assertIn("Личный Nextcloud", session.calls[-1].text)
         self.assertIn("Проекты и файлы доступны", session.calls[-1].text)
-        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:login")
-        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[1][0].callback_data, "a:start")
+        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:start")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=[
             {"poll": {"endpoint": "https://cloud.example/poll", "token": "synthetic-poll-token"},
              "login": "https://cloud.example/login"},
             {"server": "https://cloud.example", "loginName": "alias", "appPassword": "synthetic-app-key"},
             account("person-a"),
         ])):
-            await send(button="a:start")
+            await send(text="/login")
             self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].url, "https://cloud.example/login")
             pending = auth.claim_pending()
             await auth.poll_once(pending)

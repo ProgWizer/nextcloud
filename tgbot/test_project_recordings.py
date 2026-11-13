@@ -40,6 +40,24 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(recordings.associated("https://cloud.example", 12))
         self.assertEqual(len(recordings.associated("https://cloud.example", 13)), 1)
 
+    def test_published_voice_record_requires_matching_project_storage(self):
+        server = "https://cloud.example"
+        material = store.create_material(101, "voice-message.ogg", "voice_card")
+        store.update_material(material, 101, recording_name="voice.ogg")
+        draft = store.save_draft(101, "Voice", "Reviewed", {"tasks": [{"title": "Task"}]},
+                                 source_kind="voice_card", material_id=material)
+        with store._connect() as db:
+            db.execute("INSERT INTO identities (telegram_id,server,uid,display_name,status,updated_at) VALUES (101,?, 'owner','Owner','active',0)", (server,))
+            db.execute("""UPDATE items SET status='done',resource_url=?,payload_json=? WHERE draft_id=?""",
+                       (server + "/apps/deck/#/board/31/card/1", '{"board_id":31,"board_name":"Logistics"}', draft))
+            db.execute("INSERT INTO meeting_project_folders VALUES (?,31,'Logistics','Logistics',0)", (server,))
+        self.assertEqual(recordings.associated(server, 31), [])
+        with store._connect() as db:
+            db.execute("UPDATE materials SET storage_folder=? WHERE id=?",
+                       ("Встречи проектов/Проекты/Logistics/Встречи/2026-11-14", material))
+        self.assertEqual([row["id"] for row in recordings.associated(server, 31)], [material])
+        self.assertEqual(recordings.associated(server, 32), [])
+
     def test_updates_one_managed_block_and_preserve_manual_notes(self):
         previous = "## Записи проекта\n\nЗапись первая\n"
         body = "## Записи проекта\n\nЗапись вторая\n"
@@ -109,7 +127,7 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
         collective = {"id": 2, "level": 9}
         old = "# Ручные пояснения\n" + legacy_block(12, "## Записи проекта\n\nhttps://cloud.example/private\n")
         expected = ("# Ручные пояснения\n## Записи проекта\n\n"
-                    "Здесь собраны встречи, привязанные к этой доске. В каждой строке — дата, название "
+                    "Здесь собраны записи встреч и голосовые сообщения, привязанные к этой доске. В каждой строке — дата, название "
                     "и подтверждённые ссылки на исходную запись, исходную расшифровку, проверенную расшифровку "
                     "и протокол. Все файлы остаются в Nextcloud; в Telegram они не копируются.\n\n"
                     "Ссылки пока скрыты: состав участников Wiki и доступ к папке проекта не совпадают "

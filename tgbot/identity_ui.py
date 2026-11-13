@@ -5,7 +5,7 @@ import time
 
 from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command
-from aiogram.types import ForceReply, InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton
 
 import identity
 import material_ui as ui
@@ -15,12 +15,10 @@ from miniapp_tools import running_in_cabinet
 router = Router(name="identity")
 LOGIN_PROMPT = "Введите логин Nextcloud:"
 PASSWORD_PROMPT = "Введите пароль Nextcloud ответом на это сообщение. Бот удалит ваш ответ."
-_login_prompts = {}
 
 
 def keyboard():
-    login = [] if running_in_cabinet.get() else [[ui.button("Войти по логину и паролю", "a:login")]]
-    return ui.markup([*login, [ui.button("Войти через браузер", "a:start")],
+    return ui.markup([[ui.button("Войти через браузер", "a:start")],
                       [ui.button("Проверить подключение", "a:status")],
                       [ui.button("Отключить доступ бота", "a:disconnect")],
                       [ui.button("Полностью отвязать Telegram", "a:unlink")],
@@ -60,8 +58,6 @@ class IdentityMiddleware(BaseMiddleware):
             return None
         command = ((event.text or "").split()[0].split("@")[0] if not update.callback_query and event.text else "")
         callback = event.data or "" if update.callback_query else ""
-        if command in {"/start", "/cancel", "/account"} or callback in {"m:home", "m:cancel"}:
-            _login_prompts.pop(user, None)
         public = (command in {"/start", "/help", "/status", "/cancel", "/account", "/cabinet", "/login"} or
                   (not update.callback_query and event.text in {ui.HOME, ui.HELP, ui.MORE, ui.MAIN_MENU}) or
                   callback.startswith("m:section:") or
@@ -93,10 +89,14 @@ def is_credential_reply(message, bot_id):
                 and prompt.text in {LOGIN_PROMPT, PASSWORD_PROMPT})
 
 
-async def prompt_login(message, user, login=None):
-    prompt = await message.answer(LOGIN_PROMPT if login is None else PASSWORD_PROMPT,
-                                  reply_markup=ForceReply(force_reply=True))
-    _login_prompts[user] = (prompt.message_id, time.monotonic() + 300, login)
+async def browser_login(message, user, *, cabinet=False):
+    flow = await identity.start_flow(user, 0 if cabinet else message.chat.id)
+    await message.answer(
+        "Введите учётные данные только на странице Nextcloud. Не отправляйте их в Telegram. "
+        "После входа подтвердите найденный аккаунт. Ссылка действует 20 минут.",
+        reply_markup=ui.markup([
+            [InlineKeyboardButton(text="Войти в Nextcloud", url=flow["login_url"])],
+            [ui.button("Проверить вход", "a:check:" + flow["id"])]]))
 
 
 @router.message(Command("login"))
@@ -105,67 +105,23 @@ async def login_command(message):
         return
     user = message.from_user.id
     if allowed(message, user):
-        _login_prompts.pop(user, None)
-        await prompt_login(message, user)
+        try:
+            await browser_login(message, user)
+        except Exception as exc:
+            logging.warning("Nextcloud browser login failed (%s)", type(exc).__name__)
+            await message.answer("Не удалось открыть вход Nextcloud. Попробуйте позже через /login.")
     elif message.chat.type == "private":
         await message.answer("Откройте /start и передайте свой Telegram ID администратору.")
 
 
 async def credential_reply(message, authorized):
-    user = message.from_user.id
-    password_reply = message.reply_to_message.text == PASSWORD_PROMPT
-    if password_reply:
-        try:
-            if not await message.delete():
-                raise RuntimeError("Telegram did not delete the password reply")
-        except Exception as exc:
-            _login_prompts.pop(user, None)
-            logging.warning("Could not delete Telegram credential reply (%s)", type(exc).__name__)
-            await message.answer("Удалите своё сообщение с паролем и начните заново через /login.")
-            return
-    if not authorized:
-        _login_prompts.pop(user, None)
-        return
-    pending = _login_prompts.get(user)
-    if not pending or pending[0] != message.reply_to_message.message_id:
-        await message.answer("Этот запрос входа уже закрыт. Чтобы войти, отправьте /login.")
-        return
-    _, expires, login = _login_prompts.pop(user)
-    if expires < time.monotonic():
-        await message.answer("Время входа истекло. Начните заново через /login.")
-        return
-    text = message.text or ""
-    if text == "/cancel":
-        await message.answer("Вход отменён.")
-        return
-    if not password_reply:
-        login = text.strip()
-        if not login or len(login) > 255 or ":" in login or any(ord(char) < 32 for char in login):
-            await message.answer("Введите логин одной строкой, ответив на следующий запрос.")
-            await prompt_login(message, user)
-        else:
-            await prompt_login(message, user, login)
-        return
-    if not text:
-        await message.answer("Пароль нужно отправить текстом. Начните заново через /login.")
-        return
+    # Intercept replies to prompts sent by older versions before receipt storage.
     try:
-        name, uid, restored = await identity.password_login(user, login, text)
-        from project_wiki import wake
-        wake()
-        store.clear_edit_request(user)
-        store.cancel_ready_actions(user)
-    except identity.IdentityError as exc:
-        await message.answer(str(exc), reply_markup=keyboard(), parse_mode=None)
-        return
+        await message.delete()
     except Exception as exc:
-        logging.warning("Nextcloud password login failed (%s)", type(exc).__name__)
-        await message.answer("Не удалось завершить вход. Попробуйте снова через /login.",
-                             reply_markup=keyboard())
-        return
-    note = " Сохранённые материалы и черновики доступны в этом Telegram." if restored else ""
-    await message.answer(f"Подключён аккаунт Nextcloud: {name} ({uid}).{note}",
-                         reply_markup=ui.menu_keyboard(), parse_mode=None)
+        logging.warning("Could not delete legacy credential reply (%s)", type(exc).__name__)
+    if authorized:
+        await message.answer("Ввод в чате отключён. Удалите ответ, если он остался, и откройте /login.")
 
 
 @router.message(Command("account"))
@@ -185,17 +141,8 @@ async def callback(query):
     parts = query.data.split(":")
     try:
         action = parts[1]
-        if action == "login" and not cabinet:
-            _login_prompts.pop(user, None)
-            await prompt_login(query.message, user)
-        elif action == "start":
-            _login_prompts.pop(user, None)
-            flow = await identity.start_flow(user, 0 if cabinet else query.message.chat.id)
-            await query.message.answer("Откройте Nextcloud и разрешите подключение. Затем здесь появится "
-                                       "найденный аккаунт для окончательного подтверждения. Ссылка действует 20 минут.",
-                                       reply_markup=ui.markup([
-                                           [InlineKeyboardButton(text="Войти в Nextcloud", url=flow["login_url"])],
-                                           [ui.button("Проверить вход", "a:check:" + flow["id"])]]))
+        if action in {"login", "start"}:
+            await browser_login(query.message, user, cabinet=cabinet)
         elif action == "check":
             flow = identity.flow(parts[2], user)
             if not flow:
@@ -223,7 +170,6 @@ async def callback(query):
                                        reply_markup=ui.markup([[ui.button("Отключить", f'a:revoke:{saved["revision"]}')],
                                                               [ui.button("Отменить", "a:status")]]))
         elif action == "revoke":
-            _login_prompts.pop(user, None)
             with identity.acting_as(user):
                 credential = identity.credentials()
             if not identity.disconnect(user, int(parts[2])):
@@ -248,7 +194,6 @@ async def callback(query):
                 reply_markup=ui.markup([[ui.button("Подтвердить полную отвязку", f'a:release:{saved["revision"]}')],
                                         [ui.button("Отменить", "a:account")]]), parse_mode=None)
         elif action == "release":
-            _login_prompts.pop(user, None)
             saved = identity.binding(user)
             credential = None
             if saved and saved["status"] == "active":
