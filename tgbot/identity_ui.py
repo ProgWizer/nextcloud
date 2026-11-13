@@ -5,7 +5,7 @@ import time
 
 from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, LinkPreviewOptions
 
 import identity
 import material_ui as ui
@@ -101,9 +101,17 @@ async def browser_login(message, user, *, cabinet=False):
 
 async def issue_login_link(message, user, *, cabinet=False):
     flow = await identity.start_flow(user, 0 if cabinet else message.chat.id)
-    await message.answer(
+    instructions = (
         "Введите учётные данные только на странице Nextcloud. Не отправляйте их в Telegram. "
-        "После входа подтвердите найденный аккаунт. Ссылка действует 20 минут.",
+        "После входа подтвердите найденный аккаунт. Ссылка действует 20 минут."
+    )
+    if not cabinet:
+        instructions += (
+            "\n\nЕсли кнопка не открывается, скопируйте адрес в браузер рабочего устройства. "
+            "Не пересылайте ссылку другим людям.\n" + flow["login_url"]
+        )
+    await message.answer(
+        instructions, parse_mode=None, link_preview_options=LinkPreviewOptions(is_disabled=True),
         reply_markup=ui.markup([
             [InlineKeyboardButton(text="Войти в Nextcloud", url=flow["login_url"])],
             [ui.button("Проверить вход", "a:check:" + flow["id"])]]))
