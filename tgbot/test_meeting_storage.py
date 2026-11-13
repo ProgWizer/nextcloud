@@ -98,6 +98,11 @@ class MeetingStorageTests(unittest.TestCase):
         material_id = store.create_material(7, 'test.webm', 'meeting')
         source = meeting_storage.reserve(material_id, 7)
         with store._connect() as db:
+            db.execute("""CREATE TABLE telemost_jobs(
+                material_id TEXT, board_id INTEGER, project TEXT, server TEXT)""")
+            db.execute("INSERT INTO telemost_jobs VALUES(?,?,?,?)",
+                       (material_id, 12, 'Логистика', 'https://nc.example'))
+        with store._connect() as db:
             db.execute('UPDATE materials SET recording_name=? WHERE id=?', ('recording.webm', material_id))
         paths = {source}
         operations = []
@@ -108,7 +113,7 @@ class MeetingStorageTests(unittest.TestCase):
                 return (207 if any(path.endswith('/' + nc._safe_path(value)) for value in paths) else 404, b'')
             if method == 'MOVE':
                 paths.remove(source)
-                paths.add(meeting_storage.folder(material_id, 12))
+                paths.add(meeting_storage.folder(material_id, 12, 'Логистика'))
             return 201, b''
 
         async def scenario():
@@ -122,5 +127,5 @@ class MeetingStorageTests(unittest.TestCase):
 
         asyncio.run(scenario())
         self.assertEqual(store.get_material(material_id, 7)['storage_folder'],
-                         meeting_storage.folder(material_id, 12))
-        self.assertNotEqual(source, meeting_storage.folder(material_id, 12))
+                         meeting_storage.folder(material_id, 12, 'Логистика'))
+        self.assertNotEqual(source, meeting_storage.folder(material_id, 12, 'Логистика'))

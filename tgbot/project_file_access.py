@@ -181,8 +181,9 @@ async def serve(allowed_users) -> None:
             if row['user_id'] not in allowed_users():
                 continue
             board_id = meeting_storage.project_for(row['id'])
-            if not board_id or meeting_storage.folder(row['id'], board_id) == (
-                    store.get_material(row['id'], row['user_id']) or {}).get('storage_folder'):
+            material = store.get_material(row['id'], row['user_id']) or {}
+            if (not board_id or '/Входящие/Встречи/' not in str(material.get('storage_folder') or '')
+                    or not meeting_storage.folder_for_project(row['id'], board_id)):
                 continue
             try:
                 with identity.acting_as(row['user_id']):

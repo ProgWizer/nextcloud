@@ -258,6 +258,8 @@ def initialize() -> None:
     initialize_bookstack_staging()
     from project_file_access import initialize as initialize_project_file_access
     initialize_project_file_access()
+    from meeting_storage import initialize as initialize_meeting_storage
+    initialize_meeting_storage()
 
 
 def _id() -> str:

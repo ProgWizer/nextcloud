@@ -23,8 +23,11 @@ def initialize():
             material_id TEXT PRIMARY KEY REFERENCES materials(id),
             session_id TEXT NOT NULL UNIQUE REFERENCES conference_sessions(id),
             server TEXT NOT NULL, actor_uid TEXT NOT NULL, file_id INTEGER NOT NULL,
-            etag TEXT NOT NULL, size INTEGER NOT NULL,
+            etag TEXT NOT NULL, size INTEGER NOT NULL, project_name TEXT NOT NULL DEFAULT '',
             UNIQUE(server,actor_uid,file_id))""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(conference_imports)")}
+        if "project_name" not in columns:
+            db.execute("ALTER TABLE conference_imports ADD COLUMN project_name TEXT NOT NULL DEFAULT ''")
 
 
 def existing(user, ident):
@@ -105,9 +108,11 @@ async def enqueue(user, chat_id, claimed, token, *, cabinet=False):
             clear_input=not cabinet)
         if not created:
             raise ValueError("Файл уже поставлен в очередь.")
-        db.execute("INSERT INTO conference_imports VALUES(?,?,?,?,?,?,?)",
+        db.execute("""INSERT INTO conference_imports
+            (material_id,session_id,server,actor_uid,file_id,etag,size,project_name)
+            VALUES(?,?,?,?,?,?,?,?)""",
             (job["material_id"], value["session_id"], value["server"], value["uid"],
-             file["file_id"], file["etag"], file["size"]))
+             file["file_id"], file["etag"], file["size"], str(value["board"].get("title") or "").strip()))
         db.execute("UPDATE object_actions SET phase='done' WHERE token=?", (token,))
     return job
 
