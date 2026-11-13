@@ -122,7 +122,7 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
              patch.object(recordings.nc, "list_collectives", new=AsyncMock(return_value=[collective])), \
              patch.object(recordings.wiki, "catalogue", new=AsyncMock(return_value=([{"page": {"id": 30}}], []))), \
              patch.object(recordings, "private_section", new=AsyncMock(return_value=False)), \
-             patch.object(recordings.nc, "list_board_users", new=AsyncMock(return_value([{"uid": "owner"}]))), \
+             patch.object(recordings.nc, "list_board_users", new=AsyncMock(return_value=[{"uid": "owner"}])), \
              patch.object(recordings, "readable_board", new=AsyncMock(return_value={"id": 12})), \
              patch("project_summary.wiki_snapshot", new=snapshot), \
              patch.object(recordings.nc, "_request", new=AsyncMock()) as write:

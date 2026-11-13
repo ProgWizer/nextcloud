@@ -353,7 +353,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                                              message=message, data=button))
             await dispatcher.feed_update(bot, update)
         await send(text="/account")
-        self.assertIn("Вход откроется на странице Nextcloud", session.calls[-1].text)
+        self.assertIn("Личный Nextcloud", session.calls[-1].text)
+        self.assertIn("Проекты и файлы доступны", session.calls[-1].text)
         self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:start")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=[
             {"poll": {"endpoint": "https://cloud.example/poll", "token": "synthetic-poll-token"},
