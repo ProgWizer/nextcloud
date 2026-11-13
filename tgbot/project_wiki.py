@@ -1,9 +1,9 @@
-"""Private, automatically maintained navigation for the user's Deck projects."""
+"""Service-owned project portal and permission-scoped project Wiki sections."""
 import asyncio
 import logging
 import os
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import display_dates
 import identity
@@ -20,6 +20,8 @@ NAME = "Моя база знаний проектов"
 INDEX = "## Доступные проекты"
 MATERIALS = "## Материалы проекта"
 MEETINGS = "Встречи и записи"
+PORTAL_NAME = "Проекты"
+PORTAL_INDEX = "## Проекты"
 _wake = None
 
 
@@ -31,6 +33,14 @@ def initialize():
             PRIMARY KEY(server, uid, role))""")
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS project_wiki_page_ids
             ON project_wiki_nodes(server,uid,remote_id) WHERE role<>'section' AND remote_id IS NOT NULL""")
+        db.execute("""CREATE TABLE IF NOT EXISTS project_wiki_shared_sections(
+            server TEXT NOT NULL, service_uid TEXT NOT NULL, board_id INTEGER NOT NULL,
+            collective_id INTEGER NOT NULL, page_id INTEGER NOT NULL, title TEXT NOT NULL,
+            PRIMARY KEY(server,service_uid,board_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS project_wiki_managed_members(
+            server TEXT NOT NULL, service_uid TEXT NOT NULL, board_id INTEGER NOT NULL,
+            collective_id INTEGER NOT NULL, uid TEXT NOT NULL, member_id TEXT NOT NULL,
+            PRIMARY KEY(server,service_uid,board_id,uid))""")
 
 
 def wake():
@@ -167,6 +177,109 @@ def _project_name(value):
 def _boards(values):
     return {int(value["id"]): str(value.get("title") or "Без названия")
             for value in values if value.get("title") != "Welcome to Nextcloud Deck!"}
+
+
+def _service_uid(actor):
+    return (os.getenv("NEXTCLOUD_SERVICE_UID") or actor.uid).strip()
+
+
+def _shared_section(server, uid, board_id):
+    with store._connect() as db:
+        return db.execute("""SELECT * FROM project_wiki_shared_sections
+            WHERE server=? AND service_uid=? AND board_id=?""", (server, uid, int(board_id))).fetchone()
+
+
+def _save_shared_section(server, uid, board_id, collective_id, page_id, title):
+    with store._connect() as db:
+        db.execute("""INSERT INTO project_wiki_shared_sections
+            (server,service_uid,board_id,collective_id,page_id,title) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(server,service_uid,board_id) DO UPDATE SET
+            collective_id=excluded.collective_id,page_id=excluded.page_id,title=excluded.title""",
+            (server, uid, int(board_id), int(collective_id), int(page_id), str(title)))
+
+
+async def _circle_members(collective):
+    circle = quote(str(collective.get("circleId") or ""), safe="")
+    if not circle:
+        raise ValueError("Collective не вернул Circle ID.")
+    value = await nc._json("GET", f"/ocs/v2.php/apps/circles/circles/{circle}/members")
+    if not isinstance(value, list):
+        raise ValueError("Circles не вернул список участников.")
+    return value
+
+
+async def _sync_circle_members(collective, server, service_uid, board_id, expected, *, allow_extras=False):
+    """Match a project Wiki Circle to its verified Deck roster.
+
+    Only accounts this synchronizer added are removed when a Deck member leaves.
+    Unmanaged Circle members stop publication until an administrator resolves them.
+    """
+    expected = {str(uid) for uid in expected if str(uid)} | {str(service_uid)}
+    circle_id = quote(str(collective.get("circleId") or ""), safe="")
+    if not circle_id:
+        return False
+    path = f"/ocs/v2.php/apps/circles/circles/{circle_id}/members"
+    current = await _circle_members(collective)
+    by_uid = {str(item.get("userId") or ""): item for item in current
+              if isinstance(item, dict) and item.get("userId")}
+    with store._connect() as db:
+        managed = {str(row["uid"]): dict(row) for row in db.execute("""SELECT * FROM project_wiki_managed_members
+            WHERE server=? AND service_uid=? AND board_id=? AND collective_id=?""",
+            (server, service_uid, int(board_id), int(collective["id"])))}
+    unmanaged_extras = set(by_uid) - expected - set(managed)
+    if unmanaged_extras and not allow_extras:
+        logging.warning("Project Wiki membership mismatch (collective %s)", collective["id"])
+        return False
+
+    for uid in sorted(expected - set(by_uid)):
+        await nc._request("POST", path, data=urlencode({"userId": uid, "type": 1}).encode(),
+                          extra_headers={"Content-Type": "application/x-www-form-urlencoded"}, expected=(200,))
+        fresh = await _circle_members(collective)
+        member = next((item for item in fresh if isinstance(item, dict)
+                       and str(item.get("userId") or "") == uid), None)
+        if not member:
+            raise ValueError("Добавление участника проектной Wiki не подтвердилось.")
+        member_id = str(member.get("id") or member.get("memberId") or "")
+        with store._connect() as db:
+            db.execute("""INSERT OR REPLACE INTO project_wiki_managed_members
+                (server,service_uid,board_id,collective_id,uid,member_id) VALUES(?,?,?,?,?,?)""",
+                (server, service_uid, int(board_id), int(collective["id"]), uid, member_id))
+        by_uid[uid] = member
+
+    for uid in sorted(set(managed) - expected):
+        member = by_uid.get(uid)
+        if member:
+            member_id = str(member.get("id") or member.get("memberId") or managed[uid]["member_id"] or "")
+            if not member_id:
+                raise ValueError("Не найден ID участника для безопасного отзыва доступа.")
+            await nc._request("DELETE", path + "/" + quote(member_id, safe=""), expected=(200, 204, 404))
+            if any(str(item.get("userId") or "") == uid for item in await _circle_members(collective)
+                   if isinstance(item, dict)):
+                raise ValueError("Отзыв доступа к проектной Wiki не подтвердился.")
+        with store._connect() as db:
+            db.execute("""DELETE FROM project_wiki_managed_members
+                WHERE server=? AND service_uid=? AND board_id=? AND collective_id=? AND uid=?""",
+                (server, service_uid, int(board_id), int(collective["id"]), uid))
+
+    final = {str(item.get("userId") or "") for item in await _circle_members(collective)
+             if isinstance(item, dict) and item.get("userId")}
+    return expected.issubset(final) and (allow_extras or final == expected)
+
+
+async def _service_collective(name, collectives):
+    matches = [item for item in collectives if str(item.get("name") or "").casefold() == name.casefold()]
+    if len(matches) > 1:
+        raise ValueError(f"Найдено несколько разделов Wiki «{name}».")
+    if matches:
+        return matches[0] if matches[0].get("level") == 9 else None
+    created = await nc.create_collective(name, include_owner=False)
+    found = next((item for item in await nc.list_collectives()
+                  if int(item.get("id") or 0) == int(created.get("id") or 0)), None)
+    return found or created
+
+
+def _project_collective_name(title):
+    return _project_name(title)[:100]
 
 
 def _other_sections(collectives, own_id):
@@ -354,16 +467,250 @@ async def synchronize(user, allowed):
                              MATERIALS + "\n\nДоступ к проекту пока не подтверждён.", MATERIALS, check_index)
 
 
+async def synchronize_board_access(user, allowed):
+    """Grant meeting_bot read-only Deck access when the connected user can manage a board."""
+    if user not in allowed():
+        return
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    if not service_uid:
+        logging.warning("Shared project Wiki deferred: service UID is not configured")
+        return
+    with identity.acting_as(user):
+        actor = await identity.validate_current()
+        binding = identity.binding(user)
+        boards = _boards(await nc.list_boards(include_readonly=True))
+        for board_id in boards:
+            if user not in allowed() or binding != identity.binding(user):
+                return
+            try:
+                if not await nc.ensure_board_reader(board_id, service_uid):
+                    logging.info("Shared project Wiki waits for Deck sharing permission (board %s)", board_id)
+            except Exception as exc:
+                logging.warning("Service Deck access deferred (%s)", type(exc).__name__)
+        if actor != await identity.validate_current() or binding != identity.binding(user):
+            return
+
+
+async def _shared_project_collective(server, service_uid, board_id, title, collectives):
+    saved = _shared_section(server, service_uid, board_id)
+    if saved:
+        collective = next((value for value in collectives
+                           if int(value.get("id") or 0) == int(saved["collective_id"])), None)
+        return collective if collective and collective.get("level") == 9 else None
+    name = _project_collective_name(title)
+    matches = [value for value in collectives if str(value.get("name") or "").casefold() == name.casefold()]
+    if len(matches) > 1:
+        raise ValueError(f"Найдено несколько Wiki-разделов «{name}».")
+    if matches:
+        collective = matches[0]
+    else:
+        collective = await nc.create_collective(name, include_owner=False)
+        refreshed = await nc.list_collectives(include_readonly=True)
+        collective = next((value for value in refreshed
+                           if int(value.get("id") or 0) == int(collective.get("id") or 0)), None) or collective
+    if collective.get("level") != 9:
+        return None
+    pages = await _pages(int(collective["id"]))
+    readme = _unique([page for page in pages if page.get("parentId") == 0 and page.get("fileName") == "Readme.md"])
+    if not readme:
+        raise ValueError("В проектной Wiki не найдена корневая страница.")
+    _save_shared_section(server, service_uid, board_id, int(collective["id"]), int(readme["id"]), title)
+    return collective
+
+
+def _unique_project_names(boards):
+    groups = {}
+    for board_id, title in boards.items():
+        groups.setdefault(_project_collective_name(title).casefold(), []).append(board_id)
+    result = {}
+    for board_id, title in boards.items():
+        base = _project_collective_name(title)
+        group = sorted(groups[base.casefold()])
+        result[board_id] = f"{base} ({group.index(board_id) + 1})" if len(group) > 1 else base
+    return result
+
+
+async def synchronize_shared_portal(allowed):
+    """Update one bot-owned root and a separate, roster-scoped Wiki for every readable board."""
+    actor = identity.credentials()
+    server, service_uid = actor.base.rstrip("/"), _service_uid(actor)
+    if actor.uid != service_uid:
+        raise ValueError("Техническая учётка не совпадает с NEXTCLOUD_SERVICE_UID.")
+
+    collectives = await nc.list_collectives(include_readonly=True)
+    portal = await _service_collective(PORTAL_NAME, collectives)
+    if not portal or portal.get("level") != 9:
+        logging.warning("Shared project Wiki waits for an editable «%s» collective", PORTAL_NAME)
+        return
+    portal_pages = await _pages(int(portal["id"]))
+    portal_root = _unique([page for page in portal_pages
+                           if page.get("parentId") == 0 and page.get("fileName") == "Readme.md"])
+    if not portal_root:
+        raise ValueError("В общей Wiki «Проекты» не найдена корневая страница.")
+
+    boards = _boards(await nc.list_boards(include_readonly=True))
+    names = _unique_project_names(boards)
+    participants_by_board = {}
+    linked = []
+    all_participants = set()
+    verified_boards = {}
+
+    for board_id, title in sorted(boards.items(), key=lambda pair: (pair[1].casefold(), pair[0])):
+        try:
+            users = await nc.list_board_users(board_id)
+            participants = {str(person["uid"]) for person in users
+                            if isinstance(person, dict) and person.get("uid")}
+            if not participants:
+                raise ValueError("У доски нет подтверждённых участников.")
+            participants_by_board[board_id] = participants
+            if board_id not in _boards(await nc.list_boards(include_readonly=True)):
+                raise ValueError("Доступ meeting_bot к доске изменился.")
+            if participants != {str(person["uid"]) for person in await nc.list_board_users(board_id)
+                                if isinstance(person, dict) and person.get("uid")}:
+                raise ValueError("Состав участников Deck изменился во время синхронизации.")
+            project = await _shared_project_collective(server, service_uid, board_id, names[board_id], collectives)
+            if not project:
+                continue
+
+            async def check_project(*, check_circle=True):
+                current = next((item for item in await nc.list_collectives(include_readonly=True)
+                                if int(item.get("id") or 0) == int(project["id"])), None)
+                if not current or current.get("level") != 9:
+                    raise ValueError("Доступ к Wiki проекта изменился.")
+                if _boards(await nc.list_boards(include_readonly=True)).get(board_id) != title:
+                    raise ValueError("Доступ meeting_bot к доске изменился.")
+                fresh_users = {str(person["uid"]) for person in await nc.list_board_users(board_id)
+                               if isinstance(person, dict) and person.get("uid")}
+                if fresh_users != participants:
+                    raise ValueError("Состав участников Deck изменился во время синхронизации.")
+                if check_circle:
+                    current_members = {str(member.get("userId") or "")
+                                       for member in await _circle_members(project)
+                                       if isinstance(member, dict) and member.get("userId")}
+                    if current_members != participants | {service_uid}:
+                        raise ValueError("Состав участников проектной Wiki изменился.")
+
+            await check_project(check_circle=False)
+            if not await _sync_circle_members(project, server, service_uid, board_id, participants):
+                continue
+            await check_project()
+            project_pages = await _pages(int(project["id"]))
+            project_row = _shared_section(server, service_uid, board_id)
+            root = _unique([page for page in project_pages if int(page["id"]) == int(project_row["page_id"])
+                            and page.get("parentId") == 0])
+            if not root:
+                raise ValueError("Корневая страница проектной Wiki изменилась.")
+
+            meetings = await _child((server, service_uid), project, int(root["id"]),
+                                    f"meetings:{board_id}", MEETINGS, project_pages, check_project)
+            if not meetings:
+                continue
+            if not any(int(page["id"]) == int(meetings["id"]) for page in project_pages):
+                project_pages = await _pages(int(project["id"]))
+            meetings = _unique([page for page in project_pages
+                                if int(page["id"]) == int(meetings["id"])
+                                and page.get("parentId") == int(root["id"])])
+            if not meetings:
+                continue
+
+            await check_project()
+            recordings.register_service(board_id, int(project["id"]), int(meetings["id"]))
+            stacks = await nc.list_stacks(board_id)
+            cards = [card for stack in stacks for card in stack.get("cards") or []
+                     if not card.get("deletedAt") and not card.get("archived") and not summary.is_overview(card)]
+            by_card = {int(card["id"]): stack for stack in stacks
+                       for card in stack.get("cards") or [] if card.get("id")}
+            deck = nc._public_url(f"/apps/deck/#/board/{board_id}")
+            lines = [MATERIALS, "", f"[Доска задач]({deck}) · [Материалы встреч]({wiki.page_link(project, meetings)})",
+                     "", f"Проект: **{markdown_label(title)}**.",
+                     f"Всего задач: {len(cards)}. Завершено: {sum(bool(card.get('done')) for card in cards)}.",
+                     "", "### Задачи", ""]
+            if cards:
+                lines.extend(_task_line(board_id, by_card[int(card["id"])], card)
+                             for card in cards if int(card["id"]) in by_card)
+            else:
+                lines.append("На доске пока нет задач.")
+            key = (server, service_uid)
+            await _write(_target(key, project, root, board_id), "\n".join(lines), MATERIALS, check_project)
+            participants_by_board[board_id] = participants
+            all_participants.update(participants)
+            verified_boards[board_id] = (title, project, root)
+            linked.append(f"- [{markdown_label(title)}]({wiki.page_link(project, root)}) · "
+                          f"[доска Deck]({deck})")
+        except (ValueError, nc.NextcloudError) as exc:
+            logging.warning("Shared project Wiki update deferred for board %s (%s)",
+                            board_id, type(exc).__name__)
+
+    # A previously visible board that the service can no longer read is removed
+    # from the public index and its bot-managed Circle access is revoked.
+    with store._connect() as db:
+        prior = [dict(row) for row in db.execute("""SELECT * FROM project_wiki_shared_sections
+            WHERE server=? AND service_uid=? AND board_id<>0""", (server, service_uid))]
+    for row in prior:
+        board_id = int(row["board_id"])
+        if board_id in boards or board_id == 0:
+            continue
+        project = next((item for item in collectives if int(item.get("id") or 0) == int(row["collective_id"])), None)
+        if project and project.get("level") == 9:
+            try:
+                await _sync_circle_members(project, server, service_uid, board_id, set())
+            except Exception as exc:
+                logging.warning("Revoking stale project Wiki access deferred (%s)", type(exc).__name__)
+
+    if set(verified_boards) != set(boards):
+        logging.warning("Shared project index update deferred: not every visible Deck board was verified")
+        return
+
+    if not await _sync_circle_members(portal, server, service_uid, 0, all_participants):
+        logging.warning("Shared project index membership could not be confirmed")
+        return
+    async def check_index():
+        current = next((item for item in await nc.list_collectives(include_readonly=True)
+                        if int(item.get("id") or 0) == int(portal["id"])), None)
+        if not current or current.get("level") != 9:
+            raise ValueError("Доступ к общей Wiki изменился.")
+        if boards != _boards(await nc.list_boards(include_readonly=True)):
+            raise ValueError("Список доступных досок изменился во время синхронизации.")
+        for board_id, expected in participants_by_board.items():
+            fresh = {str(person["uid"]) for person in await nc.list_board_users(board_id)
+                     if isinstance(person, dict) and person.get("uid")}
+            if fresh != expected:
+                raise ValueError("Состав участников Deck изменился во время обновления общей Wiki.")
+            if board_id in verified_boards:
+                _, project, _ = verified_boards[board_id]
+                current = next((item for item in await nc.list_collectives(include_readonly=True)
+                                if int(item.get("id") or 0) == int(project["id"])), None)
+                if not current or current.get("level") != 9:
+                    raise ValueError("Доступ к Wiki проекта изменился во время обновления общей Wiki.")
+                members = {str(member.get("userId") or "") for member in await _circle_members(project)
+                           if isinstance(member, dict) and member.get("userId")}
+                if members != expected | {service_uid}:
+                    raise ValueError("Состав участников проектной Wiki изменился.")
+        circle_uids = {str(member.get("userId") or "") for member in await _circle_members(portal)
+                       if isinstance(member, dict) and member.get("userId")}
+        if circle_uids != all_participants | {service_uid}:
+            raise ValueError("Состав участников общей Wiki изменился.")
+    index = [PORTAL_INDEX, "", "Общий список доступных проектов. Задачи и записи находятся в Wiki-разделе проекта; "
+             "каждый такой раздел доступен только участникам соответствующей доски.", "",
+             *(linked or ["Пока нет досок, доступных служебной учётке meeting_bot."])]
+    await _write(_target((server, service_uid), portal, portal_root, 0), "\n".join(index), PORTAL_INDEX, check_index)
+
+
 async def home_link():
     actor = identity.credentials()
-    saved = _row((actor.base.rstrip("/"), actor.uid), "section")
-    if not saved or not saved["remote_id"]:
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    with identity.service_scope():
+        collectives = await nc.list_collectives(include_readonly=True)
+        portal = next((item for item in collectives if str(item.get("name") or "").casefold()
+                       == PORTAL_NAME.casefold()), None)
+        if not portal:
+            return None
+        members = await _circle_members(portal)
+    allowed = {str(member.get("userId") or "") for member in members
+               if isinstance(member, dict) and member.get("userId")}
+    if actor.uid not in allowed and actor.uid != service_uid:
         return None
-    collectives = await nc.list_collectives(include_readonly=True)
-    collective = next((c for c in collectives if int(c["id"]) == saved["remote_id"]), None)
-    if not collective or collective.get("level") != 9 or not await recordings.private_section(collective, actor.uid):
-        return None
-    return nc._public_url("/apps/collectives/" + quote(collective["name"], safe=""))
+    return nc._public_url("/apps/collectives/" + quote(portal["name"], safe=""))
 
 
 async def serve(allowed):
@@ -379,9 +726,15 @@ async def serve(allowed):
                     continue
                 try:
                     async with asyncio.timeout(90):
-                        await synchronize(user, allowed)
+                        await synchronize_board_access(user, allowed)
                 except Exception as exc:
-                    logging.warning("Personal Wiki sync deferred (%s)", type(exc).__name__)
+                    logging.warning("Service Deck sharing deferred (%s)", type(exc).__name__)
+            try:
+                async with identity.service_scope():
+                    async with asyncio.timeout(180):
+                        await synchronize_shared_portal(allowed)
+            except Exception as exc:
+                logging.warning("Shared project Wiki sync deferred (%s)", type(exc).__name__)
             try:
                 await asyncio.wait_for(_wake.wait(), 45)
             except TimeoutError:

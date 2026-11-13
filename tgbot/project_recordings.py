@@ -50,6 +50,24 @@ def register(user, board_id, collective_id, page_id):
                    (actor.base.rstrip("/"), actor.uid, user, board_id, collective_id, page_id))
 
 
+def register_service(board_id, collective_id, page_id):
+    """Register the bot-owned project Wiki page for service-context refreshes."""
+    if identity.actor_id() is not None:
+        raise ValueError("Служебная регистрация Wiki требует технического контекста.")
+    actor = identity.credentials()
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or actor.uid).strip()
+    if actor.uid != service_uid:
+        raise ValueError("UID служебной Wiki не совпадает с техническим аккаунтом.")
+    with store._connect() as db:
+        db.execute("""INSERT INTO project_recording_pages
+            (server,actor_uid,user_id,board_id,collective_id,page_id) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(server,actor_uid,board_id,page_id) DO UPDATE SET
+            user_id=0,collective_id=excluded.collective_id
+            WHERE project_recording_pages.collective_id=excluded.collective_id
+              AND project_recording_pages.user_id<>0""",
+            (actor.base.rstrip("/"), actor.uid, 0, int(board_id), int(collective_id), int(page_id)))
+
+
 def associated(server, board_id, *, owner=None):
     with store._connect() as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -290,7 +308,8 @@ async def project_section(collective, uid, board_id, rows):
     users = await nc.list_board_users(board_id)
     participants = {str(person["uid"]) for person in users
                     if isinstance(person, dict) and person.get("uid")}
-    if not participants or str(uid) not in participants:
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    if not participants or (str(uid) != service_uid and str(uid) not in participants):
         return False
     if not await private_section(collective, uid, allowed_members=participants):
         return False
@@ -301,7 +320,6 @@ async def project_section(collective, uid, board_id, rows):
         raise ValueError("Не подтверждены участники Wiki.")
     member_uids = {str(member.get("userId") or "") for member in members
                    if isinstance(member, dict) and member.get("userId")}
-    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
     if (not member_uids.issubset(participants | ({service_uid} if service_uid else set()))
             or (service_uid and service_uid not in member_uids)):
         return False
@@ -359,6 +377,10 @@ def wiki_body(records, private, board_readable):
 
 async def synchronize(target, allowed):
     user, board_id = target["user_id"], target["board_id"]
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    if user == 0 and target["actor_uid"] == service_uid:
+        with identity.service_scope():
+            return await _synchronize_service(target, allowed)
     if user not in allowed():
         return
     with identity.acting_as(user):
@@ -411,6 +433,60 @@ async def synchronize(target, allowed):
         if (await wiki_snapshot({"page": page["page"], "collective": collective}))["text"] != updated:
             raise ValueError("Запись блока Wiki не подтверждена.")
         save_block(target, body)
+
+
+async def _synchronize_service(target, allowed):
+    board_id = int(target["board_id"])
+    actor = identity.credentials()
+    if actor.uid != target["actor_uid"] or actor.base.rstrip("/") != target["server"]:
+        return
+    binding = (actor.base.rstrip("/"), actor.uid)
+    collectives = await nc.list_collectives(include_readonly=True)
+    collective = next((value for value in collectives
+                       if int(value.get("id") or 0) == int(target["collective_id"])), None)
+    if not collective or collective.get("level") != 9:
+        return
+    entries, warnings = await wiki.catalogue(target["collective_id"])
+    page = next((entry for entry in entries if int(entry["page"]["id"]) == int(target["page_id"])), None)
+    if not page or warnings:
+        return
+    from project_summary import wiki_snapshot
+    snapshot = await wiki_snapshot({"page": page["page"], "collective": collective})
+    board = await readable_board(board_id)
+    rows = associated(target["server"], board_id) if board else []
+    private = bool(board) and await project_section(collective, actor.uid, board_id, rows)
+    records = []
+    if private:
+        sources = await file_ids(rows, lambda owner: owner in allowed())
+        visible = await readable_files({ident for row in sources for ident in row["links"].values()})
+        records = select_links(sources, visible)
+        if associated(target["server"], board_id) != rows:
+            return
+    previous = stored_block(target, snapshot["text"])
+    body = wiki_body(records, private, bool(board)).rstrip() + "\n"
+    updated = replace_block(snapshot["text"], board_id, body, previous)
+    if updated == snapshot["text"]:
+        return
+    fresh_rows = associated(target["server"], board_id) if board else []
+    fresh_board = await readable_board(board_id)
+    fresh_private = bool(fresh_board) and await project_section(collective, actor.uid, board_id, fresh_rows)
+    current = identity.credentials()
+    if (binding != (current.base.rstrip("/"), current.uid) or rows != fresh_rows
+            or bool(board) != bool(fresh_board) or private != fresh_private):
+        return
+    save_block(target, previous, pending=body, before=_hash(snapshot["text"]), after=_hash(updated))
+    try:
+        await nc._request("PUT", snapshot["path"], data=updated.encode(),
+                          extra_headers={"If-Match": snapshot["version"],
+                                         "Content-Type": "text/markdown; charset=utf-8"},
+                          expected=(200, 204))
+    except nc.NextcloudError as exc:
+        if exc.status == 412:
+            save_block(target, previous)
+        raise
+    if (await wiki_snapshot({"page": page["page"], "collective": collective}))["text"] != updated:
+        raise ValueError("Запись блока Wiki не подтверждена.")
+    save_block(target, body)
 
 
 async def serve(allowed):

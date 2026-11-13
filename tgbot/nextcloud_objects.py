@@ -304,6 +304,60 @@ async def list_board_users(board_id: int) -> list[dict]:
     return list(unique.values())
 
 
+async def ensure_board_reader(board_id: int, uid: str) -> bool:
+    """Share a readable Deck board with the service account and verify the ACL."""
+    uid = str(uid or "").strip()
+    if not uid:
+        raise ValueError("Не задан UID служебной учётки.")
+    boards = await list_boards(include_readonly=True)
+    board = next((value for value in boards if int(value.get("id") or 0) == int(board_id)), None)
+    if not board:
+        return False
+    users = await list_board_users(board_id)
+    if not any(str(person.get("uid") or "") == uid for person in users):
+        permissions = board.get("permissions") or {}
+        if not permissions.get("PERMISSION_MANAGE"):
+            return False
+        await _json("POST", f"{DECK_PATH}/boards/{int(board_id)}/acl", json_data={
+            "type": 0, "participant": uid, "permissionEdit": False,
+            "permissionShare": False, "permissionManage": False,
+        })
+        if not any(str(person.get("uid") or "") == uid for person in await list_board_users(board_id)):
+            return False
+
+    owner = board.get("owner")
+    is_owner = isinstance(owner, dict) and str(owner.get("uid") or "") == uid
+    if not is_owner:
+        acl = board.get("acl") or []
+        rule = next((item for item in acl if isinstance(item, dict) and item.get("type") == 0
+                     and str((item.get("participant") or {}).get("uid")
+                             if isinstance(item.get("participant"), dict)
+                             else item.get("participant") or "") == uid), None)
+        if rule and any(rule.get(key) for key in ("permissionEdit", "permissionShare", "permissionManage")):
+            if not (board.get("permissions") or {}).get("PERMISSION_MANAGE") or not rule.get("id"):
+                return False
+            await _json("PUT", f"{DECK_PATH}/boards/{int(board_id)}/acl/{int(rule['id'])}", json_data={
+                "permissionEdit": False, "permissionShare": False, "permissionManage": False,
+            })
+
+    # Check the effective service permissions as meeting_bot itself. A direct
+    # read-only ACL cannot override broader access inherited from a group.
+    import identity
+    with identity.service_scope():
+        service_board = next((value for value in await list_boards(include_readonly=True)
+                              if int(value.get("id") or 0) == int(board_id)), None)
+    if not service_board:
+        return False
+    service_owner = service_board.get("owner")
+    if isinstance(service_owner, dict) and str(service_owner.get("uid") or "") == uid:
+        return True  # Deck owners cannot be downgraded by an ACL rule.
+    effective = service_board.get("permissions") or {}
+    return (bool(effective.get("PERMISSION_READ"))
+            and not effective.get("PERMISSION_EDIT")
+            and not effective.get("PERMISSION_SHARE")
+            and not effective.get("PERMISSION_MANAGE"))
+
+
 async def _list_folder_files(folder: str) -> list[dict]:
     _, user, _ = _configuration()
     path = f"/remote.php/dav/files/{quote(user, safe='')}/{_safe_path(folder)}"
@@ -582,7 +636,7 @@ async def list_collectives(*, include_readonly: bool = False) -> list[dict]:
             and (include_readonly or item.get('canEdit', True)) and not item.get('trashTimestamp')]
 
 
-async def create_collective(name: str) -> dict:
+async def create_collective(name: str, *, include_owner: bool = True) -> dict:
     """Create a Wiki section as the current actor; personal data gets no global-owner share."""
     name = str(name).strip()
     if not name or len(name) > 100:
@@ -595,7 +649,7 @@ async def create_collective(name: str) -> dict:
     if not isinstance(created, dict) or not created.get('id'):
         raise NextcloudError('Создание раздела не подтверждено. Проверьте список разделов перед повтором.')
     import identity
-    owner = "" if identity.actor_id() is not None else os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
+    owner = "" if identity.actor_id() is not None or not include_owner else os.getenv('NEXTCLOUD_OWNER_USER', '').strip()
     created = dict(created)
     created['owner_access_confirmed'] = not owner or owner == os.getenv('NEXTCLOUD_USER', '').strip()
     if owner and not created['owner_access_confirmed'] and created.get('circleId'):

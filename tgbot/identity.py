@@ -238,11 +238,13 @@ def credentials():
     if user is None:
         if not _technical.get():
             raise IdentityError("Не определён пользователь запроса к Nextcloud.")
-        base, uid, password = (os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/"),
-                               os.getenv("NEXTCLOUD_USER", "").strip(), os.getenv("NEXTCLOUD_PASSWORD", ""))
-        if not base or not uid or not password:
+        base = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+        login = os.getenv("NEXTCLOUD_USER", "").strip()
+        uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or login).strip()
+        password = os.getenv("NEXTCLOUD_PASSWORD", "")
+        if not base or not login or not uid or not password:
             raise IdentityError("Не настроено техническое подключение Nextcloud.")
-        return Credentials(base, uid, uid, password)
+        return Credentials(base, uid, login, password)
     with store._connect() as db:
         row = db.execute("SELECT * FROM identities WHERE telegram_id=? AND status='active'", (user,)).fetchone()
     if not row or not row["secret"]:

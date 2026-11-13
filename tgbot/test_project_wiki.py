@@ -1,6 +1,7 @@
 """Regression coverage for automatic private project navigation."""
 import os
 import tempfile
+from urllib.parse import parse_qs
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -135,3 +136,85 @@ class ProjectWikiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.registrations)
         with identity.acting_as(1):
             self.assertIsNone(await auto.home_link())
+
+    async def test_shared_circle_tracks_only_the_verified_board_roster(self):
+        collective = {"id": 55, "circleId": "circle-55"}
+        members = [{"id": "bot-member", "userId": "meeting_bot", "level": 9}]
+        requests = []
+
+        async def list_members(_collective):
+            return [dict(member) for member in members]
+
+        async def request(method, path, *, data=None, extra_headers=None, expected=()):
+            requests.append((method, path, data, expected))
+            if method == "POST":
+                form = parse_qs(data.decode())
+                uid = form["userId"][0]
+                members.append({"id": f"member-{uid}", "userId": uid, "level": 1})
+            elif method == "DELETE":
+                member_id = path.rsplit("/", 1)[-1]
+                members[:] = [member for member in members if member["id"] != member_id]
+
+        with patch.object(auto, "_circle_members", new=AsyncMock(side_effect=list_members)), \
+             patch.object(auto.nc, "_request", new=AsyncMock(side_effect=request)):
+            self.assertTrue(await auto._sync_circle_members(
+                collective, "https://cloud.example", "meeting_bot", 55, {"alice", "bob"}))
+            self.assertTrue(await auto._sync_circle_members(
+                collective, "https://cloud.example", "meeting_bot", 55, {"bob"}))
+
+        self.assertEqual({member["userId"] for member in members}, {"meeting_bot", "bob"})
+        self.assertEqual([item[0] for item in requests], ["POST", "POST", "DELETE"])
+        self.assertTrue(requests[-1][1].endswith("/member-alice"))
+        with store._connect() as db:
+            managed = {row[0] for row in db.execute(
+                "SELECT uid FROM project_wiki_managed_members WHERE board_id=55")}
+        self.assertEqual(managed, {"bob"})
+
+    async def test_unmanaged_circle_members_block_project_wiki_changes(self):
+        collective = {"id": 56, "circleId": "circle-56"}
+        members = [{"id": "bot-member", "userId": "meeting_bot", "level": 9},
+                   {"id": "external-member", "userId": "unverified"}]
+        with patch.object(auto, "_circle_members", new=AsyncMock(return_value=members)), \
+             patch.object(auto.nc, "_request", new=AsyncMock()) as request:
+            self.assertFalse(await auto._sync_circle_members(
+                collective, "https://cloud.example", "meeting_bot", 56, {"alice"}))
+        request.assert_not_awaited()
+
+    async def test_saved_project_wiki_must_still_be_editable(self):
+        auto._save_shared_section("https://cloud.example", "meeting_bot", 57, 99, 100, "Логистика")
+        with patch.object(auto.nc, "create_collective", new=AsyncMock()) as create:
+            result = await auto._shared_project_collective(
+                "https://cloud.example", "meeting_bot", 57, "Логистика",
+                [{"id": 99, "name": "Проект — Логистика", "level": 1}])
+        self.assertIsNone(result)
+        create.assert_not_awaited()
+
+    def test_duplicate_board_names_get_distinct_shared_wiki_names(self):
+        self.assertEqual(auto._unique_project_names({5: "Логистика", 6: "Логистика", 7: "Доставка"}),
+                         {5: "Проект — Логистика (1)", 6: "Проект — Логистика (2)",
+                          7: "Проект — Доставка"})
+
+    async def test_deck_service_access_is_verified_as_read_only(self):
+        actor_board = {"id": 58, "title": "Логистика", "owner": {"uid": "alice"},
+                       "permissions": {"PERMISSION_MANAGE": True},
+                       "acl": [{"id": 4, "type": 0, "participant": {"uid": "meeting_bot"},
+                                "permissionEdit": True, "permissionShare": False,
+                                "permissionManage": False}]}
+        service_board = {"id": 58, "title": "Логистика", "owner": {"uid": "alice"},
+                         "permissions": {"PERMISSION_READ": True, "PERMISSION_EDIT": False,
+                                         "PERMISSION_SHARE": False, "PERMISSION_MANAGE": False}}
+
+        async def boards(*, include_readonly=False):
+            return [service_board if identity.actor_id() is None else actor_board]
+
+        async def users(board_id):
+            return [{"uid": "alice"}, {"uid": "meeting_bot"}]
+
+        with identity.acting_as(1), \
+             patch.object(auto.nc, "list_boards", new=AsyncMock(side_effect=boards)), \
+             patch.object(auto.nc, "list_board_users", new=AsyncMock(side_effect=users)), \
+             patch.object(auto.nc, "_json", new=AsyncMock(return_value=[])) as request:
+            self.assertTrue(await auto.nc.ensure_board_reader(58, "meeting_bot"))
+        request.assert_awaited_once_with("PUT", f"{auto.nc.DECK_PATH}/boards/58/acl/4", json_data={
+            "permissionEdit": False, "permissionShare": False, "permissionManage": False,
+        })

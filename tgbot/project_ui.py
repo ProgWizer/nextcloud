@@ -174,11 +174,11 @@ async def callback(query):
             from project_wiki import home_link, wake
             link = await home_link()
             if link:
-                await query.message.answer("Моя база знаний проектов", reply_markup=ui.markup([
+                await query.message.answer("Общий портал проектов", reply_markup=ui.markup([
                     [InlineKeyboardButton(text="Открыть Wiki в Nextcloud", url=link)]]))
             else:
                 wake()
-                await query.message.answer("Личная Wiki ещё готовится. Откройте её через минуту.",
+                await query.message.answer("Общий портал проектов ещё готовится или у вашего аккаунта нет доступа.",
                                            reply_markup=ui.markup([[ui.button("Проверить Wiki", "ps:wiki")]]))
         elif parts[1] == "boards":
             await boards(query.message, int(parts[2]))

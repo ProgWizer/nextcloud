@@ -80,6 +80,11 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(auth.credentials().uid, "meeting_bot")
         self.assertIsNone(auth.actor_id())
 
+    async def test_service_uid_can_differ_from_basic_auth_login(self):
+        with patch.dict(os.environ, {"NEXTCLOUD_SERVICE_UID": "meeting-bot-canonical"}), auth.service_scope():
+            credential = auth.credentials()
+        self.assertEqual((credential.uid, credential.login), ("meeting-bot-canonical", "meeting_bot"))
+
     async def test_vault_does_not_store_plain_secrets_and_ciphertext_cannot_move_between_people(self):
         await self.connect()
         with store._connect() as db:
