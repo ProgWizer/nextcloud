@@ -15,7 +15,8 @@ import workflow_store as store
 
 MAX_RECORDINGS = 60
 FILES = (
-    ("recording_name", "NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч", "Запись"),
+    ("recording_name", "NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч", "Исходная запись"),
+    ("transcript_name", "NEXTCLOUD_RAW_FOLDER", "Транскрибация встреч", "Исходная расшифровка"),
     ("checked_name", "NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч", "Проверенная расшифровка"),
 )
 DAV, OC = "{DAV:}", "{http://owncloud.org/ns}"
@@ -67,11 +68,13 @@ def associated(server, board_id, *, owner=None):
         if not branches:
             return []
         return [dict(row) for row in db.execute(f"""WITH inputs AS ({" UNION ALL ".join(branches)})
-            SELECT m.id,m.user_id,m.status,m.recording_name,m.checked_name,m.storage_folder,m.capture_partial,
+            SELECT m.id,m.user_id,m.status,m.source_name,m.recording_name,m.transcript_name,m.checked_name,
+                   m.protocol_text,m.storage_folder,m.capture_partial,
                    i.actor_uid,COALESCE(NULLIF(i.stamp,0),m.created_at) AS stamp
             FROM inputs i JOIN materials m ON m.id=i.material_id AND m.user_id=i.user_id
             WHERE rtrim(i.server,'/')=? AND i.board_id=? AND m.kind='meeting'
-            AND (? IS NULL OR m.user_id=?) AND (m.recording_name!='' OR m.checked_name!='')
+            AND (? IS NULL OR m.user_id=?)
+            AND (m.recording_name!='' OR m.transcript_name!='' OR m.checked_name!='' OR m.protocol_text!='')
             ORDER BY stamp DESC,m.id LIMIT ?""", (server, board_id, owner, owner, MAX_RECORDINGS))]
 
 
@@ -120,6 +123,23 @@ async def file_ids(rows, authorized):
                 file_id = item.text if item is not None else None
                 if file_id and re.fullmatch(r"[0-9]{1,20}", file_id):
                     links[caption] = file_id
+            if row.get("protocol_text"):
+                try:
+                    import protocol_storage
+                    location = protocol_storage.info(row)
+                    if location["saved"]:
+                        if folder_override:
+                            with identity.service_scope():
+                                props = await nc._file_properties(location["folder"], location["file_name"])
+                        else:
+                            props = await nc._file_properties(location["folder"], location["file_name"])
+                        item = props.get(OC + "fileid")
+                        file_id = item.text if item is not None else None
+                        if file_id and re.fullmatch(r"[0-9]{1,20}", file_id):
+                            links["Протокол"] = file_id
+                except nc.NextcloudError as exc:
+                    if exc.status not in {403, 404}:
+                        raise
             if links:
                 sources.append({**row, "links": links})
     return sources
@@ -159,7 +179,7 @@ def select_links(sources, visible):
         links = [(label, nc.file_browser_url(ident))
                  for label, ident in row["links"].items() if ident in visible]
         if links:
-            result.append((row["stamp"], row["capture_partial"], links))
+            result.append((row["stamp"], row["capture_partial"], row.get("source_name") or "", links))
     return result
 
 
@@ -237,14 +257,14 @@ def replace_block(text, board_id, body, previous=None):
     return text + separator + body
 
 
-async def private_section(collective, uid):
+async def private_section(collective, uid, *, allowed_members=()):
     circle = quote(str(collective["circleId"]), safe="")
     members = await nc._json("GET", f"/ocs/v2.php/apps/circles/circles/{circle}/members")
     shares = await nc._json("GET", f"{nc.COLLECTIVES_PATH}/collectives/{int(collective['id'])}/shares")
     if not isinstance(members, list) or not isinstance(shares, list):
         raise ValueError("Не подтверждены права на раздел Wiki.")
     service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
-    allowed = {str(uid)}
+    allowed = {str(uid), *(str(value) for value in allowed_members if value)}
     if service_uid:
         allowed.add(service_uid)
     by_uid = {str(member.get("userId") or ""): member for member in members
@@ -265,24 +285,79 @@ async def private_section(collective, uid):
                              or folder.startswith(path + "/")) for path in paths)
 
 
-def wiki_body(records, private, board_readable, chat_link):
-    if not private:
-        return HEADING + "\n\n" + chat_link
+async def project_section(collective, uid, board_id, rows):
+    """Check Wiki audience and project-folder access before publishing file links."""
+    users = await nc.list_board_users(board_id)
+    participants = {str(person["uid"]) for person in users
+                    if isinstance(person, dict) and person.get("uid")}
+    if not participants or str(uid) not in participants:
+        return False
+    if not await private_section(collective, uid, allowed_members=participants):
+        return False
+
+    circle = quote(str(collective["circleId"]), safe="")
+    members = await nc._json("GET", f"/ocs/v2.php/apps/circles/circles/{circle}/members")
+    if not isinstance(members, list):
+        raise ValueError("Не подтверждены участники Wiki.")
+    member_uids = {str(member.get("userId") or "") for member in members
+                   if isinstance(member, dict) and member.get("userId")}
+    service_uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or os.getenv("NEXTCLOUD_USER", "")).strip()
+    if (not member_uids.issubset(participants | ({service_uid} if service_uid else set()))
+            or (service_uid and service_uid not in member_uids)):
+        return False
+
+    extra_readers = member_uids - {service_uid}
+    folders = set()
+    for row in rows:
+        folder = str(row.get("storage_folder") or "").strip(" /")
+        if not folder:
+            # Legacy flat folders are shared for one owner, not the whole Deck roster.
+            if extra_readers - {str(uid)}:
+                return False
+            continue
+        folders.add(folder.rsplit("/Встречи/", 1)[0])
+    if folders:
+        import project_file_access
+        for folder in folders:
+            shared = set(await project_file_access._shares(folder))
+            if not extra_readers.issubset(shared):
+                return False
+    return True
+
+
+def _meeting_title(value):
+    title = os.path.splitext(os.path.basename(str(value or "").replace("\\", "/")))[0]
+    title = re.sub(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[0-9a-fA-F]{6})?_", "", title)
+    return title.strip(" ._")[:160]
+
+
+def wiki_body(records, private, board_readable):
+    intro = ("Здесь собраны встречи, привязанные к этой доске. В каждой строке — дата, название "
+             "и подтверждённые ссылки на исходную запись, исходную расшифровку, проверенную расшифровку "
+             "и протокол. Все файлы остаются в Nextcloud; в Telegram они не копируются.")
     if not board_readable:
-        return HEADING + "\n\nДоступ к проекту пока не подтверждён."
-    lines = [HEADING, "", chat_link, ""]
-    for stamp, partial, links in records:
-        date = display_dates.moment(stamp) + (" · неполная запись" if partial else "")
-        files = " · ".join(f"[{label}]({url})" for label, url in links)
-        lines.append(f"- **{date}** · {files}")
+        return HEADING + "\n\n" + intro + "\n\nДоступ к доске проекта пока не подтверждён."
+    if not private:
+        return (HEADING + "\n\n" + intro + "\n\n"
+                "Ссылки пока скрыты: состав участников Wiki и доступ к папке проекта не совпадают "
+                "с подтверждёнными правами участников Deck.")
+    lines = [HEADING, "", intro, ""]
+    for stamp, partial, meeting_name, links in records:
+        date = display_dates.moment(stamp)
+        title = _meeting_title(meeting_name)
+        label = f"**{date}**" + (f" — {title}" if title else "")
+        if partial:
+            label += " · неполная запись"
+        files = " · ".join(f"[{artifact}]({url})" for artifact, url in links)
+        lines.append(f"- {label} · {files}")
     if not records:
-        lines.append("Пока нет сохранённых доступных файлов, привязанных к проекту.")
+        lines.append("Пока нет файлов встреч, сохранение и доступ к которым подтверждены в Nextcloud.")
     if len(records) == MAX_RECORDINGS:
         lines.append(f"Показаны последние {MAX_RECORDINGS} встреч.")
     return "\n".join(lines)
 
 
-async def synchronize(target, allowed, bot_username):
+async def synchronize(target, allowed):
     user, board_id = target["user_id"], target["board_id"]
     if user not in allowed():
         return
@@ -302,24 +377,25 @@ async def synchronize(target, allowed, bot_username):
             return
         from project_summary import wiki_snapshot
         snapshot = await wiki_snapshot({"page": page["page"], "collective": collective})
-        private = await private_section(collective, actor.uid)
         board = await readable_board(board_id)
         records = []
+        rows = associated(target["server"], board_id) if board else []
+        private = bool(board) and await project_section(collective, actor.uid, board_id, rows)
         if private and board:
-            rows = associated(target["server"], board_id)
             sources = await file_ids(rows, lambda owner: owner in allowed())
             visible = await readable_files({ident for row in sources for ident in row["links"].values()})
             records = select_links(sources, visible)
             if associated(target["server"], board_id) != rows:
                 return
-        link = f"[Записи проекта в Telegram](https://t.me/{bot_username}?start=project-recordings_{board_id})"
         previous = stored_block(target, snapshot["text"])
-        body = wiki_body(records, private, bool(board), link).rstrip() + "\n"
+        body = wiki_body(records, private, bool(board)).rstrip() + "\n"
         updated = replace_block(snapshot["text"], board_id, body, previous)
         if updated == snapshot["text"]:
             return
         await identity.validate_current()
-        if binding != identity.binding(user) or private != await private_section(collective, actor.uid):
+        fresh_rows = associated(target["server"], board_id) if board else []
+        fresh_private = bool(board) and await project_section(collective, actor.uid, board_id, fresh_rows)
+        if binding != identity.binding(user) or private != fresh_private or rows != fresh_rows:
             return
         if bool(board) != bool(await readable_board(board_id)):
             return
@@ -337,15 +413,14 @@ async def synchronize(target, allowed, bot_username):
         save_block(target, body)
 
 
-async def serve(allowed, bot):
-    account = await bot.me()
+async def serve(allowed):
     while True:
         with store._connect() as db:
             targets = [dict(row) for row in db.execute("SELECT * FROM project_recording_pages")]
         for target in targets:
             try:
                 async with asyncio.timeout(75):
-                    await synchronize(target, allowed, account.username)
+                    await synchronize(target, allowed)
             except Exception as exc:
                 logging.warning("Project recordings Wiki sync deferred (%s)", type(exc).__name__)
         await asyncio.sleep(45)

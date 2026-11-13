@@ -431,7 +431,7 @@ async def run() -> None:
         worker_task = asyncio.create_task(serve_media_jobs(bot))
         identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
         attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))
-        wiki_task = asyncio.create_task(project_recordings.serve(allowed_user_ids, bot))
+        wiki_task = asyncio.create_task(project_recordings.serve(allowed_user_ids))
         catalogue_task = asyncio.create_task(project_wiki.serve(allowed_user_ids))
         access_task = asyncio.create_task(project_file_access.serve(allowed_user_ids))
         if telemost_enabled:

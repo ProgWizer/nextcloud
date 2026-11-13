@@ -79,10 +79,15 @@ async def recordings(message, board_id, page=0):
     board, items = await project_recordings.view(board_id, ui.authorized)
     page = min(max(0, page), max(0, (len(items)-1)//7))
     rows = []
-    for stamp, partial, links in items[page*7:(page+1)*7]:
+    for stamp, partial, meeting_name, links in items[page*7:(page+1)*7]:
         date = moment(stamp)
-        rows.append([InlineKeyboardButton(text=f"{caption} · {date}" + (" · неполная" if partial else ""), url=url)
-                     for caption, url in links])
+        title = project_recordings._meeting_title(meeting_name)
+        meeting = f"{date} — {title}" if title else date
+        for caption, url in links:
+            button = f"{caption} · {meeting}" + (" · неполная" if partial else "")
+            if len(button) > 64:
+                button = button[:63] + "…"
+            rows.append([InlineKeyboardButton(text=button, url=url)])
     if page:
         rows.append([ui.button("Назад", f"ps:recordings:{board_id}:{page-1}")])
     if (page+1)*7 < len(items):

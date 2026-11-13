@@ -90,16 +90,18 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
                 await recordings.view(12, lambda _: True)
         files.assert_not_awaited()
 
-    def test_shared_wiki_body_never_contains_personal_file_metadata(self):
-        result = recordings.wiki_body([(123, False, [("Запись", "https://cloud.example/private")])],
-                                      False, True, "https://t.me/fixture?start=project-recordings_12")
+    def test_unverified_wiki_audience_gets_no_file_or_telegram_link(self):
+        result = recordings.wiki_body([(123, False, "Встреча", [("Запись", "https://cloud.example/private")])],
+                                      False, True)
         self.assertNotIn("cloud.example", result)
-        self.assertIn("project-recordings_12", result)
+        self.assertNotIn("t.me", result)
+        self.assertIn("Nextcloud", result)
 
     def test_project_links_use_the_reader_resolved_file_route(self):
         row = {"stamp": 123, "capture_partial": False, "links": {"Запись": "1", "Расшифровка": "2"}}
         with patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "https://cloud.example"}):
-            self.assertEqual(recordings.select_links([row], {"1"}), [(123, False, [("Запись", "https://cloud.example/f/1")])])
+            self.assertEqual(recordings.select_links([row], {"1"}),
+                             [(123, False, "", [("Запись", "https://cloud.example/f/1")])])
 
     async def test_shared_article_removes_managed_links_without_touching_editor_notes(self):
         target = {"user_id": 101, "server": "https://cloud.example", "actor_uid": "owner",
@@ -107,7 +109,10 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
         collective = {"id": 2, "level": 9}
         old = "# Ручные пояснения\n" + legacy_block(12, "## Записи проекта\n\nhttps://cloud.example/private\n")
         expected = ("# Ручные пояснения\n## Записи проекта\n\n"
-                    "[Записи проекта в Telegram](https://t.me/fixture?start=project-recordings_12)\n")
+                    "Ниже — прямые ссылки на файлы этой встречи в Nextcloud. "
+                    "Сами записи и тексты хранятся в папке проекта; в Telegram они не копируются.\n\n"
+                    "Ссылки пока скрыты: состав участников Wiki и доступ к папке проекта не совпадают "
+                    "с подтверждёнными правами участников Deck.\n")
         snapshot = AsyncMock(side_effect=[
             {"text": old, "path": "/wiki", "version": '"etag"'},
             {"text": expected, "path": "/wiki", "version": '"new"'},
@@ -117,14 +122,16 @@ class ProjectRecordingsTests(unittest.IsolatedAsyncioTestCase):
              patch.object(recordings.nc, "list_collectives", new=AsyncMock(return_value=[collective])), \
              patch.object(recordings.wiki, "catalogue", new=AsyncMock(return_value=([{"page": {"id": 30}}], []))), \
              patch.object(recordings, "private_section", new=AsyncMock(return_value=False)), \
+             patch.object(recordings.nc, "list_board_users", new=AsyncMock(return_value([{"uid": "owner"}]))), \
              patch.object(recordings, "readable_board", new=AsyncMock(return_value={"id": 12})), \
              patch("project_summary.wiki_snapshot", new=snapshot), \
              patch.object(recordings.nc, "_request", new=AsyncMock()) as write:
-            await recordings.synchronize(target, lambda: {101}, "fixture")
+            await recordings.synchronize(target, lambda: {101})
         self.assertEqual(write.await_args.kwargs["data"].decode(), expected)
         self.assertEqual(write.await_args.kwargs["extra_headers"]["If-Match"], '"etag"')
         self.assertIn("Ручные пояснения", expected)
         self.assertNotIn("cloud.example/private", expected)
+        self.assertNotIn("t.me", expected)
         self.assertEqual(recordings.stored_block(target, expected), expected.split("\n", 1)[1])
 
     async def test_keyboard_is_reset_once_when_the_user_returns(self):
