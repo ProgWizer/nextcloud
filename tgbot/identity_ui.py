@@ -28,7 +28,7 @@ def keyboard():
 async def show(message, user):
     saved = identity.binding(user)
     text = ("Личный Nextcloud\n\n" +
-            (f'Сохранён аккаунт: {saved["display_name"]} ({saved["uid"]}).\n' if saved else "") +
+            (f'Сохранён аккаунт: {saved["display_name"]}.\n' if saved else "") +
             "Проекты и файлы доступны в рамках прав этого аккаунта.")
     markup = keyboard()
     if running_in_cabinet.get():
@@ -198,7 +198,7 @@ async def callback(query):
             saved = identity.binding(user)
             if not saved or saved["status"] != "active":
                 raise identity.IdentityError("Активного подключения нет. Для смены Telegram выберите «Полностью отвязать Telegram».")
-            await query.message.answer(f'Отключить доступ бота к аккаунту {saved["uid"]}? Материалы сохранятся.',
+            await query.message.answer(f'Отключить доступ бота к аккаунту {saved["display_name"]}? Материалы сохранятся.',
                                        reply_markup=ui.markup([[ui.button("Отключить", f'a:revoke:{saved["revision"]}')],
                                                               [ui.button("Отменить", "a:status")]]))
         elif action == "revoke":
