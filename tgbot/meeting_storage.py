@@ -45,24 +45,34 @@ def _meeting_folder_base(material_id: str) -> str:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         job = db.execute("SELECT stamp,recording_target FROM media_jobs WHERE material_id=?",
                          (material_id,)).fetchone() if "media_jobs" in tables else None
+        session = None
+        if {"conference_imports", "conference_sessions"} <= tables:
+            session = db.execute("""SELECT s.call_start FROM conference_imports i
+                JOIN conference_sessions s ON s.id=i.session_id WHERE i.material_id=?""",
+                                 (material_id,)).fetchone()
     if not material:
         raise ValueError("Unknown meeting")
 
     stamp = str(job["stamp"] or "") if job else ""
     target = str(job["recording_target"] or "") if job else ""
+    zone_name = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
+    try:
+        zone = ZoneInfo(zone_name)
+    except Exception:
+        zone = timezone.utc
+    call_start = int(session["call_start"] or 0) if session else 0
     recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", stamp)
     if not recording:
         recording = re.match(r"^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", target)
-    if recording:
+    if call_start > 0:
+        moment = datetime.fromtimestamp(call_start, zone)
+    elif recording:
+        moment = None
         date, clock = recording.groups()
     else:
-        zone_name = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
-        try:
-            zone = ZoneInfo(zone_name)
-        except Exception:
-            zone = timezone.utc
         created_at = int(material["created_at"] or 0) or int(datetime.now(timezone.utc).timestamp())
         moment = datetime.fromtimestamp(created_at, zone)
+    if moment is not None:
         date, clock = moment.strftime("%Y-%m-%d"), moment.strftime("%H-%M-%S")
 
     title = target[len(stamp) + 1:] if stamp and target.startswith(stamp + "_") else ""
