@@ -18,7 +18,7 @@ PASSWORD_PROMPT = "Введите пароль Nextcloud ответом на э�
 
 
 def keyboard():
-    return ui.markup([[ui.button("Войти через браузер", "a:start")],
+    return ui.markup([[ui.button("Подключить Nextcloud", "a:start")],
                       [ui.button("Проверить подключение", "a:status")],
                       [ui.button("Отключить доступ бота", "a:disconnect")],
                       [ui.button("Полностью отвязать Telegram", "a:unlink")],
@@ -90,6 +90,16 @@ def is_credential_reply(message, bot_id):
 
 
 async def browser_login(message, user, *, cabinet=False):
+    if not cabinet:
+        await message.answer(
+            "Подключитесь к корпоративной сети на устройстве, где будете открывать Nextcloud. "
+            "Вне офиса включите корпоративный VPN. После подключения нажмите кнопку ниже.",
+            reply_markup=ui.markup([[ui.button("Сеть подключена — открыть вход", "a:ready")]]))
+        return
+    await issue_login_link(message, user, cabinet=True)
+
+
+async def issue_login_link(message, user, *, cabinet=False):
     flow = await identity.start_flow(user, 0 if cabinet else message.chat.id)
     await message.answer(
         "Введите учётные данные только на странице Nextcloud. Не отправляйте их в Telegram. "
@@ -143,6 +153,8 @@ async def callback(query):
         action = parts[1]
         if action in {"login", "start"}:
             await browser_login(query.message, user, cabinet=cabinet)
+        elif action == "ready" and not cabinet:
+            await issue_login_link(query.message, user)
         elif action == "check":
             flow = identity.flow(parts[2], user)
             if not flow:

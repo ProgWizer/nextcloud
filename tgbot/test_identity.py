@@ -364,6 +364,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             account("person-a"),
         ])):
             await send(text="/login")
+            self.assertIn("VPN", session.calls[-1].text)
+            await send(button="a:ready")
             self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].url, "https://cloud.example/login")
             pending = auth.claim_pending()
             await auth.poll_once(pending)
