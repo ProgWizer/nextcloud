@@ -127,7 +127,7 @@ async def sync_pending(allowed_users) -> None:
             LEFT JOIN meeting_protocol_files p ON p.material_id=m.id AND p.user_id=m.user_id
             WHERE m.kind='meeting' AND m.protocol_text!=''
             AND (p.material_id IS NULL OR p.status!='saved' OR m.updated_at>p.updated_at)
-            ORDER BY m.updated_at DESC LIMIT 1000""")]
+            ORDER BY COALESCE(p.updated_at,0),m.updated_at DESC LIMIT 1000""")]
     allowed = allowed_users()
     processed = 0
     for material in rows:
