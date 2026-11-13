@@ -189,10 +189,50 @@ class ProjectWikiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
         create.assert_not_awaited()
 
+    async def test_saved_project_wiki_repairs_only_known_duplicate_prefix(self):
+        auto._save_shared_section("https://cloud.example", "meeting_bot", 59, 99, 100,
+                                  "Проект — qwe")
+        updated = {"id": 99, "name": "Проект — qwe", "circleId": "circle-99", "level": 9}
+        with patch.object(auto.nc, "_request", new=AsyncMock()) as request, \
+             patch.object(auto.nc, "list_collectives", new=AsyncMock(return_value=[updated])):
+            result = await auto._shared_project_collective(
+                "https://cloud.example", "meeting_bot", 59, "Проект — qwe",
+                [{"id": 99, "name": "Проект — Проект — qwe", "circleId": "circle-99", "level": 9}])
+
+        self.assertEqual(result["name"], "Проект — qwe")
+        request.assert_awaited_once_with(
+            "PUT", "/ocs/v2.php/apps/circles/circles/circle-99/name",
+            json_data={"value": "Проект — qwe"})
+
     def test_duplicate_board_names_get_distinct_shared_wiki_names(self):
         self.assertEqual(auto._unique_project_names({5: "Логистика", 6: "Логистика", 7: "Доставка"}),
                          {5: "Проект — Логистика (1)", 6: "Проект — Логистика (2)",
                           7: "Проект — Доставка"})
+
+    def test_shared_project_name_does_not_repeat_prefix(self):
+        self.assertEqual(auto._project_collective_name("qwe"), "Проект — qwe")
+        self.assertEqual(auto._project_collective_name("Проект — qwe"), "Проект — qwe")
+
+    async def test_shared_portal_runner_uses_synchronous_service_scope(self):
+        events = []
+
+        class Scope:
+            def __enter__(self):
+                events.append("enter")
+
+            def __exit__(self, *_):
+                events.append("exit")
+
+        async def sync(allowed):
+            self.assertIs(allowed, self.allowed)
+            events.append("sync")
+
+        with patch.object(auto.identity, "service_scope", return_value=Scope()), \
+             patch.object(auto, "synchronize_shared_portal", new=AsyncMock(side_effect=sync)) as run:
+            await auto._synchronize_shared_portal_once(self.allowed)
+
+        run.assert_awaited_once_with(self.allowed)
+        self.assertEqual(events, ["enter", "sync", "exit"])
 
     async def test_deck_service_access_is_verified_as_read_only(self):
         actor_board = {"id": 58, "title": "Логистика", "owner": {"uid": "alice"},

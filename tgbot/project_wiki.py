@@ -279,7 +279,11 @@ async def _service_collective(name, collectives):
 
 
 def _project_collective_name(title):
-    return _project_name(title)[:100]
+    value = str(title or "").strip()
+    prefix = "Проект — "
+    if value.casefold().startswith(prefix.casefold()):
+        value = value[len(prefix):].strip()
+    return _project_name(value)[:100]
 
 
 def _other_sections(collectives, own_id):
@@ -496,7 +500,25 @@ async def _shared_project_collective(server, service_uid, board_id, title, colle
     if saved:
         collective = next((value for value in collectives
                            if int(value.get("id") or 0) == int(saved["collective_id"])), None)
-        return collective if collective and collective.get("level") == 9 else None
+        if not collective or collective.get("level") != 9:
+            return None
+        name = _project_collective_name(title)
+        current_name = str(collective.get("name") or "")
+        if current_name.casefold() != name.casefold():
+            # Repair only the exact doubled-prefix name created by the previous
+            # synchronizer; never rename a section whose name changed independently.
+            legacy_name = _project_name(title)[:100]
+            circle_id = str(collective.get("circleId") or "").strip()
+            if current_name.casefold() != legacy_name.casefold() or not circle_id:
+                raise ValueError("Название сохранённой Wiki изменено отдельно от бота.")
+            path = "/ocs/v2.php/apps/circles/circles/" + quote(circle_id, safe="") + "/name"
+            await nc._request("PUT", path, json_data={"value": name})
+            refreshed = await nc.list_collectives(include_readonly=True)
+            collective = next((value for value in refreshed
+                               if int(value.get("id") or 0) == int(saved["collective_id"])), None)
+            if not collective or str(collective.get("name") or "").casefold() != name.casefold():
+                raise ValueError("Новое название проектной Wiki не подтвердилось.")
+        return collective
     name = _project_collective_name(title)
     matches = [value for value in collectives if str(value.get("name") or "").casefold() == name.casefold()]
     if len(matches) > 1:
@@ -713,6 +735,12 @@ async def home_link():
     return nc._public_url("/apps/collectives/" + quote(portal["name"], safe=""))
 
 
+async def _synchronize_shared_portal_once(allowed):
+    with identity.service_scope():
+        async with asyncio.timeout(180):
+            await synchronize_shared_portal(allowed)
+
+
 async def serve(allowed):
     global _wake
     _wake = asyncio.Event()
@@ -730,9 +758,7 @@ async def serve(allowed):
                 except Exception as exc:
                     logging.warning("Service Deck sharing deferred (%s)", type(exc).__name__)
             try:
-                async with identity.service_scope():
-                    async with asyncio.timeout(180):
-                        await synchronize_shared_portal(allowed)
+                await _synchronize_shared_portal_once(allowed)
             except Exception as exc:
                 logging.warning("Shared project Wiki sync deferred (%s)", type(exc).__name__)
             try:
