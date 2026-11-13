@@ -356,13 +356,14 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Личный Nextcloud", session.calls[-1].text)
         self.assertIn("Проекты и файлы доступны", session.calls[-1].text)
         self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:login")
+        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[1][0].callback_data, "a:start")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=[
             {"poll": {"endpoint": "https://cloud.example/poll", "token": "synthetic-poll-token"},
              "login": "https://cloud.example/login"},
             {"server": "https://cloud.example", "loginName": "alias", "appPassword": "synthetic-app-key"},
             account("person-a"),
         ])):
-            await send(button="a:login")
+            await send(button="a:start")
             self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].url, "https://cloud.example/login")
             pending = auth.claim_pending()
             await auth.poll_once(pending)
