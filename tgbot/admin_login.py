@@ -181,9 +181,13 @@ async def decide(message, token, accept):
     if accept:
         from project_wiki import wake
         wake()
+    result = "Аккаунт подключён." if accept else "Заявка отклонена."
+    keyboard = ui.menu_keyboard() if accept else None
+    if message.chat.id == user:
+        await message.answer(result, reply_markup=keyboard)
+        return
     try:
-        await message.bot.send_message(user, "Аккаунт подключён." if accept else "Заявка отклонена.",
-                                       reply_markup=ui.menu_keyboard() if accept else None)
+        await message.bot.send_message(user, result, reply_markup=keyboard)
     except Exception as exc:
         logging.warning("Login decision notification failed (%s)", type(exc).__name__)
-    await message.answer("Аккаунт подключён." if accept else "Заявка отклонена.")
+    await message.answer(result)
