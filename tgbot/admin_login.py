@@ -1,0 +1,172 @@
+"""Administrator decisions for private Nextcloud login requests."""
+import logging
+import os
+import re
+import secrets
+import time
+from urllib.parse import urlencode
+
+from aiogram.types import ForceReply
+
+import identity
+import material_ui as ui
+import nextcloud_objects as nc
+import workflow_store as store
+
+PROMPT = "Введите логин Nextcloud."
+TTL = 86400
+
+
+def admins():
+    return {int(value) for part in os.getenv("BOT_ADMIN_TELEGRAM_IDS", "").split(",")
+            if (value := part.strip()).isascii() and value.isdecimal() and len(value) <= 19 and int(value) > 0}
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nextcloud_login_requests (
+        token TEXT PRIMARY KEY, telegram_id INTEGER UNIQUE NOT NULL,
+        uid TEXT NOT NULL, created INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nextcloud_login_keys (
+        server TEXT NOT NULL, uid TEXT NOT NULL, secret TEXT NOT NULL, PRIMARY KEY(server,uid))""")
+
+
+def is_login_reply(message, bot_id):
+    reply = message.reply_to_message
+    return bool(reply and reply.from_user and reply.from_user.id == bot_id and reply.text == PROMPT)
+
+
+async def prompt(message):
+    await message.answer(PROMPT, reply_markup=ForceReply(force_reply=True))
+
+
+async def provision(uid, login, key):
+    server = identity.server_url()
+    confirmed, _ = await identity.verify_account(identity.Credentials(server, "", login, key))
+    if confirmed != uid:
+        raise ValueError("Ключ принадлежит другой учётной записи.")
+    secret = identity.seal(0, f"login:{server}:{uid}", {"login": login, "password": key})
+    with store._connect() as db:
+        initialize(db)
+        db.execute("INSERT OR REPLACE INTO nextcloud_login_keys VALUES(?,?,?)", (server, uid, secret))
+
+
+async def exists(uid):
+    server = identity.server_url()
+    with store._connect() as db:
+        initialize(db)
+        key = db.execute("SELECT secret FROM nextcloud_login_keys WHERE server=? AND uid=?", (server, uid)).fetchone()
+    if key:
+        value = identity.unseal(0, f"login:{server}:{uid}", key["secret"])
+        confirmed, _ = await identity.verify_account(
+            identity.Credentials(server, "", value["login"], value["password"]))
+        return confirmed == uid
+    query = urlencode({"search": uid, "itemType": "file", "shareType": 0, "format": "json"})
+    with identity.service_scope():
+        result = await nc._json("GET", "/ocs/v2.php/apps/files_sharing/api/v1/sharees?" + query)
+    return any(str(item.get("value", {}).get("shareWith")) == uid
+               for item in result.get("exact", {}).get("users", []))
+
+
+def buttons(token):
+    return ui.markup([[ui.button("Подтвердить", "a:approve:" + token),
+                       ui.button("Отклонить", "a:reject:" + token)]])
+
+
+def description(user, uid):
+    return f"Заявка на вход в Nextcloud\nЛогин: {uid}\nTelegram ID: {user}\nСверьте личность сотрудника перед подтверждением."
+
+
+async def submit(message, user, uid):
+    if not re.fullmatch(r"[\w.@+-]{1,128}", uid):
+        await message.answer("Введите только логин. Для новой попытки откройте /login.")
+        return
+    if not admins():
+        await message.answer("Приём заявок пока не настроен. Обратитесь к администратору.")
+        return
+    try:
+        if not await exists(uid):
+            await message.answer("Аккаунт не найден. Проверьте логин и откройте /login снова.")
+            return
+    except Exception as exc:
+        logging.warning("Nextcloud account lookup failed (%s)", type(exc).__name__)
+        await message.answer("Не удалось проверить логин. Попробуйте позже.")
+        return
+    token = secrets.token_urlsafe(18)
+    with store._connect() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM nextcloud_login_requests WHERE created<=?", (int(time.time()) - TTL,))
+        current = db.execute("SELECT 1 FROM nextcloud_login_requests WHERE telegram_id=?", (user,)).fetchone()
+        if not current:
+            db.execute("INSERT INTO nextcloud_login_requests VALUES (?,?,?,?)", (token, user, uid, int(time.time())))
+    if current:
+        await message.answer("У вас уже есть заявка. Она появится у администратора.")
+        return
+    for admin in sorted(admins()):
+        if not ui.authorized(admin):
+            continue
+        try:
+            await message.bot.send_message(admin, description(user, uid), reply_markup=buttons(token), parse_mode=None)
+        except Exception as exc:
+            logging.warning("Login request notification failed (%s)", type(exc).__name__)
+    await message.answer("Заявка сохранена. Бот сообщит, когда администратор её рассмотрит.")
+
+
+async def list_requests(message):
+    with store._connect() as db:
+        initialize(db)
+        rows = db.execute("SELECT * FROM nextcloud_login_requests WHERE created>? ORDER BY created LIMIT 20",
+                          (int(time.time()) - TTL,)).fetchall()
+    if not rows:
+        await message.answer("Нет ожидающих заявок.")
+    for row in rows:
+        await message.answer(description(row["telegram_id"], row["uid"]), reply_markup=buttons(row["token"]),
+                             parse_mode=None)
+
+
+async def decide(message, token, accept):
+    server = identity.server_url() if accept else ""
+    with store._connect() as db:
+        initialize(db)
+        row = db.execute("SELECT * FROM nextcloud_login_requests WHERE token=? AND created>?",
+                         (token, int(time.time()) - TTL)).fetchone()
+        key = db.execute("SELECT secret FROM nextcloud_login_keys WHERE server=? AND uid=?",
+                         (server, row["uid"])).fetchone() if row and accept else None
+    if not row:
+        raise ValueError("Заявка уже рассмотрена или срок истёк.")
+    user, uid = row["telegram_id"], row["uid"]
+    if accept:
+        if not ui.authorized(user):
+            raise ValueError("Сотрудник больше не в списке доступа бота.")
+        if not key:
+            raise ValueError("Сначала загрузите личный ключ приложения на сервер. Заявка сохранена.")
+        value = identity.unseal(0, f"login:{server}:{uid}", key["secret"])
+        confirmed, name = await identity.verify_account(
+            identity.Credentials(server, "", value["login"], value["password"]))
+        if confirmed != uid:
+            raise ValueError("Nextcloud вернул другой аккаунт.")
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        changed = db.execute("DELETE FROM nextcloud_login_requests WHERE token=? AND created>?",
+                             (token, int(time.time()) - TTL)).rowcount
+        if not changed:
+            raise ValueError("Заявка уже рассмотрена или срок истёк.")
+        if accept:
+            if not ui.authorized(user) or not db.execute(
+                "SELECT secret FROM nextcloud_login_keys WHERE server=? AND uid=? AND secret=?",
+                (server, uid, key["secret"]),
+            ).fetchone():
+                raise ValueError("Доступ изменился. Проверьте настройки и повторите подтверждение.")
+            identity._save_binding(db, user, uid, name, value | {"server": server})
+            db.execute("DELETE FROM nextcloud_login_keys WHERE server=? AND uid=?", (server, uid))
+            db.execute("""UPDATE identity_flows SET state='cancelled', poll_secret=NULL, credential_secret=NULL
+                          WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
+    if accept:
+        from project_wiki import wake
+        wake()
+    try:
+        await message.bot.send_message(user, "Аккаунт подключён." if accept else "Заявка отклонена.",
+                                       reply_markup=ui.menu_keyboard() if accept else None)
+    except Exception as exc:
+        logging.warning("Login decision notification failed (%s)", type(exc).__name__)
+    await message.answer("Аккаунт подключён." if accept else "Заявка отклонена.")

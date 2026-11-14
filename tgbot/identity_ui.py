@@ -7,6 +7,7 @@ from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, LinkPreviewOptions
 
+import admin_login
 import identity
 import material_ui as ui
 import workflow_store as store
@@ -18,7 +19,7 @@ PASSWORD_PROMPT = "Введите пароль Nextcloud ответом на э�
 
 
 def keyboard():
-    return ui.markup([[ui.button("Подключить Nextcloud", "a:start")],
+    return ui.markup([[ui.button("Войти", "a:request")],
                       [ui.button("Проверить подключение", "a:status")],
                       [ui.button("Отключить доступ бота", "a:disconnect")],
                       [ui.button("Полностью отвязать Telegram", "a:unlink")],
@@ -58,7 +59,7 @@ class IdentityMiddleware(BaseMiddleware):
             return None
         command = ((event.text or "").split()[0].split("@")[0] if not update.callback_query and event.text else "")
         callback = event.data or "" if update.callback_query else ""
-        public = (command in {"/start", "/help", "/status", "/cancel", "/account", "/cabinet", "/login"} or
+        public = ((not update.callback_query and (command == "/admin" or admin_login.is_login_reply(message, event.bot.id))) or command in {"/start", "/help", "/status", "/cancel", "/account", "/cabinet", "/login"} or
                   (not update.callback_query and event.text in {ui.HOME, ui.HELP, ui.MORE, ui.MAIN_MENU}) or
                   callback.startswith("m:section:") or
                   callback.startswith("a:") or callback in {"m:home", "m:help", "m:diagnostics", "m:cancel"})
@@ -117,31 +118,36 @@ async def issue_login_link(message, user, *, cabinet=False):
             [ui.button("Проверить вход", "a:check:" + flow["id"])]]))
 
 
+@router.message(Command("start"))
+async def start_login(message):
+    from aiogram.dispatcher.event.bases import SkipHandler
+
+    if not message.from_user or not allowed(message, message.from_user.id):
+        raise SkipHandler
+    saved = identity.binding(message.from_user.id)
+    if saved and saved["status"] == "active":
+        raise SkipHandler
+    await message.answer("Подключите свой аккаунт Nextcloud, чтобы открыть проекты и материалы.",
+                         reply_markup=ui.markup([[ui.button("Войти", "a:request")]]))
+
+
 @router.message(Command("login"))
 async def login_command(message):
-    if not message.from_user:
-        return
-    user = message.from_user.id
-    if allowed(message, user):
-        try:
-            parts = (message.text or "").split()
-            if len(parts) == 3 and parts[1] == "request":
-                from approve_nextcloud_binding import request
-                request(user, parts[2])
-                await message.answer("Заявка сохранена на 24 часа. Передайте администратору ваш Telegram ID "
-                                     f"{user} по корпоративному каналу. Пароль и ключ в чат не отправляйте.")
-                return
-            if len(parts) > 1:
-                await message.answer("Для заявки используйте /login request UID. Пароль и ключ не отправляйте.")
-                return
-            await browser_login(message, user)
-        except ValueError:
-            await message.answer("Укажите UID Nextcloud после /login request. Пароль и ключ не отправляйте.")
-        except Exception as exc:
-            logging.warning("Nextcloud browser login failed (%s)", type(exc).__name__)
-            await message.answer("Не удалось открыть вход Nextcloud. Попробуйте позже через /login.")
-    elif message.chat.type == "private":
-        await message.answer("Откройте /start и передайте свой Telegram ID администратору.")
+    if message.from_user and allowed(message, message.from_user.id):
+        await admin_login.prompt(message)
+
+
+@router.message(Command("admin"))
+async def admin_command(message):
+    if message.from_user and allowed(message, message.from_user.id) and message.from_user.id in admin_login.admins():
+        await admin_login.list_requests(message)
+
+
+@router.message(F.reply_to_message.text == admin_login.PROMPT)
+async def login_reply(message):
+    if (message.from_user and allowed(message, message.from_user.id)
+            and admin_login.is_login_reply(message, message.bot.id)):
+        await admin_login.submit(message, message.from_user.id, (message.text or "").strip())
 
 
 async def credential_reply(message, authorized):
@@ -171,7 +177,12 @@ async def callback(query):
     parts = query.data.split(":")
     try:
         action = parts[1]
-        if action in {"login", "start"}:
+        if action in {"approve", "reject"}:
+            if user in admin_login.admins() and not cabinet and len(parts) == 3:
+                await admin_login.decide(query.message, parts[2], action == "approve")
+        elif action == "request" and not cabinet:
+            await admin_login.prompt(query.message)
+        elif action in {"login", "start"}:
             await browser_login(query.message, user, cabinet=cabinet)
         elif action == "ready" and not cabinet:
             await issue_login_link(query.message, user)
@@ -256,7 +267,7 @@ async def callback(query):
             await query.message.answer("Личный доступ подтверждён.", reply_markup=keyboard())
         else:
             await show(query.message, user)
-    except identity.IdentityError as exc:
+    except (ValueError, identity.IdentityError) as exc:
         await query.message.answer(str(exc), reply_markup=keyboard(), parse_mode=None)
     except Exception as exc:
         logging.warning("Account operation failed (%s)", type(exc).__name__)

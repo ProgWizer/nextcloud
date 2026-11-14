@@ -22,7 +22,7 @@ from aiogram.filters import Command
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import (BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (BotCommand, BotCommandScopeChat, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
                            MenuButtonCommands, MenuButtonWebApp, WebAppInfo)
 import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
@@ -353,7 +353,7 @@ def chat_commands(*, telemost_enabled, zoom_enabled, cabinet_enabled):
         ("conference", "Комнаты и запись Nextcloud Talk"),
         *([("zoom", "Получить запись Zoom")] if zoom_enabled else []),
         ("account", "Подключить личный Nextcloud"),
-        ("login", "Войти в Nextcloud по логину и паролю"),
+        ("login", "Войти в Nextcloud"),
         ("help", "Как пользоваться ботом"),
         ("status", "Проверить доступ и настройки"),
         ("cancel", "Отменить текущий ввод"),
@@ -431,8 +431,20 @@ async def run() -> None:
             cabinet = await miniapp.listen(token, allowed_user_ids, account.username, SUPPORTED_EXTENSIONS,
                                            telemost_enabled, dispatcher, zoom_enabled)
         await configure_chat_menu(bot, url, allowed_user_ids())
-        await bot.set_my_commands(chat_commands(telemost_enabled=telemost_enabled, zoom_enabled=zoom_enabled,
-                                                cabinet_enabled=bool(url)))
+        commands = chat_commands(telemost_enabled=telemost_enabled, zoom_enabled=zoom_enabled,
+                                 cabinet_enabled=bool(url))
+        await bot.set_my_commands(commands)
+        from admin_login import admins
+        for user in allowed_user_ids():
+            try:
+                scope = BotCommandScopeChat(chat_id=user)
+                if user in admins():
+                    await bot.set_my_commands(commands + [BotCommand(command="admin", description="Заявки на вход")],
+                                              scope=scope)
+                else:
+                    await bot.delete_my_commands(scope=scope)
+            except Exception as exc:
+                logging.warning("Could not update private command menu (%s)", type(exc).__name__)
         worker_task = asyncio.create_task(serve_media_jobs(bot))
         identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
         attendance_task = asyncio.create_task(conference_attendance.serve(allowed_user_ids))

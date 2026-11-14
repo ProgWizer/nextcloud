@@ -50,6 +50,7 @@ async def approve(user, expected_uid, login, key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provision", nargs=2, metavar=("UID", "LOGIN"))
     parser.add_argument("--list", action="store_true")
     parser.add_argument("telegram_id", type=int, nargs="?")
     parser.add_argument("expected_uid", nargs="?")
@@ -62,7 +63,9 @@ def main():
                                   (int(time.time()) - 86400,)):
                 print(row["telegram_id"], ascii(row["uid"]))
         return
-    if args.telegram_id is None or not args.expected_uid or not args.login:
+    if args.provision:
+        args.expected_uid, args.login = args.provision
+    if (args.telegram_id is None and not args.provision) or not args.expected_uid or not args.login:
         parser.error("Укажите Telegram ID, UID и логин или --list.")
     if not sys.stdin.isatty():
         parser.error("Используйте интерактивный терминал.")
@@ -70,10 +73,14 @@ def main():
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             key = getpass.getpass("Ключ приложения Nextcloud: ")
-        asyncio.run(approve(args.telegram_id, args.expected_uid, args.login, key))
+        if args.provision:
+            from admin_login import provision
+            asyncio.run(provision(args.expected_uid, args.login, key))
+        else:
+            asyncio.run(approve(args.telegram_id, args.expected_uid, args.login, key))
     except (ValueError, identity.IdentityError, getpass.GetPassWarning) as exc:
         parser.exit(1, str(exc) + "\n")
-    print("Личный аккаунт подтверждён и привязан.")
+    print("Ключ подготовлен." if args.provision else "Личный аккаунт подтверждён и привязан.")
 
 
 if __name__ == "__main__":
