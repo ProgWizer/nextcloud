@@ -26,6 +26,11 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS nextcloud_login_requests (
         token TEXT PRIMARY KEY, telegram_id INTEGER UNIQUE NOT NULL,
         uid TEXT NOT NULL, created INTEGER NOT NULL)""")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(nextcloud_login_requests)")}
+    if "telegram_label" not in columns:
+        db.execute("ALTER TABLE nextcloud_login_requests ADD COLUMN telegram_label TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS nextcloud_login_keys (
         server TEXT NOT NULL, uid TEXT NOT NULL, secret TEXT NOT NULL, PRIMARY KEY(server,uid))""")
 
@@ -72,8 +77,8 @@ def buttons(token):
                        ui.button("Отклонить", "a:reject:" + token)]])
 
 
-def description(user, uid):
-    return f"Заявка на вход в Nextcloud\nЛогин: {uid}\nTelegram ID: {user}\nСверьте личность сотрудника перед подтверждением."
+def description(label, uid):
+    return f"Заявка на вход в Nextcloud\nЛогин: {uid}\nTelegram: {label or 'имя пользователя не указано'}\nСверьте личность сотрудника перед подтверждением."
 
 
 async def submit(message, user, uid):
@@ -91,14 +96,17 @@ async def submit(message, user, uid):
         logging.warning("Nextcloud account lookup failed (%s)", type(exc).__name__)
         await message.answer("Не удалось проверить логин. Попробуйте позже.")
         return
+    sender = message.from_user
+    label = f"@{sender.username}" if sender.username else " ".join(sender.full_name.split())[:120] + " (без @username)"
     token = secrets.token_urlsafe(18)
     with store._connect() as db:
-        initialize(db)
         db.execute("BEGIN IMMEDIATE")
+        initialize(db)
         db.execute("DELETE FROM nextcloud_login_requests WHERE created<=?", (int(time.time()) - TTL,))
         current = db.execute("SELECT 1 FROM nextcloud_login_requests WHERE telegram_id=?", (user,)).fetchone()
         if not current:
-            db.execute("INSERT INTO nextcloud_login_requests VALUES (?,?,?,?)", (token, user, uid, int(time.time())))
+            db.execute("INSERT INTO nextcloud_login_requests (token,telegram_id,uid,created,telegram_label) VALUES (?,?,?,?,?)",
+                       (token, user, uid, int(time.time()), label))
     if current:
         await message.answer("У вас уже есть заявка. Она появится у администратора.")
         return
@@ -106,7 +114,7 @@ async def submit(message, user, uid):
         if not ui.authorized(admin):
             continue
         try:
-            await message.bot.send_message(admin, description(user, uid), reply_markup=buttons(token), parse_mode=None)
+            await message.bot.send_message(admin, description(label, uid), reply_markup=buttons(token), parse_mode=None)
         except Exception as exc:
             logging.warning("Login request notification failed (%s)", type(exc).__name__)
     await message.answer("Заявка сохранена. Бот сообщит, когда администратор её рассмотрит.")
@@ -120,7 +128,7 @@ async def list_requests(message):
     if not rows:
         await message.answer("Нет ожидающих заявок.")
     for row in rows:
-        await message.answer(description(row["telegram_id"], row["uid"]), reply_markup=buttons(row["token"]),
+        await message.answer(description(row["telegram_label"], row["uid"]), reply_markup=buttons(row["token"]),
                              parse_mode=None)
 
 
