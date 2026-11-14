@@ -12,7 +12,7 @@ deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 
 
-def main(old_path, tag, image_id):
+def main(old_path, tag, image_id, admin_ids=None):
     old_path = deploy.private_file(old_path)
     old = json.loads(old_path.read_text())
     deploy.require(os.geteuid() == 0 and deploy.SHA.fullmatch(image_id), "Нужны sudo и точный ID образа.")
@@ -42,7 +42,18 @@ def main(old_path, tag, image_id):
             shutil.copy2(source, dest)
             compose = json.loads(dest.read_text())
             if "tgbot" in compose["services"]:
-                compose["services"]["tgbot"]["image"] = tag
+                service = compose["services"]["tgbot"]
+                service["image"] = tag
+                if admin_ids is not None:
+                    import re
+                    deploy.require(re.fullmatch(r"[1-9][0-9]{0,18}(,[1-9][0-9]{0,18})*", admin_ids),
+                                   "Некорректные ID администраторов.")
+                    env = service["environment"]
+                    users = {value.strip() for value in env.get("ALLOWED_TELEGRAM_USER_IDS", "").split(",")
+                             if value.strip()}
+                    admins = set(admin_ids.split(","))
+                    env["BOT_ADMIN_TELEGRAM_IDS"] = admin_ids
+                    env["ALLOWED_TELEGRAM_USER_IDS"] = ",".join(sorted(users | admins))
                 dest.write_text(json.dumps(compose))
             candidate["profiles"].append(str(dest))
             deploy.command(deploy.compose(dest, compose["name"]) + ["config", "--quiet"],
