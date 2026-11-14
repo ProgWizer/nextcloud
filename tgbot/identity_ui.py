@@ -18,12 +18,15 @@ LOGIN_PROMPT = "Введите логин Nextcloud:"
 PASSWORD_PROMPT = "Введите пароль Nextcloud ответом на это сообщение. Бот удалит ваш ответ."
 
 
-def keyboard():
-    return ui.markup([[ui.button("Войти", "a:request")],
-                      [ui.button("Проверить подключение", "a:status")],
-                      [ui.button("Отключить доступ бота", "a:disconnect")],
-                      [ui.button("Полностью отвязать Telegram", "a:unlink")],
-                      [ui.button(ui.HOME, "m:home")]])
+def keyboard(saved=None):
+    active = saved and saved["status"] == "active"
+    rows = [[ui.button("Проверить подключение", "a:status")]] if active else [
+        [ui.button("Войти", "a:request")],
+    ]
+    if saved:
+        rows.append([ui.button("Отвязать Nextcloud", "a:unlink")])
+    rows.append([ui.button(ui.HOME, "m:home")])
+    return ui.markup(rows)
 
 
 async def show(message, user):
@@ -31,7 +34,7 @@ async def show(message, user):
     text = ("Личный Nextcloud\n\n" +
             (f'Сохранён аккаунт: {saved["display_name"]}.\n' if saved else "") +
             "Проекты и файлы доступны в рамках прав этого аккаунта.")
-    markup = keyboard()
+    markup = keyboard(saved)
     if running_in_cabinet.get():
         with store._connect() as db:
             pending = db.execute("""SELECT id FROM identity_flows WHERE telegram_id=? AND chat_id=0
@@ -196,7 +199,7 @@ async def callback(query):
                 pending = flow["state"] in {"pending", "polling", "verifying"}
                 await query.message.answer("Ожидаю вход в браузере." if pending else "Вход завершён или прерван. Начните вход заново.",
                     reply_markup=ui.markup([[ui.button("Проверить вход", "a:check:" + flow["id"])]])
-                    if cabinet and pending else keyboard() if cabinet else None)
+                    if cabinet and pending else keyboard(identity.binding(user)) if cabinet else None)
         elif action == "confirm":
             restored = await identity.confirm_flow(parts[2], user)
             from project_wiki import wake
@@ -205,44 +208,27 @@ async def callback(query):
             store.cancel_ready_actions(user)
             note = " Сохранённые материалы и черновики доступны в этом Telegram." if restored else ""
             await query.message.answer("Личный аккаунт подключён. Можно открыть проекты и материалы." + note, reply_markup=ui.menu_keyboard())
-        elif action == "disconnect":
-            saved = identity.binding(user)
-            if not saved or saved["status"] != "active":
-                raise identity.IdentityError("Активного подключения нет. Для смены Telegram выберите «Полностью отвязать Telegram».")
-            await query.message.answer(f'Отключить доступ бота к аккаунту {saved["display_name"]}? Материалы сохранятся.',
-                                       reply_markup=ui.markup([[ui.button("Отключить", f'a:revoke:{saved["revision"]}')],
-                                                              [ui.button("Отменить", "a:status")]]))
-        elif action == "revoke":
-            with identity.acting_as(user):
-                credential = identity.credentials()
-            if not identity.disconnect(user, int(parts[2])):
-                raise identity.IdentityError("Подключение уже изменилось.")
-            store.clear_edit_request(user)
-            store.cancel_ready_actions(user)
-            try:
-                await identity.revoke(credential)
-                note = "Ключ приложения отозван в Nextcloud."
-            except Exception:
-                note = "Отзыв ключа на сервере не подтверждён. Его можно удалить в Nextcloud: личные настройки → безопасность."
-            await query.message.answer("Доступ бота отключён. Привязка Telegram сохранена. " + note, reply_markup=keyboard())
-        elif action == "unlink":
+        elif action in {"unlink", "disconnect", "revoke"}:
             saved = identity.binding(user)
             if not saved:
                 raise identity.IdentityError("К этому Telegram не привязан аккаунт Nextcloud.")
             await query.message.answer(
-                f'Полностью отвязать Telegram от аккаунта {saved["uid"]}?\n\n'
+                f'Отвязать Nextcloud от Telegram ({saved["display_name"]})?\n\n'
                 "Доступ из этого Telegram будет закрыт. Материалы и черновики сохранятся. "
                 "Чтобы открыть их в другом Telegram, подключите там этот же аккаунт Nextcloud. "
                 "Ожидающие подтверждения действий будут отменены.",
-                reply_markup=ui.markup([[ui.button("Подтвердить полную отвязку", f'a:release:{saved["revision"]}')],
+                reply_markup=ui.markup([[ui.button("Отвязать Nextcloud", f'a:release:{saved["revision"]}')],
                                         [ui.button("Отменить", "a:account")]]), parse_mode=None)
         elif action == "release":
             saved = identity.binding(user)
             credential = None
+            managed = False
             if saved and saved["status"] == "active":
                 try:
                     with identity.acting_as(user):
-                        credential = identity.credentials()
+                        managed = identity.managed_binding(user, saved["revision"])
+                        if not managed:
+                            credential = identity.credentials()
                 except identity.IdentityError:
                     pass
             if not identity.unlink(user, int(parts[2])):
@@ -250,7 +236,7 @@ async def callback(query):
             from review_ui import _deck_edit_requests
             _deck_edit_requests.pop(user, None)
             note = ""
-            if saved and saved["status"] == "active" and not credential:
+            if saved and saved["status"] == "active" and not credential and not managed:
                 note = " Удалите старый ключ приложения в Nextcloud: личные настройки → безопасность."
             if credential:
                 try:
@@ -260,19 +246,19 @@ async def callback(query):
             await query.message.answer(
                 "Telegram полностью отвязан. Материалы и черновики сохранены. "
                 "Теперь можно подключить этот аккаунт Nextcloud в другом Telegram через /account." + note,
-                reply_markup=keyboard())
+                reply_markup=keyboard(identity.binding(user)))
         elif action == "status":
             with identity.acting_as(user):
                 await identity.validate_current()
-            await query.message.answer("Личный доступ подтверждён.", reply_markup=keyboard())
+            await query.message.answer("Личный доступ подтверждён.", reply_markup=keyboard(identity.binding(user)))
         else:
             await show(query.message, user)
     except (ValueError, identity.IdentityError) as exc:
-        await query.message.answer(str(exc), reply_markup=keyboard(), parse_mode=None)
+        await query.message.answer(str(exc), reply_markup=keyboard(identity.binding(user)), parse_mode=None)
     except Exception as exc:
         logging.warning("Account operation failed (%s)", type(exc).__name__)
         await query.message.answer("Не удалось завершить подключение. Проверьте доступность Nextcloud и откройте /account.",
-                                   reply_markup=keyboard())
+                                   reply_markup=keyboard(identity.binding(user)))
 
 
 async def preview(message, flow):

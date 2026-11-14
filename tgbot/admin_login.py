@@ -44,15 +44,21 @@ async def prompt(message):
     await message.answer(PROMPT, reply_markup=ForceReply(force_reply=True))
 
 
-async def provision(uid, login, key):
+async def provision(uid, login, key, *, alias=None, telegram_id=None):
+    if alias and (not re.fullmatch(r"[\w.@+-]{1,128}", alias) or alias == uid or not telegram_id or not ui.authorized(telegram_id)):
+        raise ValueError("Укажите отдельный псевдоним и Telegram ID из списка доступа.")
     server = identity.server_url()
     confirmed, _ = await identity.verify_account(identity.Credentials(server, "", login, key))
     if confirmed != uid:
         raise ValueError("Ключ принадлежит другой учётной записи.")
-    secret = identity.seal(0, f"login:{server}:{uid}", {"login": login, "password": key})
+    lookup = alias or uid
+    value = {"login": login, "password": key}
+    if alias:
+        value.update(managed_uid=uid, telegram_id=telegram_id)
+    secret = identity.seal(0, f"login:{server}:{lookup}", value)
     with store._connect() as db:
         initialize(db)
-        db.execute("INSERT OR REPLACE INTO nextcloud_login_keys VALUES(?,?,?)", (server, uid, secret))
+        db.execute("INSERT OR REPLACE INTO nextcloud_login_keys VALUES(?,?,?)", (server, lookup, secret))
 
 
 async def exists(uid):
@@ -64,7 +70,7 @@ async def exists(uid):
         value = identity.unseal(0, f"login:{server}:{uid}", key["secret"])
         confirmed, _ = await identity.verify_account(
             identity.Credentials(server, "", value["login"], value["password"]))
-        return confirmed == uid
+        return confirmed == value.get("managed_uid", uid)
     query = urlencode({"search": uid, "itemType": "file", "shareType": 0, "format": "json"})
     with identity.service_scope():
         result = await nc._json("GET", "/ocs/v2.php/apps/files_sharing/api/v1/sharees?" + query)
@@ -149,9 +155,11 @@ async def decide(message, token, accept):
         if not key:
             raise ValueError("Сначала загрузите личный ключ приложения на сервер. Заявка сохранена.")
         value = identity.unseal(0, f"login:{server}:{uid}", key["secret"])
+        if value.get("managed_uid") and value.get("telegram_id") != user:
+            raise ValueError("Telegram заявки не совпадает с настройкой учётной записи.")
         confirmed, name = await identity.verify_account(
             identity.Credentials(server, "", value["login"], value["password"]))
-        if confirmed != uid:
+        if confirmed != value.get("managed_uid", uid):
             raise ValueError("Nextcloud вернул другой аккаунт.")
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -165,8 +173,9 @@ async def decide(message, token, accept):
                 (server, uid, key["secret"]),
             ).fetchone():
                 raise ValueError("Доступ изменился. Проверьте настройки и повторите подтверждение.")
-            identity._save_binding(db, user, uid, name, value | {"server": server})
-            db.execute("DELETE FROM nextcloud_login_keys WHERE server=? AND uid=?", (server, uid))
+            identity._save_binding(db, user, confirmed, name, value | {"server": server})
+            if not value.get("managed_uid"):
+                db.execute("DELETE FROM nextcloud_login_keys WHERE server=? AND uid=?", (server, uid))
             db.execute("""UPDATE identity_flows SET state='cancelled', poll_secret=NULL, credential_secret=NULL
                           WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
     if accept:

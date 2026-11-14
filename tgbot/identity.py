@@ -70,6 +70,8 @@ def initialize_key():
         with store._connect() as db:
             encrypted = db.execute("SELECT 1 FROM identities WHERE secret IS NOT NULL LIMIT 1").fetchone()
             pending = db.execute("SELECT 1 FROM identity_flows WHERE poll_secret IS NOT NULL OR credential_secret IS NOT NULL LIMIT 1").fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='nextcloud_login_keys'").fetchone():
+                encrypted = encrypted or db.execute("SELECT 1 FROM nextcloud_login_keys LIMIT 1").fetchone()
         if encrypted or pending:
             raise IdentityError("Отсутствует ключ сохранённых подключений. Восстановите ключ из резервной копии.")
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -231,6 +233,15 @@ def binding(user):
     with store._connect() as db:
         row = db.execute("SELECT telegram_id,server,uid,display_name,status,revision FROM identities WHERE telegram_id=?", (user,)).fetchone()
     return dict(row) if row else None
+
+
+def managed_binding(user, revision):
+    with store._connect() as db:
+        row = db.execute(
+            "SELECT secret FROM identities WHERE telegram_id=? AND revision=? AND status='active'",
+            (user, revision),
+        ).fetchone()
+    return bool(row and row["secret"] and unseal(user, "binding", row["secret"]).get("managed_uid"))
 
 
 def credentials():
