@@ -65,6 +65,7 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
             'start', 'transcripts', 'materials', 'reprocess', 'task', 'tasks', 'mytasks',
             'control', 'drafts', 'event', 'agenda', 'free', 'wiki', 'project', 'history',
             'report', 'employee', 'direction', 'conference', 'account', 'help', 'status', 'cancel',
+            'login', 'context', 'projectagenda', 'projectcheck',
         })
         self.assertEqual(set(commands(telemost=True, zoom=True, cabinet=True)) - set(base),
                          {'meetings', 'telemost', 'zoom', 'cabinet'})

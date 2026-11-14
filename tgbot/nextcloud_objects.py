@@ -570,31 +570,29 @@ async def create_card(item: dict) -> str:
         raise ValueError("Название карточки должно содержать от 1 до 255 символов")
     due = deck_due_date(payload.get("due_date"))
     source_name = str(item.get("source_name") or "")
+    written = item.get("source_kind") == "text" or source_name.startswith("Текстовая задача ")
     source_line = (
         "Источник: письменное поручение."
-        if item.get("source_kind") == "text" or source_name.startswith("Текстовая задача ")
+        if written
         else f"Источник: запись встречи «{source_name}»."
     )
     if item.get('source_kind') == 'voice' and item.get('source_received_at') is not None:
         from display_dates import moment
         source_line = 'Источник: голосовое сообщение от ' + moment(item['source_received_at']) + '.'
     source_links = await resolve_source_links(item)
-    description = "\n\n".join(filter(None, [
-        str(payload.get("description") or "").strip(),
-        f"Ответственный: {payload['assignee_custom']}" if payload.get("assignee_custom") else "",
-        "Ключевые слова: " + ", ".join(payload.get("keywords") or []) if payload.get("keywords") else "",
-        'Теги: ' + ', '.join(payload['tags']) if payload.get('tags') else '',
-        "Пометка: Создано ИИ. Опубликовано после подтверждения пользователем.",
-    ]))
+    description = str(payload.get("description") or "").strip()
+    if description.rstrip(" .!?").casefold() == title.rstrip(" .!?").casefold():
+        description = ""
+    tags = payload.get("tags") or []
+    if tags:
+        description = "\n\n".join(filter(None, [description, "Теги: " + ", ".join(tags)]))
     import task_schema
     meta = task_schema.metadata(payload.get("controllers") or [],
                                 project=str(payload.get("board_name") or payload.get("board_title") or ""),
                                 stage=str(payload.get("stack_name") or payload.get("stack_title") or ""),
                                 result=str(payload.get("task_result") or ""),
                                 assignee_text=str(payload.get("assignee_custom") or ""),
-                                sources=[f"Основание: «{payload.get('evidence_quote', '')}»" +
-                                         (f" ({payload['timecode']})" if payload.get('timecode') else ''),
-                                         source_line, *source_links])
+                                sources=[source_line, *source_links] if source_links or not written else [])
     assigned = ([{"uid": str(payload["assignee_uid"]),
                   "name": str(payload.get("assignee_name") or payload["assignee_uid"])}]
                 if payload.get("assignee_uid") else [])

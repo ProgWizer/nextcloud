@@ -176,25 +176,29 @@ def section(name):
             [('Повестка на сегодня', 'cal:today'), ('Найти свободное время', 'cal:free')],
         ]),
         'projects': ('Проекты и отчёты', [
-            [('Открыть Wiki', 'ps:wiki')],
-            [('Состояние проекта', 'ps:boards:0'), ('История проектов', 'h:list:0')],
-            [('Отчёт офиса', 'rep:office:0'), ('Отчёт по сотруднику', 'rep:people:0')],
-            [('Отчёт по проекту и календарю', 'pm:start:agenda')],
-            [('Проверить материалы проекта', 'pm:start:check')],
-            [('Задать вопрос по Wiki', 'w:ask')],
+            [('Состояние проекта', 'ps:boards:0'), ('Wiki', 'm:section:wiki')],
+            [('Отчёты', 'm:section:reports'), ('Проверить материалы', 'pm:start:check')],
+        ]),
+        'wiki': ('Wiki', [
+            [('Открыть Wiki', 'ps:wiki'), ('Задать вопрос', 'w:ask')],
+        ]),
+        'reports': ('Отчёты', [
+            [('Проект и календарь', 'pm:start:agenda')],
+            [('Отчёт офиса', 'rep:office:0'), ('По сотруднику', 'rep:people:0')],
+            [('История проектов', 'h:list:0')],
         ]),
         'connections': ('Подключения', [
             [('Личный Nextcloud', 'a:account')],
             [('Комнаты Talk', 'cf:rooms:0'), (RECORDINGS, 'tm:list:0')],
             [('Записи без расшифровки', 'm:repair')],
-            [('Все материалы', 'm:history:0')],
         ]),
     }
     text, rows = sections.get(name, sections['more'])
     if name == 'connections' and os.getenv('ZOOM_SPOOL'):
         rows.append([('Записи Zoom', 'm:zoom')])
     if name != 'more':
-        rows.append([('Назад в меню', 'm:section:more')])
+        parent = 'projects' if name in {'wiki', 'reports'} else 'more'
+        rows.append([('Назад', 'm:section:' + parent)])
     return text, markup([[button(label, callback) for label, callback in row] for row in rows])
 
 

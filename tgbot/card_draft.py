@@ -110,7 +110,9 @@ def draft_from_text(text: str, *, timecode: str = '', reference=None) -> dict:
                          else f'Срок «{due}» не распознан. Уточните дату: «Изменить поля карточки» → «Срок».')
     first_line = (value[:matches[0].start()].strip(' ;\n.,') if matches and matches[0].start() > 0
                   else re.split(r'[;\n]', value, maxsplit=1)[0].strip())
-    title = DEADLINE.split(first_line, maxsplit=1)[0].strip(' ,.!?')[:240] or 'Новое поручение'
+    action = DEADLINE.split(first_line, maxsplit=1)[0].strip(' ,.!?')
+    title = (action if not matches or matches[0].start() > 0 else '')[:240] or 'Новое поручение'
+    description = '' if value.rstrip(' .!?') == title else value
     if 'assignee' not in values and 'responsible' in values:
         values['assignee'] = values['responsible']
         fields['assignee'] = fields['responsible']
@@ -123,7 +125,7 @@ def draft_from_text(text: str, *, timecode: str = '', reference=None) -> dict:
     for field in ('assignee', 'board', 'stack'):
         if len({entry.casefold() for entry in values.get(field, [])}) > 1:
             fields.pop(field, None)
-    task = {'title':title,'description':value,'board':fields.get('board'),'stack':fields.get('stack'),
+    task = {'title':title,'description':description,'board':fields.get('board'),'stack':fields.get('stack'),
             'assignee':fields.get('assignee'),'due_date':fields.get('due_date'),'task_result':fields.get('task_result'),
             'evidence_quote':first_line or value[:300], 'timecode':timecode,
             'clarification':'Проверьте текст и выберите доску и колонку.',

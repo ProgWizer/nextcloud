@@ -152,8 +152,9 @@ class DeckCreationTests(unittest.IsolatedAsyncioTestCase):
             store.initialize()
             await nc.create_card(item)
         payload = create.await_args.kwargs["json_data"]
-        self.assertIn("Ответственный: Александр", payload["description"])
-        self.assertIn("Источник: письменное поручение.", payload["description"])
+        self.assertIn("Александр · аккаунт не выбран", payload["description"])
+        self.assertEqual(payload["description"].count("Александр"), 1)
+        self.assertNotIn("Источник: письменное поручение.", payload["description"])
         self.assertNotIn("/Транскрибация встреч/", payload["description"])
 
 
