@@ -824,3 +824,15 @@ BookStack, ID книги и пара token ID / token secret. Токен вво�
 В BookStack попадут протокол, решения и ссылки. Запись и расшифровки
 останутся в Nextcloud. Для повторной публикации нужно использовать ID
 ранее созданной страницы.
+
+Для общей учётной записи подготовьте доступ отдельно для каждого Telegram.
+Укажите один UID Nextcloud и разные Telegram ID. Используйте отдельный пароль
+приложения на человека, чтобы можно было отозвать его в Nextcloud отдельно.
+
+    docker exec -it nextcloud-tgbot python /app/approve_nextcloud_binding.py --provision TEAM_UID TEAM_LOGIN --alias TEAM_ALIAS --for-telegram TELEGRAM_ID --shared
+
+Сотрудник вводит TEAM_ALIAS в /login. Администратор подтверждает каждую
+заявку. В Nextcloud участники действуют от имени TEAM_UID и имеют одинаковые
+права. Личные материалы Telegram архивируются отдельно для каждого Telegram.
+Отвязка закрывает доступ из одного Telegram. Для отзыва пароля приложения
+или удаления подготовленного доступа обратитесь к администратору.

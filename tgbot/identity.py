@@ -58,6 +58,28 @@ def initialize():
                 released_at INTEGER NOT NULL,UNIQUE(server,uid)
             );
         """)
+        db.execute("BEGIN IMMEDIATE")
+        migrate_shared_bindings(db)
+
+
+def migrate_shared_bindings(db):
+    if any(row[1] == "shared" for row in db.execute("PRAGMA table_info(identities)")):
+        return
+    db.execute("""CREATE TABLE identities_new (
+        telegram_id INTEGER PRIMARY KEY, server TEXT NOT NULL, uid TEXT NOT NULL,
+        display_name TEXT NOT NULL, secret TEXT, revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)))""")
+    db.execute("""INSERT INTO identities_new
+        (telegram_id,server,uid,display_name,secret,revision,status,updated_at)
+        SELECT telegram_id,server,uid,display_name,secret,revision,status,updated_at FROM identities""")
+    db.execute("DROP TABLE identities")
+    db.execute("ALTER TABLE identities_new RENAME TO identities")
+    db.execute("CREATE UNIQUE INDEX identities_personal_uid ON identities(server,uid) WHERE shared=0")
+
+
+def archive_uid(uid, user, shared):
+    return f"{uid}\0{user}" if shared else uid
 
 
 def _key_path():
@@ -430,18 +452,24 @@ async def confirm_flow(ident, user):
 def _save_binding(db, user, uid, name, value):
     from identity_archive import restore
 
-    old = db.execute("SELECT uid,server,revision FROM identities WHERE telegram_id=?", (user,)).fetchone()
+    old = db.execute("SELECT uid,server,revision,shared FROM identities WHERE telegram_id=?", (user,)).fetchone()
     if old and (old["uid"] != uid or old["server"] != value["server"]):
         raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
+    shared = bool(value.get("shared"))
+    if old and bool(old["shared"]) != shared:
+        raise IdentityError("Сначала отвяжите прежнее подключение.")
+    if not shared and db.execute("SELECT 1 FROM identities WHERE server=? AND uid=? AND shared=1",
+                                 (value["server"], uid)).fetchone():
+        raise IdentityError("Подайте заявку на доступ к общей учётной записи.")
     encrypted = seal(user, "binding", value | {"uid": uid})
     try:
-        restored = restore(db, user, value["server"], uid)
+        restored = restore(db, user, value["server"], archive_uid(uid, user, shared))
         revision = next_revision(db, user, old["revision"] if old else 0)
-        db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision)
-                      VALUES(?,?,?,?,?,'active',?,?) ON CONFLICT(telegram_id) DO UPDATE SET
+        db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision,shared)
+                      VALUES(?,?,?,?,?,'active',?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET
                       display_name=excluded.display_name,secret=excluded.secret,status='active',
                       revision=excluded.revision,updated_at=excluded.updated_at""",
-                   (user, value["server"], uid, name, encrypted, int(time.time()), revision))
+                   (user, value["server"], uid, name, encrypted, int(time.time()), revision, int(shared)))
     except sqlite3.IntegrityError as exc:
         raise IdentityError("Этот аккаунт уже связан с другим Telegram-пользователем.") from exc
     return restored
@@ -468,7 +496,7 @@ def unlink(user, revision):
         row = db.execute("SELECT * FROM identities WHERE telegram_id=? AND revision=?", (user, revision)).fetchone()
         if not row:
             return False
-        release(db, user, row["server"], row["uid"])
+        release(db, user, row["server"], archive_uid(row["uid"], user, row["shared"]))
         next_revision(db, user, revision)
         db.execute("DELETE FROM identities WHERE telegram_id=?", (user,))
         db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL

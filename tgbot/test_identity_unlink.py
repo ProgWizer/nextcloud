@@ -30,6 +30,20 @@ class UnlinkTests(unittest.IsolatedAsyncioTestCase):
     def release(self):
         return auth.unlink(101, auth.binding(101)["revision"])
 
+    async def test_shared_account_keeps_each_chat_history_separate(self):
+        value = {"server": "https://cloud.example", "login": "shared", "password": "test",
+                 "managed_uid": "shared", "shared": True}
+        with store._connect() as db:
+            auth._save_binding(db, 101, "shared", "Shared", value)
+            auth._save_binding(db, 202, "shared", "Shared", value)
+        material = store.create_material(101, "Private", "meeting")
+        self.assertTrue(self.release())
+        self.assertIsNone(store.get_material(material, 202))
+        self.assertEqual(auth.binding(202)["uid"], "shared")
+        with store._connect() as db:
+            self.assertTrue(auth._save_binding(db, 101, "shared", "Shared", value))
+        self.assertIsNotNone(store.get_material(material, 101))
+
     async def test_unlink_reclaim_preserves_materials_drafts_history_and_isolation(self):
         material, draft = await self.material()
         with store._connect() as db:
