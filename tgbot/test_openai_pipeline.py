@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -95,7 +96,35 @@ class OpenAIGatingTests(unittest.TestCase):
         )
         self.assertIn("ничего не создано", rendered)
         self.assertIn("Deck, Calendar или Wiki", rendered)
-        self.assertIn("Какую доску выбрать?", rendered)
+        self.assertNotIn("Какую доску выбрать?", rendered)
+
+    def test_calendar_proposals_keep_known_date_and_default_to_one_hour(self):
+        base = {"title": "Встреча", "details": "", "evidence_quote": "Назначить встречу",
+                "timecode": "00:02:23.480–00:02:26.216"}
+        events = [
+            {**base, "date": "2026-11-16", "start": None, "end": None},
+            {**base, "date": "2026-11-17", "start": "2026-11-17T11:00+03:00", "end": None},
+        ]
+        reply = {"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": json.dumps({"tasks": [], "calendar_events": events})}
+        ]}]}
+        request, session = MagicMock(), MagicMock()
+        request.__aenter__.return_value = SimpleNamespace(status=200, json=AsyncMock(return_value=reply))
+        post = MagicMock(return_value=request)
+        session.__aenter__.return_value = SimpleNamespace(post=post)
+        timestamp = int(datetime(2026, 11, 14, 22, tzinfo=timezone.utc).timestamp())
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture", "MEETING_TIMEZONE": "Europe/Moscow"}), \
+             patch("aiohttp.ClientSession", return_value=session):
+            draft, usage = asyncio.run(create_meeting_draft("synthetic transcript", recorded_at=timestamp))
+        self.assertIn("Дата записи: 2026-11-15", post.call_args.kwargs["json"]["instructions"])
+        monday, tuesday = draft["calendar_events"]
+        self.assertIsNone(monday["start"])
+        self.assertEqual(monday["duration_minutes"], 60)
+        self.assertEqual(tuesday["end"], "2026-11-17T12:00:00+03:00")
+        self.assertEqual(monday["timecode"], base["timecode"])
+        rendered = render_draft_markdown(draft, usage)
+        self.assertIn("00:02:23–00:02:26", rendered)
+        self.assertNotIn(".480", rendered)
 
 
 if __name__ == "__main__":

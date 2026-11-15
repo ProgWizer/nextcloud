@@ -35,7 +35,8 @@ def explicit_time(value, *, reference=None, date_hint=None):
     if zone.key == "Europe/Moscow":
         text = re.sub(r"(?:\.\s*|\s+)(?:время московское|мск)$", "", text, flags=re.I).rstrip(". ")
     if date_hint and re.fullmatch(r"\d{1,2}:\d{2}", text):
-        date = explicit_time(date_hint).astimezone(zone).date()
+        date = (datetime.fromisoformat(date_hint).date() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_hint)
+                else explicit_time(date_hint).astimezone(zone).date())
         text = f"{date.isoformat()} {text.zfill(5)}"
     if not re.search(r"\d{1,2}:\d{2}", text):
         raise ValueError(TIME_HINT)

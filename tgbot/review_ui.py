@@ -163,14 +163,14 @@ def _item_text(item: dict) -> str:
     else:
         lines += [
             f"Название: {_short(payload.get('title'), 250)}",
-            f"Начало: {_short(nc.format_due_date(payload.get('start'), timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))}",
+            f"Начало: {_short(nc.format_due_date(payload.get('start') or payload.get('date'), timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))}",
             f"Конец: {_short(nc.format_due_date(payload.get('end'), timezone_name=os.getenv('MEETING_TIMEZONE', 'Europe/Moscow')))}",
             "Часовой пояс: " + ("Москва (МСК)" if os.getenv("MEETING_TIMEZONE", "Europe/Moscow") == "Europe/Moscow"
                                else os.getenv("MEETING_TIMEZONE")),
             f"Описание: {_short(payload.get('details'))}",
             f"Календарь: {_short(payload.get('calendar_name'))}",
         ]
-        if payload.get('draft_origin') == 'local_event':
+        if payload.get('draft_origin') == 'local_event' or payload.get('duration_default'):
             from event_draft import problems
             duration = payload.get('duration_minutes')
             label = f'{duration} мин.' if duration else 'не указана'
@@ -182,7 +182,9 @@ def _item_text(item: dict) -> str:
             if item['status'] == 'pending' and problems(payload):
                 lines.append("Уточнить: " + "; ".join(problems(payload)) + ".")
     if item["kind"] in {"task", "event"}:
-        timecode = payload.get('timecode')
+        from openai_pipeline import display_timecodes
+
+        timecode = display_timecodes(payload.get('timecode') or '')
         lines += [
             f"Основание: «{_short(payload.get('evidence_quote'))}»" + (f" ({timecode})" if timecode else ''),
             "Цитата найдена в исходном тексте." if store.citation_valid(item)
@@ -977,7 +979,7 @@ async def edited_text_handler(message: Message) -> None:
     if request["field"] in {"start", "end"}:
         try:
             from event_draft import explicit_time
-            date_hint = item['payload'].get(request['field']) or item['payload'].get('start')
+            date_hint = item['payload'].get(request['field']) or item['payload'].get('start') or item['payload'].get('date')
             parsed = explicit_time(value, date_hint=date_hint)
             value = parsed.isoformat(timespec="minutes")
         except ValueError as exc:

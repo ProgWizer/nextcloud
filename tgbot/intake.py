@@ -445,7 +445,8 @@ def register(router, backend):
         progress = await query.message.answer('Готовлю протокол…')
         try:
             async with stage_status(progress,'Готовлю протокол. Карточки и страницы ещё не создаются…'):
-                draft,usage = await backend.create_meeting_draft(claimed['checked_text'])
+                draft,usage = await backend.create_meeting_draft(
+                    claimed['checked_text'], recorded_at=claimed['created_at'])
             markdown = backend.render_draft_markdown(draft,usage)
             draft_id = store.save_draft(query.from_user.id,claimed.get('transcript_name') or claimed['source_name'],claimed['checked_text'],draft,
                                        source_recording_name=claimed.get('recording_name'))

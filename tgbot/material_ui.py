@@ -661,6 +661,10 @@ async def navigation_callback(query: CallbackQuery) -> None:
         variant, page_number = ('raw', '0') if action == 'raw' else (parts[3], parts[4])
         fields = {'raw':'raw_text','checked':'checked_text','protocol':'protocol_text'}
         content = visible_document(item[fields[variant]])
+        if variant == 'protocol':
+            from openai_pipeline import display_timecodes
+
+            content = display_timecodes(content)
         if variant in {'raw','checked'} and '## Текст с таймкодами' in content:
             content = content.split('## Текст с таймкодами',1)[1].strip()
         chunks = pages(content)

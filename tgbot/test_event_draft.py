@@ -32,6 +32,12 @@ def payload(text=REQUEST):
 
 
 class EventParsingTests(unittest.TestCase):
+    def test_clock_time_uses_date_from_meeting_proposal(self):
+        start = events.explicit_time("11:00", date_hint="2026-11-17")
+        proposal = {"date": "2026-11-17", "duration_minutes": 60, "duration_default": True}
+        updated = events.edit(proposal, "start", start.isoformat())
+        self.assertEqual(updated["end"], "2026-11-17T12:00:00+03:00")
+
     def test_explicit_relative_time_anchored_to_request_and_no_implicit_calendar(self):
         value = payload()
         self.assertEqual(value["start"], "2026-10-21T14:00:00+03:00")

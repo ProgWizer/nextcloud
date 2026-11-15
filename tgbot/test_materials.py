@@ -241,7 +241,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
              patch('bot.create_meeting_draft',new=AsyncMock(return_value=({'tasks':[],'wiki_draft':{},'calendar_events':[]},{}))) as cloud, \
              patch('bot.render_draft_markdown',return_value='Синтетический протокол'):
             await asyncio.gather(bot.approve_gpt_handler(query),bot.approve_gpt_handler(query))
-        cloud.assert_awaited_once_with('Текст')
+        cloud.assert_awaited_once_with('Текст', recorded_at=store.get_material(ident, 101)['created_at'])
         store.initialize()
         material = store.get_material(ident,101)
         self.assertEqual(material['generation_state'],'done')
@@ -279,7 +279,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
              patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
             await bot.approve_gpt_handler(query)
             await bot.approve_gpt_handler(query)
-        cloud.assert_awaited_once_with('Копия')
+        cloud.assert_awaited_once_with('Копия', recorded_at=store.get_material(ident, 101)['created_at'])
         self.message.answer.assert_awaited_with(ui.PROTOCOL_REGION_UNAVAILABLE)
         material = store.get_material(ident,101)
         self.assertEqual((material['generation_state'],material['failure_stage']),('attention','openai_region'))
@@ -297,7 +297,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             query.data = f'gpt2:{ident}:{retry_version}'
             await bot.approve_gpt_handler(query)
             await bot.approve_gpt_handler(query)
-            cloud.assert_awaited_once_with('Копия')
+            cloud.assert_awaited_once_with('Копия', recorded_at=store.get_material(ident, 101)['created_at'])
             current = store.get_material(ident,101)
             self.assertNotEqual(store.generation_version(current),retry_version)
             self.assertIsNotNone(store.claim_generation(ident,101,store.generation_version(current)))
