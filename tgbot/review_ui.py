@@ -813,7 +813,7 @@ async def field_callback(query: CallbackQuery) -> None:
     hint = ""
     if field in {"start", "end"}:
         hint = (" Для той же даты достаточно «14:00». Для другого дня укажите дату и время."
-                if item['payload'].get(field) or item['payload'].get('start')
+                if item['payload'].get(field) or item['payload'].get('start') or item['payload'].get('date')
                 else " Например, «15.10.2026 в 14:00».")
     elif field == "duration_minutes":
         hint = " Например, «45» или «1 час 30 минут»."
