@@ -89,7 +89,7 @@ def reading(title, subtitle, content, *, note="", links=False):
             start = match.end()
         return "".join(parts) + emphasis(value[start:])
 
-    blocks = [heading(title), paragraph(subtitle)]
+    blocks = ([heading(title)] if title else []) + ([paragraph(subtitle)] if subtitle else [])
     pending = []
     kind = None
 

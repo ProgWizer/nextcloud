@@ -217,10 +217,13 @@ async def build(first, last, *, board=None, employee=None, direction=None):
             "attendance_status": observed['status']}
 
 
-def render(report):
+def render(report, *, telegram=False):
     """Plain text pages and same-origin native source URLs for Telegram."""
     lines, links = [], {}
     def source(title, url):
+        if telegram:
+            from protocol_links import markdown_label
+            return f"[{markdown_label(title)}]({url})"
         if url not in links:
             links[url] = (len(links)+1, title)
         return f'[{links[url][0]}]'
@@ -236,7 +239,14 @@ def render(report):
             if uid in {person["uid"] for person in meta.get("controllers", [])}:
                 names.append("контролирующий")
             role = "  Роль сотрудника: "+", ".join(names)+"\n"
-        return (f'{card.get("title") or "Без названия"} {source(str(card.get("title") or "Карточка"), row["url"])}\n'+role+
+        link = source(str(card.get("title") or "Карточка"), row["url"])
+        title = f"- {link}" if telegram else f'{card.get("title") or "Без названия"} {link}'
+        if telegram:
+            result = str(meta.get("result") or "").strip()
+            return (f'{title}\n  {task_control.LABELS[row["state"]]} · {people[:180]} · срок {dates.due(card.get("duedate"))}'
+                    + ("\n" + role.rstrip() if role else "")
+                    + (f"\n  Результат: {result[:450]}" if result else ""))
+        return (f'{title}\n'+role+
                 f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {dates.due(card.get("duedate"))}\n'
                 f'  Заявленный результат: {str(meta.get("result") or "не указан")[:800]}')
     kind = "Отчёт по сотруднику "+report["employee"] if report["employee"] else "Отчёт проектного офиса"
@@ -244,27 +254,32 @@ def render(report):
               "Текущий срез: "+dates.moment(report["as_of"]),
               f'По прочитанным данным: результаты периода — {len(report["results"])}; текущие незавершённые — {len(report["open"])}; '
               f'без личного исполнителя: {len(report["unassigned"])}.']
+    if telegram:
+        lines.clear()
     groups = {}
     for board in report["boards"]:
         label = report["directions"].get(int(board["id"]), "Без направления")
         groups.setdefault(label, []).append(board)
     for direction, boards in sorted(groups.items()):
-        lines += ["", "Направление: "+direction]
+        if not telegram or direction != "Без направления":
+            lines += ["", ("## " if telegram else "") + "Направление: "+direction]
         for board in boards:
             bid = int(board["id"])
-            lines += ["", "Проект: "+str(board.get("title") or bid)]
+            lines += ["", ("## " if telegram else "") + "Проект: "+str(board.get("title") or bid)]
             for key, title in (("results", "Завершено за период"), ("open", "Остаётся в работе на момент запроса")):
                 rows = [row for row in report[key] if int(row["board"]["id"]) == bid]
-                lines += [title+f": {len(rows)}"]
+                if telegram and not rows:
+                    continue
+                lines.append(f"### {title} · {len(rows)}" if telegram else f"{title}: {len(rows)}")
                 lines += [task_line(row) for row in rows]
-    lines += ["", f'Зарегистрированные действия за период: {len(report["events"])}']
+    lines += ["", ("## " if telegram else "") + f'Зарегистрированные действия за период: {len(report["events"])}']
     for event in report["events"]:
         resource = event["resource"]
-        lines += [f'{dates.moment(event["occurred_at"])} · '
+        lines += [("- " if telegram else "") + f'{dates.moment(event["occurred_at"])} · '
                   f'{event["actor_uid"] or "автор не указан"} · '
                   f'{source(resource["title"], resource["url"])} {activity_text.display(event)[:1000]}']
     if report["employee"]:
-        lines += ["", "Подтверждённое участие во встречах", report["attendance_status"]]
+        lines += ["", ("## " if telegram else "") + "Подтверждённое участие во встречах", report["attendance_status"]]
         for entry in report['attendance']:
             first = dates.moment(entry['first_seen'])
             last = dates.moment(entry['last_seen'])
@@ -274,9 +289,10 @@ def render(report):
                       f'  Звонок начался: {call}; подтверждённых наблюдений: {entry["samples"]}.\n'
                       f'  Первое наблюдение в периоде: {first}; последнее: {last}. '
                       'Непрерывность и длительность участия не установлены.']
-    lines += ["", "Неполнота данных", *report["warnings"]]
+    lines += ["", ("## Как читать данные" if telegram else "Неполнота данных"), *report["warnings"]]
     if report["history_since"]:
         lines.append("Начало наблюдений: "+dates.moment(report["history_since"]))
-    lines += ["", "Источники"]
-    lines += [f'[{number}] {title}: {url}' for url, (number, title) in links.items()]
-    return "\n\n".join(lines)
+    if not telegram:
+        lines += ["", "Источники"]
+        lines += [f'[{number}] {title}: {url}' for url, (number, title) in links.items()]
+    return "\n\n".join(lines).strip()

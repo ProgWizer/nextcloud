@@ -10,6 +10,7 @@ from aiogram.types import BufferedInputFile
 import history_ui
 import material_ui as ui
 import rich_ui
+import display_dates as dates
 import project_history as history
 import project_reports as reports
 import conference_attendance as attendance
@@ -77,7 +78,7 @@ async def show(message, user, page=0):
         return
     result = await reports.build(value["first"], value["last"], **{
         key: value[key] for key in ("board", "employee", "direction") if value.get(key) is not None})
-    pages = ui.pages(reports.render(result), 3400)
+    pages = ui.pages(reports.render(result, telegram=True), 2600)
     page = min(max(0, page), len(pages)-1)
     rows, nav = [], []
     if page:
@@ -92,7 +93,32 @@ async def show(message, user, page=0):
         rows.append([ui.button("Другой сотрудник", "rep:people:0")])
     rows += [[ui.button("Скачать Excel", "rep:export:xlsx"), ui.button("Скачать Word", "rep:export:docx")],
              [ui.button("Обновить", f"rep:list:{page}"), ui.button(ui.HOME, "m:home")]]
-    await rich_ui.send(message, f"Страница {page+1}/{len(pages)}\n\n"+pages[page], ui.markup(rows))
+    employee = result["employee"]
+    title = f"{EMPLOYEE} {employee}" if employee else OFFICE
+    period = f'{dates.day(result["first"])} — {dates.day(result["last"])}'
+    label = f"Страница {page + 1} из {len(pages)}" if len(pages) > 1 else ""
+    subtitle = "\n".join(part for part in (period, label) if part)
+    metrics = []
+    if page == 0:
+        metrics = [
+            ("Завершено за период", len(result["results"])),
+            ("Сейчас в работе", len(result["open"])),
+            ("Без исполнителя", len(result["unassigned"])),
+            ("Действия за период", len(result["events"])),
+        ]
+        if employee:
+            metrics.append(("Подтверждённое участие во встречах", len(result["attendance"])))
+    snapshot = f'Состояние задач на {dates.moment(result["as_of"])}.'
+    markdown = pages[page]
+    plain = re.sub(r"(?m)^#{1,6}\s+", "", markdown)
+    plain = re.sub(r"\[([^\]\n]+)\]\((https?://[^\s()]+)\)", r"\1 — \2", plain)
+    intro = "\n".join(f"{name} — {count}" for name, count in metrics)
+    text = "\n\n".join(part for part in (title, subtitle, intro, snapshot if metrics else "", plain) if part)
+    html = rich_ui.heading(title) + rich_ui.paragraph(subtitle)
+    if metrics:
+        html += rich_ui.table(metrics, ("Показатель", "Количество")) + rich_ui.paragraph(snapshot)
+    html += rich_ui.reading("", "", markdown, links=True)
+    await rich_ui.send(message, text, ui.markup(rows), html=html)
 
 
 @router.message(Command("report", "employee"))
