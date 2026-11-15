@@ -1137,11 +1137,17 @@ async def create_event(item: dict) -> str:
     link = calendar_event_link(item)
     uid = f"meeting-{item['id']}@nextcloud"
     event_path = calendar_path + quote(f"meeting-{item['id']}.ics", safe="")
+    details = str(payload.get("details") or "").strip()
+    evidence = str(payload.get("evidence_quote") or "").strip()
+    timecode = str(payload.get("timecode") or "").strip()
+    local = payload.get("draft_origin") == "local_event"
+    if local and details == evidence:
+        details = ""
+    citation = f"Основание: «{evidence}»" + (f" · {timecode}" if timecode else "") if evidence and not local else ""
     description = "\n".join(filter(None, [
-        str(payload.get("details") or ""),
-        f"Основание: «{payload.get('evidence_quote', '')}» ({payload.get('timecode', '')})",
+        details,
+        citation,
         *source_links,
-        "Создано с помощью ИИ после подтверждения пользователем.",
     ]))
     if not str(payload.get("title") or "").strip():
         raise ValueError("У встречи должно быть название")
