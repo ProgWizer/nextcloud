@@ -359,18 +359,6 @@ def create_app(token, allowed_users, bot_username, extensions, telemost_enabled,
         finally:
             downloads.discard(user)
 
-    async def prepare_protocol(request):
-        state = local_protocol.enqueue(identity.actor_id(), request.match_info["id"])
-        if state in {"queued", "running", "done"}:
-            return web.json_response({"state": state}, status=200 if state == "done" else 202)
-        if state == "missing":
-            return fail(404, "Эта встреча недоступна.")
-        if state == "busy":
-            return fail(409, "Дождитесь готовности предыдущего протокола.")
-        if state == "too-long":
-            return fail(409, "Расшифровка слишком длинная для локального протокола.")
-        return fail(409, "Локальный протокол сейчас недоступен для этой встречи.")
-
     async def edit_protocol(request):
         try:
             body = bytearray()
@@ -517,7 +505,6 @@ def create_app(token, allowed_users, bot_username, extensions, telemost_enabled,
         web.get("/miniapp/api/archive", archive),
         web.get("/miniapp/api/meeting-report", meeting_report),
         web.get("/miniapp/api/record/{id:" + MATERIAL_ID.pattern + "}", detail),
-        web.post("/miniapp/api/record/{id:" + MATERIAL_ID.pattern + "}/protocol", prepare_protocol),
         web.put("/miniapp/api/record/{id:" + MATERIAL_ID.pattern + "}/protocol", edit_protocol),
         web.get("/miniapp/api/record/{id:" + MATERIAL_ID.pattern + "}/files/{kind:text|recording}", source_file,
                 allow_head=False),

@@ -10,7 +10,7 @@
   let uploadKey, linkKey, archiveTimer, archiveSequence = 0, activeBusy = false;
   let archiveItems = [], nextPage = null;
   let meetingReport, reportLoading = false;
-  let protocolState, protocolRequest;
+  let protocolState;
   let protocolVersion, protocolEdit, recordSequence = 0;
   let officeBusy = false, draftSubmission;
   let originalDownload;
@@ -118,7 +118,6 @@
     $("transcript-status").textContent = "";
     $("protocol-status").textContent = "";
     $("protocol-generation-status").textContent = "";
-    $("prepare-protocol").hidden = true;
     for (const name of ["record-partial", "reading", "protocol-panel", "original-files", "record-chat"]) $(name).hidden = true;
     $("protocol-panel").open = false;
     $("original-files").open = false;
@@ -210,35 +209,10 @@
 
   function showProtocolState(state) {
     protocolState = state;
-    const button = $("prepare-protocol");
-    button.hidden = !["available", "failed"].includes(state);
-    button.disabled = protocolRequest === detailId;
-    button.textContent = state === "failed" ? "Повторить подготовку протокола" : "Подготовить протокол";
     $("protocol-generation-status").textContent = ({
       queued: "Протокол в очереди. К этой встрече можно вернуться позже.",
       running: "Готовлю протокол локально…",
-      failed: "Подготовить протокол не удалось. Можно повторить попытку.",
-      "too-long": "Для локального протокола нужен текст до 100 000 символов.",
     })[state] || "";
-  }
-
-  async function prepareProtocol() {
-    const id = detailId;
-    if (protocolRequest === id) return;
-    protocolRequest = id;
-    $("prepare-protocol").disabled = true;
-    try {
-      const result = await api("record/" + encodeURIComponent(id) + "/protocol", "POST");
-      if (view === "detail" && detailId === id) {
-        showProtocolState(result.state);
-        await refreshRecord();
-      }
-    } catch (error) {
-      if (view === "detail" && detailId === id) $("protocol-generation-status").textContent = error.message;
-    } finally {
-      if (protocolRequest === id) protocolRequest = null;
-      if (detailId === id) $("prepare-protocol").disabled = false;
-    }
   }
 
   function resultFilename(item, label = "") {
@@ -701,7 +675,6 @@
     button.addEventListener("click", () => show(button.dataset.view));
   }
   $("back").addEventListener("click", () => show(returnTo));
-  $("prepare-protocol").addEventListener("click", prepareProtocol);
   for (const id of ["connect-here", "account-entry"]) {
     $(id).addEventListener("click", () => {
       if (officeBusy) return;

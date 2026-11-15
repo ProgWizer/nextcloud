@@ -204,37 +204,23 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             await bot.approve_gpt_handler(query)
         cloud.assert_not_awaited()
         self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
-        self.assertIn('локально в кабинете', query.answer.await_args.args[0])
+        self.assertIn('Подготовить протокол через OpenAI', query.answer.await_args.args[0])
 
-    async def test_paused_cabinet_keeps_protocol_generation_local_in_chat(self):
-        ident = store.create_material(101, 'Тестовая встреча', 'meeting')
-        store.update_material(ident, 101, status='passed', checked_text='Проверенный текст', policy_hash='fixture')
+    async def test_paused_cabinet_and_old_local_button_offer_only_openai(self):
+        ident = store.create_material(101, 'Test meeting', 'meeting')
+        store.update_material(ident, 101, status='passed', checked_text='Checked text', policy_hash='fixture')
         item = store.get_material(ident, 101)
-        version = store.generation_version(item)
-        query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
-                                data=f'gpt:{ident}:{version}', answer=AsyncMock())
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture', 'MINIAPP_PAUSED': 'true',
-                                     'MINIAPP_PUBLIC_URL': 'https://cabinet.example/miniapp/'}), \
-             patch('bot.create_meeting_draft', new=AsyncMock()) as cloud:
-            self.assertIsNone(ui.cabinet_keyboard())
-            await bot.approve_gpt_handler(query)
-            cloud.assert_not_awaited()
-            self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture', 'MINIAPP_PAUSED': 'true'}):
             buttons = ui.material_buttons(item, details=True).inline_keyboard
-            self.assertIn(f'm:protocol:{ident}', {b.callback_data for row in buttons for b in row})
+            callbacks = {button.callback_data for row in buttons for button in row}
+            self.assertIn(f'm:consent:{ident}', callbacks)
+            self.assertNotIn(f'm:protocol:{ident}', callbacks)
             self.message.edit_text = AsyncMock()
-            query.data = f'm:protocol:{ident}'
+            query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
+                                    data=f'm:protocol:{ident}', answer=AsyncMock())
             await ui.navigation_callback(query)
-            first = store.get_material(ident, 101)
-            self.assertTrue(first['generation_nonce'].startswith('local:queued:'))
-            await ui.navigation_callback(query)
-            self.assertEqual(store.get_material(ident, 101)['generation_nonce'], first['generation_nonce'])
-            import local_protocol
-            local_protocol.complete(local_protocol.claim(), 'Решения встречи')
-            query.data = f'm:protocol-status:{ident}'
-            await ui.navigation_callback(query)
-            self.assertEqual(self.message.edit_text.await_args.args[0], 'Протокол готов.')
-            cloud.assert_not_awaited()
+            self.assertIn('OpenAI', self.message.edit_text.await_args.args[0])
+            self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
 
     async def test_pause_resets_global_and_personal_telegram_menu(self):
         client = SimpleNamespace(set_chat_menu_button=AsyncMock())
@@ -250,7 +236,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         version = store.material_version(store.get_material(ident,101))
         progress = SimpleNamespace(edit_text=AsyncMock())
         self.message.answer.return_value = progress
-        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'gpt:{ident}:{version}',answer=AsyncMock())
+        query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,data=f'gpt2:{ident}:{version}',answer=AsyncMock())
         with patch.dict(os.environ,{'OPENAI_API_KEY':'synthetic-not-a-key'}), \
              patch('bot.create_meeting_draft',new=AsyncMock(return_value=({'tasks':[],'wiki_draft':{},'calendar_events':[]},{}))) as cloud, \
              patch('bot.render_draft_markdown',return_value='Синтетический протокол'):
@@ -267,7 +253,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         store.update_material(ident,101,status='passed',checked_text=text,policy_hash='old-policy')
         version = store.generation_version(store.get_material(ident,101))
         query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,
-                                data=f'gpt:{ident}:{version}',answer=AsyncMock())
+                                data=f'gpt2:{ident}:{version}',answer=AsyncMock())
         with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture'}), \
              patch('bot.create_meeting_draft',new=AsyncMock()) as cloud:
             await bot.approve_gpt_handler(query)
@@ -288,7 +274,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         progress = SimpleNamespace(edit_text=AsyncMock())
         self.message.answer.return_value = progress
         query = SimpleNamespace(from_user=SimpleNamespace(id=101),message=self.message,
-                                data=f'gpt:{ident}:{version}',answer=AsyncMock())
+                                data=f'gpt2:{ident}:{version}',answer=AsyncMock())
         with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture'}), \
              patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
             await bot.approve_gpt_handler(query)
@@ -308,7 +294,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             cloud.assert_not_awaited()
             retry_version = store.generation_version(material)
             self.assertNotEqual(retry_version,version)
-            query.data = f'gpt:{ident}:{retry_version}'
+            query.data = f'gpt2:{ident}:{retry_version}'
             await bot.approve_gpt_handler(query)
             await bot.approve_gpt_handler(query)
             cloud.assert_awaited_once_with('Копия')

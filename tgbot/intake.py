@@ -427,12 +427,8 @@ def register(router, backend):
             return
         material = store.get_material(parts[1],query.from_user.id)
         if parts[0] == 'gpt' and material and material['kind'] == 'meeting':
-            if ui.cabinet_paused():
-                await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол».', show_alert=True)
-                return
-            if ui.cabinet_url():
-                await query.answer('Подготовьте протокол локально в кабинете.', show_alert=True)
-                return
+            await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол через OpenAI».', show_alert=True)
+            return
         if not material or not ui.can_prepare_protocol(material):
             await query.answer('Протокол сейчас недоступен.', show_alert=True)
             return

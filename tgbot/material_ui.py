@@ -16,7 +16,6 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, Inline
                            InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo)
 
 from cabinet_config import cabinet_paused, cabinet_url
-import local_protocol
 import workflow_store as store
 from display_dates import moment
 
@@ -272,13 +271,13 @@ def material_text(item: dict) -> str:
             text += '\n\nОткройте текст или скачайте нужный файл.'
             if item['status'] in {'checking', 'transcribing'}:
                 text += '\nПроверка ещё идёт. '
-                text += ('После её завершения появится кнопка «Подготовить протокол». '
+                text += ('После её завершения появится кнопка «Подготовить протокол через OpenAI». '
                          'Протокол поможет выделить задачи; их создание вы подтвердите отдельно.'
                          if item['kind'] == 'meeting' else 'После проверки покажу черновик карточки.')
                 text += '\nСохранение текстов в Nextcloud будет следующим шагом.'
             elif item['status'] == 'saving':
                 text += '\nСохраняю тексты в Nextcloud. '
-                text += ('Кнопка «Подготовить протокол» появится после завершения.'
+                text += ('Кнопка «Подготовить протокол через OpenAI» появится после завершения.'
                          if item['kind'] == 'meeting' else 'Затем покажу черновик карточки.')
             else:
                 confirmed = sum(bool(item.get(field)) for field in ('recording_name','transcript_name','checked_name'))
@@ -320,16 +319,7 @@ def material_text(item: dict) -> str:
     if item['kind'] == 'voice_card' and item['status'] in {'passed','flagged','review'} and not item['draft_id']:
         text += '\n\nПоручение в записи не найдено. Пришлите голос заново или напишите текст.'
     if item['generation_state'] == 'generating':
-        text += ('\n\nГотовлю протокол. Проверьте готовность через «Другие действия».' if cabinet_paused()
-                 else '\n\nГотовлю протокол. Дождитесь сообщения о готовности.')
-    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_paused() and not item['protocol_text']:
-        state = local_protocol.state(item)
-        if state in {'available', 'failed'}:
-            text += '\n\nПротокол можно подготовить в «Других действиях».'
-        elif state == 'too-long':
-            text += '\n\nДля протокола нужна расшифровка до 100 000 символов.'
-    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_url() and not item['protocol_text']:
-        text += '\n\nЛокальный протокол можно подготовить в кабинете.'
+        text += '\n\nГотовлю протокол.'
     elif item['generation_state'] == 'attention':
         reason = {'openai_region': PROTOCOL_REGION_UNAVAILABLE, 'openai_auth': PROTOCOL_KEY_UNAVAILABLE}
         text += '\n\n' + reason.get(item.get('failure_stage'),
@@ -343,7 +333,7 @@ def material_text(item: dict) -> str:
         if len(item['checked_text']) > int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000')):
             text += '\n\nТекст превышает лимит подготовки протокола. Отправьте встречу частями.'
         else:
-            text += '\n\nСледующий шаг: «Подготовить протокол». Затем проверьте предложенные задачи и подтвердите нужные.'
+            text += '\n\nСледующий шаг: «Подготовить протокол через OpenAI». Затем проверьте предложенные задачи и подтвердите нужные.'
     if item.get('draft_id'):
         text += f'\nПредложений к проверке: {item.get("pending_count", 0)}.'
     return text
@@ -351,6 +341,7 @@ def material_text(item: dict) -> str:
 
 def can_prepare_protocol(item) -> bool:
     return (item['kind'] == 'meeting' and item['status'] == 'passed'
+            and not item['protocol_text']
             and (item['generation_state'] == 'ready' or store.can_retry_generation(item))
             and bool(os.getenv('OPENAI_API_KEY','').strip())
             and 0 < len(item['checked_text']) <= int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000')))
@@ -391,15 +382,6 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
         rows.append([button('Создать черновик', f't:card:{ident}')])
     if item['protocol_text']:
         rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
-    elif item['kind'] == 'meeting' and cabinet_paused():
-        state = local_protocol.state(item)
-        if state in {'available', 'failed'}:
-            label = 'Повторить подготовку протокола' if state == 'failed' else 'Подготовить протокол'
-            rows.append([button(label, f'm:protocol:{ident}')])
-        elif state in {'queued', 'running'}:
-            rows.append([button('Проверить готовность протокола', f'm:protocol-status:{ident}')])
-    elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_url():
-        rows.extend(cabinet_keyboard(ident).inline_keyboard)
     if not item['protocol_text'] and can_prepare_protocol(item):
         rows.append([button('Подготовить протокол через OpenAI', f'm:consent:{ident}')])
     if item['raw_text'] or item['recording_name']:
@@ -449,31 +431,6 @@ async def send_material(message: Message, material_id: str, user_id: int) -> Non
     item = store.get_material(material_id,user_id)
     if item:
         await message.answer(result_text(item),reply_markup=material_buttons(item),parse_mode=None)
-
-
-async def show_local_protocol(query, item, *, enqueue=False):
-    ident = item['id']
-    current = local_protocol.enqueue(item['user_id'], ident) if enqueue else local_protocol.state(item)
-    if item['status'] == 'passed' and item['protocol_text']:
-        current = 'done'
-    labels = {
-        'queued': 'Протокол в очереди. К этой встрече можно вернуться позже.',
-        'running': 'Готовлю протокол на сервере.',
-        'done': 'Протокол готов.',
-        'busy': 'Другой ваш протокол уже готовится. Попробуйте позже.',
-        'failed': 'Подготовить протокол не удалось. Попробуйте ещё раз.',
-        'too-long': 'Для протокола нужна расшифровка до 100 000 символов.',
-        'available': 'Протокол ещё не запущен.',
-    }
-    rows = []
-    if current in {'queued', 'running'}:
-        rows.append([button('Проверить готовность', f'm:protocol-status:{ident}')])
-    elif current in {'available', 'failed'}:
-        rows.append([button('Подготовить протокол', f'm:protocol:{ident}')])
-    elif current == 'done':
-        rows.append([button('Читать протокол', f'm:view:{ident}:protocol:0')])
-    rows.append([button('К встрече', f'm:open:{ident}')])
-    await present(query, labels.get(current, 'Протокол для этой встречи пока недоступен.'), markup(rows))
 
 
 async def history(message: Message, user_id: int, offset: int = 0, query=None, *, transcripts=False) -> None:
@@ -698,8 +655,6 @@ async def navigation_callback(query: CallbackQuery) -> None:
                       preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
     elif action == 'details' and item['kind'] == 'meeting':
         await present(query, material_text(item), material_buttons(item, details=True))
-    elif action in {'protocol', 'protocol-status'} and item['kind'] == 'meeting' and cabinet_paused():
-        await show_local_protocol(query, item, enqueue=action == 'protocol')
     elif action in {'raw', 'view'}:
         if action == 'view' and (len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}):
             return
@@ -768,7 +723,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
         suffix = {'raw':'расшифровка','checked':'проверенный_текст','protocol':'протокол'}[parts[3]]
         document = BufferedInputFile(visible_document(item[fields[parts[3]]]).encode('utf-8'),filename=f'{stem}_{suffix}.md')
         await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
-    elif action == 'consent':
+    elif action in {'consent', 'protocol', 'protocol-status'}:
         if not can_prepare_protocol(item):
             await present(query,material_text(item),material_buttons(item))
             return

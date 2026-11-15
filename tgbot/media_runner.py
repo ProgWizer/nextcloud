@@ -253,7 +253,7 @@ class MediaRunner:
                     raw = material['raw_text']
                     if not raw:
                         raise RuntimeError('Missing transcript checkpoint')
-                    next_step = ('После проверки появится кнопка «Подготовить протокол» для выделения задач.'
+                    next_step = ('После проверки появится кнопка «Подготовить протокол через OpenAI» для выделения задач.'
                                  if material['kind']=='meeting' else 'После проверки покажу черновик карточки.')
                     stage = 'checking'
                     jobs.checkpoint(job,stage)

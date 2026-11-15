@@ -152,28 +152,12 @@ class CabinetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request("meeting-report", params={"from": "2026-01-01", "to": "2026-11-08"})).status, 400)
         self.assertEqual((await self.request("meeting-report", auth="", params=params)).status, 401)
 
-    async def test_local_protocol_queue_deduplicates_and_saves_only_checked_text(self):
-        ident = store.create_material(OWNER, "Встреча", "meeting")
-        store.update_material(ident, OWNER, status="passed", raw_text="Исходный текст",
-                              checked_text="Проверенная копия", policy_hash="fixture")
-        path = "record/" + ident
-        result = await (await self.request(path)).json()
-        self.assertEqual(result["protocol_state"], "available")
-        self.assertEqual((await self.request(path + "/protocol", user=PEER, method="POST")).status, 404)
-        self.assertEqual((await self.request(path + "/protocol", auth="", method="POST")).status, 401)
-        for _ in range(2):
-            self.assertEqual((await self.request(path + "/protocol", method="POST")).status, 202)
-        self.assertEqual((await (await self.request(path)).json())["protocol_state"], "queued")
-        with patch.object(local_protocol, "generate", new=AsyncMock(return_value="Готовый протокол")) as generate:
-            self.assertTrue(await local_protocol.process_next(lambda: {OWNER}, AsyncMock()))
-            self.assertFalse(await local_protocol.process_next(lambda: {OWNER}, AsyncMock()))
-        generate.assert_awaited_once_with("Проверенная копия")
-        result = await (await self.request(path)).json()
-        self.assertEqual(result["protocol"], "Готовый протокол")
-        self.assertEqual((await self.request(path + "/protocol", method="POST")).status, 200)
-        store.update_material(ident, OWNER, status="review")
-        self.assertEqual((await self.request(path + "/protocol", method="POST")).status, 409)
-        self.assertEqual((await (await self.request(path)).json())["protocol"], "")
+    async def test_cabinet_cannot_enqueue_local_protocol(self):
+        ident = store.create_material(OWNER, "Test meeting", "meeting")
+        store.update_material(ident, OWNER, status="passed", checked_text="Checked text", policy_hash="fixture")
+        response = await self.request("record/" + ident + "/protocol", method="POST")
+        self.assertEqual(response.status, 405)
+        self.assertEqual(store.get_material(ident, OWNER)["generation_state"], "ready")
 
     async def test_local_protocol_recovers_queued_and_unlocks_interrupted_run(self):
         ident = store.create_material(OWNER, "Встреча", "meeting")
