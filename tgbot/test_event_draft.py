@@ -32,6 +32,15 @@ def payload(text=REQUEST):
 
 
 class EventParsingTests(unittest.TestCase):
+    def test_inline_clock_before_date_and_current_year(self):
+        value = payload("встреча с представителем логистики в 13:00 28 ноября")
+        self.assertEqual(value["title"], "встреча с представителем логистики")
+        self.assertEqual(value["start"], "2026-11-28T13:00:00+03:00")
+        self.assertEqual(value["end"], "2026-11-28T14:00:00+03:00")
+        reference = datetime(2026, 11, 15, 19, tzinfo=timezone.utc)
+        self.assertEqual(events.explicit_time("21.10 в 13:00", reference=reference).year, 2026)
+        self.assertEqual(events.explicit_time("21:00", date_hint=value["start"]).day, 28)
+
     def test_clock_time_uses_date_from_meeting_proposal(self):
         start = events.explicit_time("11:00", date_hint="2026-11-17")
         proposal = {"date": "2026-11-17", "duration_minutes": 60, "duration_default": True}

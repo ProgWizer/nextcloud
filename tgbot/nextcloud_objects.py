@@ -441,7 +441,8 @@ async def list_untranscribed_recordings(limit: int = 10) -> list[dict]:
 
 
 def parse_human_datetime(value: str, *, timezone_name: str = "Europe/Moscow",
-                         date_only_end: bool = False, now: datetime | None = None) -> datetime:
+                         date_only_end: bool = False, now: datetime | None = None,
+                         roll_forward_year: bool = True) -> datetime:
     """Parse ISO and common Russian date/time forms into a timezone-aware datetime."""
     from zoneinfo import ZoneInfo
 
@@ -501,7 +502,7 @@ def parse_human_datetime(value: str, *, timezone_name: str = "Europe/Moscow",
     if named:
         day, month = int(named.group(1)), months[named.group(2)]
         year = int(named.group(3)) if named.group(3) else now.year
-        if not named.group(3) and (month, day) < (now.month, now.day):
+        if roll_forward_year and not named.group(3) and (month, day) < (now.month, now.day):
             year += 1
         if named.group(4):
             hour, minute = map(int, named.group(4).split(":"))
@@ -514,7 +515,7 @@ def parse_human_datetime(value: str, *, timezone_name: str = "Europe/Moscow",
         year = int(localized.group(3)) if localized.group(3) else now.year
         if localized.group(3) and year < 100:
             year += 2000
-        if not localized.group(3) and (month, day) < (now.month, now.day):
+        if roll_forward_year and not localized.group(3) and (month, day) < (now.month, now.day):
             year += 1
         if localized.group(4):
             hour, minute = map(int, localized.group(4).split(":"))

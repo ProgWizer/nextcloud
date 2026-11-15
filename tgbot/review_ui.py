@@ -189,9 +189,9 @@ def _item_text(item: dict) -> str:
         timecode = display_timecodes(payload.get('timecode') or '')
         lines += [
             f"Основание: «{_short(payload.get('evidence_quote'))}»" + (f" ({timecode})" if timecode else ''),
-            "Цитата найдена в исходном тексте." if store.citation_valid(item)
-            else "⚠️ Основание не совпадает с исходным текстом. Исправьте перед созданием.",
         ]
+        if not store.citation_valid(item):
+            lines.append("⚠️ Основание не совпадает с исходным текстом. Исправьте перед созданием.")
     if item["resource_url"] and item['kind'] != 'event' and not item.get('deleted_at'):
         lines.append(f"Ссылка: {item['resource_url']}")
     if item["error_hint"]:
@@ -430,6 +430,53 @@ async def _prepare_item(item, user_id):
                 return store.get_item(item['id'], user_id) or item
         return item
     return await _resolve_assignee(item, user_id)
+
+
+async def publish_project_article(message, draft_id, user_id):
+    """Publish an article only when the recording has a verified project."""
+    from project_wiki import article_destination
+
+    item = next((row for row in store.list_items(draft_id, user_id)
+                 if row['kind'] == 'wiki' and row['status'] == 'pending'), None)
+    if not item:
+        return False
+    item_id, payload = item['id'], item['payload']
+    if payload.get('collective_id') and not payload.get('automatic_collective'):
+        return False
+    try:
+        destination = await article_destination(item, explicit_project_only=True)
+        if not destination:
+            return False
+        changes = {**destination, 'automatic_collective': True}
+        if any(payload.get(key) != value for key, value in changes.items()):
+            if not store.change_payload(item_id, user_id, changes, expected_payload=payload):
+                return False
+        item = store.get_item(item_id, user_id)
+        if not item or any(item['payload'].get(key) != value for key, value in changes.items()) or await _preflight(item):
+            return False
+        if not store.claim_publish(item_id, user_id, expected_payload=item['payload']):
+            return False
+    except Exception as exc:
+        logging.warning("Automatic project Wiki destination unavailable (%s)", type(exc).__name__)
+        return False
+    try:
+        link = await nc.create_collective_page(item)
+        store.complete_publish(item_id, link)
+    except nc.SourceLinksUnavailable:
+        store.release_unstarted_publish(item_id, user_id)
+        return False
+    except nc.PartialPublishError as exc:
+        store.mark_attention(item_id, str(exc), exc.resource_url)
+        await message.answer("Страница Wiki создана, но запись текста требует проверки.")
+        return False
+    except Exception as exc:
+        logging.warning("Automatic project Wiki publication unconfirmed (%s)", type(exc).__name__)
+        store.mark_attention(item_id, "Результат публикации Wiki не определён.")
+        await message.answer("Не удалось подтвердить публикацию Wiki. Проверьте статью в проекте.")
+        return False
+    await message.answer("Статья опубликована в Wiki проекта.",
+                         reply_markup=_markup([[InlineKeyboardButton(text="Открыть статью", url=link)]]))
+    return True
 
 
 async def send_review_intro(message: Message, draft_id: str, user_id: int,
@@ -1040,9 +1087,15 @@ async def edited_text_handler(message: Message) -> None:
             return
     if request["field"] in {"start", "end"}:
         try:
-            from event_draft import explicit_time
+            from event_draft import draft_from_text, explicit_time
+            from datetime import timezone
             date_hint = item['payload'].get(request['field']) or item['payload'].get('start') or item['payload'].get('date')
-            parsed = explicit_time(value, date_hint=date_hint)
+            reference = datetime.fromtimestamp(item['source_received_at'], timezone.utc)
+            if not date_hint and re.fullmatch(r'\d{1,2}:\d{2}', value) and item['payload'].get('draft_origin') == 'local_event':
+                original = item.get('approved_text') or item['payload'].get('evidence_quote')
+                if original:
+                    date_hint = draft_from_text(original, reference=reference)['calendar_events'][0]['start']
+            parsed = explicit_time(value, date_hint=date_hint, reference=reference)
             value = parsed.isoformat(timespec="minutes")
         except ValueError as exc:
             await message.answer(str(exc))
@@ -1657,7 +1710,9 @@ async def publish_callback(query: CallbackQuery) -> None:
         await query.message.answer(_item_text(updated),reply_markup=_item_buttons(updated),parse_mode=None)
         from protocol_links import offer_updates
         try:
-            await offer_updates(query.message, updated)
+            if updated['kind'] != 'task' or not await publish_project_article(
+                    query.message, updated['draft_id'], query.from_user.id):
+                await offer_updates(query.message, updated)
         except Exception as exc:
             logging.warning("Protocol link reminder unavailable (%s)", type(exc).__name__)
     except nc.SourceLinksUnavailable as exc:

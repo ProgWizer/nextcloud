@@ -11,6 +11,10 @@ FIELDS = {"название": "title", "дата": "date", "время": "time",
           "описание": "details"}
 DEFAULT_DURATION = 60
 TIME_HINT = "Укажите дату и время, например 21.10.2026 в 14:00."
+DATE_TEXT = (r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}(?:\.\d{2,4})?|"
+             r"\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+\d{4})?|"
+             r"сегодня|завтра|послезавтра)")
+CLOCK = r"\d{1,2}:\d{2}"
 
 
 def duration_minutes(value):
@@ -34,6 +38,9 @@ def explicit_time(value, *, reference=None, date_hint=None):
     text = str(value or "").strip().rstrip(".")
     if zone.key == "Europe/Moscow":
         text = re.sub(r"(?:\.\s*|\s+)(?:время московское|мск)$", "", text, flags=re.I).rstrip(". ")
+    clock_first = re.fullmatch(rf"(?:в\s+)?({CLOCK})\s+({DATE_TEXT})", text, re.I)
+    if clock_first:
+        text = f"{clock_first[2]} {clock_first[1]}"
     if date_hint and re.fullmatch(r"\d{1,2}:\d{2}", text):
         date = (datetime.fromisoformat(date_hint).date() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_hint)
                 else explicit_time(date_hint).astimezone(zone).date())
@@ -44,7 +51,8 @@ def explicit_time(value, *, reference=None, date_hint=None):
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
         try:
-            parsed = nc.parse_human_datetime(text, timezone_name=str(zone), now=reference)
+            parsed = nc.parse_human_datetime(text, timezone_name=str(zone), now=reference,
+                                             roll_forward_year=False)
         except ValueError as exc:
             raise ValueError(TIME_HINT) from exc
     if parsed.tzinfo is None:
@@ -105,7 +113,14 @@ def draft_from_text(text, *, reference=None):
     for key in errors:
         values.pop(key, None)
     leading = text[:matches[0].start()].strip(" ;\n") if matches else text.splitlines()[0]
-    payload = {"title": values.get("title", leading)[:240], "details": values.get("details", text),
+    inline_start = None
+    if not any(key in values or key in errors for key in ("start", "date", "time")):
+        suffix = re.search(rf"\s+((?:в\s+)?{CLOCK}\s+{DATE_TEXT}|{DATE_TEXT}\s+(?:в\s+)?{CLOCK})(?:\s+МСК)?[.!]?$",
+                           leading, re.I)
+        if suffix:
+            inline_start = suffix[1]
+            leading = leading[:suffix.start()].rstrip(" ,—-") or leading
+    payload = {"title": values.get("title", leading)[:240], "details": values.get("details", "" if inline_start else text),
                "start": None, "end": None, "duration_minutes": None,
                "calendar_hint": values.get("calendar", ""), "draft_origin": "local_event",
                "evidence_quote": text[:300], "timecode": ""}
@@ -115,7 +130,7 @@ def draft_from_text(text, *, reference=None):
     except ValueError as exc:
         errors["duration"] = str(exc)
     try:
-        start_input = values.get("start")
+        start_input = values.get("start") or inline_start
         if values.get("date") and values.get("time"):
             combined = explicit_time(values["date"] + " " + values["time"], reference=reference)
             if start_input and explicit_time(start_input, reference=reference) != combined:

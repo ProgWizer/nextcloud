@@ -206,7 +206,7 @@ def _save_shared_section(server, uid, board_id, collective_id, page_id, title):
             (server, uid, int(board_id), int(collective_id), int(page_id), str(title)))
 
 
-async def article_destination(item):
+async def article_destination(item, *, explicit_project_only=False):
     """Use only a confirmed project and its current, writable project Wiki."""
     import identity
     from meeting_storage import project_details_for
@@ -220,6 +220,8 @@ async def article_destination(item):
     project = project_details_for(material["id"]) if material else None
     board_id = project["board_id"] if project and project["server"] == server else 0
     if not board_id:
+        if explicit_project_only:
+            return {}
         boards = {published_resource(task)["board_id"] for task in store.list_items(item["draft_id"], item["user_id"])
                   if task["kind"] == "task" and task["status"] == "done" and not task.get("deleted_at")}
         if len(boards) != 1:

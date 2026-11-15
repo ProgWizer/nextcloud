@@ -464,6 +464,12 @@ def register(router, backend):
                 message = ('Протокол готов. Сохранение в Nextcloud повторится автоматически; '
                            'проверьте предложения перед созданием.')
             await progress.edit_text(message)
+            if finished:
+                from review_ui import publish_project_article
+                try:
+                    await publish_project_article(query.message, draft_id, query.from_user.id)
+                except Exception as exc:
+                    logging.warning("Project Wiki notification unavailable (%s)", type(exc).__name__)
             await ui.send_material(query.message,claimed['id'],query.from_user.id)
             logging.info('Protocol completed: model=%s input_tokens=%s output_tokens=%s',usage.get('model'),usage.get('input_tokens'),usage.get('output_tokens'))
         except UnsupportedOpenAIRegion:

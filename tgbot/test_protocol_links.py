@@ -167,6 +167,19 @@ class ProtocolLinkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.puts), count)
         self.assertIn("уже актуальны", self.query.message.answer.await_args.args[0])
 
+    async def test_automatic_project_publication_requires_verified_destination_and_runs_once(self):
+        draft = store.save_draft(101, "meeting.md", "Согласованный текст", {
+            "wiki_draft": {"title": "Итоги", "body": "Краткий итог"},
+        })
+        with patch("project_wiki.article_destination", new=AsyncMock(return_value={})) as destination:
+            self.assertFalse(await review.publish_project_article(self.query.message, draft, 101))
+            destination.assert_awaited_once()
+        with patch("project_wiki.article_destination", new=AsyncMock(
+                   return_value={"collective_id": 5, "collective_name": "Проекты"})):
+            self.assertTrue(await review.publish_project_article(self.query.message, draft, 101))
+            self.assertFalse(await review.publish_project_article(self.query.message, draft, 101))
+        self.assertEqual(len(self.posts), 1)
+
     async def test_article_created_after_cards_has_actual_ids_immediately(self):
         self.publish_task()
         await nc.create_collective_page(self.wiki)
