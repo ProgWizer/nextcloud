@@ -4,8 +4,10 @@ from html import escape
 import re
 
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.default import Default
 from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
-from aiogram.types import InputRichMessage, Message
+from aiogram.methods import EditMessageCaption, EditMessageText, SendDocument, SendMessage, SendRichMessage
+from aiogram.types import ForceReply, InputRichMessage, Message
 
 
 def heading(text, level=2):
@@ -138,3 +140,68 @@ async def edit(message, keyboard, html):
         return "message is not modified" in str(exc).casefold()
     except TelegramNotFound:
         return False
+
+
+def _uses_plain_mode(bot, mode, entities):
+    if isinstance(mode, Default):
+        mode = getattr(bot.default, mode.name, None)
+    return not mode and not entities
+
+
+def _native_html(text):
+    first, newline, body = text.partition("\n")
+    lead = escape(first)
+    if 0 < len(first) <= 80:
+        lead = f"<b>{lead}</b>"
+    return lead + newline + escape(body)
+
+
+def _automatic_layout(text):
+    first, newline, _ = text.partition("\n")
+    if newline and 0 < len(first) <= 80:
+        return detail(text)
+    if len(text) <= 80 and not newline:
+        return f"<p><b>{escape(text)}</b></p>"
+    return paragraph(text)
+
+
+async def format_outgoing(make_request, bot, method):
+    """Apply presentation to plain bot messages at the Telegram boundary."""
+    chat_id = getattr(method, "chat_id", None)
+    if type(chat_id) is not int or chat_id <= 0:
+        return await make_request(bot, method)
+    caption_method = isinstance(method, (SendDocument, EditMessageCaption))
+    if not (caption_method or isinstance(method, (SendMessage, EditMessageText))):
+        return await make_request(bot, method)
+    field = "caption" if caption_method else "text"
+    text = getattr(method, field)
+    entities = getattr(method, "caption_entities" if caption_method else "entities", None)
+    if not text or not text.strip() or not _uses_plain_mode(bot, method.parse_mode, entities):
+        return await make_request(bot, method)
+
+    native = method.model_copy(update={field: _native_html(text), "parse_mode": "HTML"})
+    # ForceReply and legacy reply parameters depend on native message fields.
+    native_only = (caption_method or isinstance(method.reply_markup, ForceReply)
+                   or any(getattr(method, name, None) is not None and not isinstance(getattr(method, name, None), Default)
+                          for name in ("link_preview_options", "disable_web_page_preview", "reply_to_message_id",
+                                       "allow_sending_without_reply", "receiver_user_id", "callback_query_id")))
+    if not native_only:
+        rich = InputRichMessage(html=_automatic_layout(text))
+        if isinstance(method, SendMessage):
+            shared = set(SendRichMessage.model_fields).intersection(type(method).model_fields)
+            formatted = SendRichMessage(**{name: getattr(method, name) for name in shared}, rich_message=rich)
+        else:
+            formatted = method.model_copy(update={"text": None, "parse_mode": None, "rich_message": rich})
+        try:
+            return await make_request(bot, formatted)
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).casefold():
+                raise
+        except TelegramNotFound:
+            pass
+    try:
+        return await make_request(bot, native)
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).casefold():
+            raise
+        return await make_request(bot, method)

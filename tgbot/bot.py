@@ -405,6 +405,8 @@ async def run() -> None:
     api_is_local = os.getenv('TELEGRAM_API_IS_LOCAL','true').lower() not in {'0','false','no'}
     api_server = TelegramAPIServer.from_base(api_base, is_local=api_is_local)
     session = AiohttpSession(api=api_server)
+    from rich_ui import format_outgoing
+    session.middleware(format_outgoing)
     bot = Bot(token=token, session=session)
     dispatcher = DurableDispatcher(allowed_user_ids, refresh_keyboards=True)
     dispatcher.include_router(identity_ui.router)
