@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
@@ -134,7 +136,7 @@ def _item_text(item: dict) -> str:
             if not payload.get('board_id') or not payload.get('stack_id'):
                 instructions.append('Выберите доску и колонку.')
             if not payload.get('assignee_resolved'):
-                instructions.append('Выберите аккаунт или один из вариантов под карточкой.')
+                instructions.append('Выберите исполнителя или нажмите «Без исполнителя».')
             if payload.get("controllers_confirmed") is False:
                 instructions.append("Выберите аккаунты контролирующих: " + ", ".join(payload.get("controller_names") or []))
             date_error = _task_date_error(item)
@@ -260,10 +262,7 @@ def _normalized_field(value):
 
 
 def _assignee_alternatives(item):
-    ident = item['id']
-    name = str(item['payload'].get('assignee') or '').strip()
-    rows = [_button('Имя в описании', f'r:user:{ident}:keep')] if 0 < len(name) <= 100 else []
-    return rows + [_button('Без исполнителя', f'r:user:{ident}:none')]
+    return [_button('Без исполнителя', f'r:user:{item["id"]}:none')]
 
 
 def _deck_destination(choices, requested, *, column=False):
@@ -278,9 +277,35 @@ def _deck_destination(choices, requested, *, column=False):
     return matches[0] if len(matches) == 1 else None
 
 
+def _people_aliases():
+    path = Path(os.getenv('DECK_PEOPLE_ALIASES_FILE', '/state/deck-people.json'))
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or any(
+            not isinstance(names, list) or not all(isinstance(name, str) for name in names)
+            for names in data.values()
+        ):
+            raise ValueError
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        logging.warning('Could not read Deck people directory')
+        return {}
+    return {_normalized_field(uid): {_normalized_field(name) for name in names} for uid, names in data.items()}
+
+
 def _board_person(users, name):
     requested = _normalized_field(name)
     matches = {str(u['uid']): u for u in users if u.get('uid') and _normalized_field(u['uid']) == requested}
+    if not matches:
+        words = set(requested.split())
+        known = {uid for uid, aliases in _people_aliases().items() if requested in aliases or words and words <= aliases}
+        if known:
+            if len(known) != 1:
+                return None
+            matches = {str(u['uid']): u for u in users if _normalized_field(u.get('uid')) in known}
+            if not matches:
+                return None
     if not matches:
         aliases = {requested}
         if requested in {'дима', 'диме'}:
@@ -914,6 +939,10 @@ async def edited_text_handler(message: Message) -> None:
                                   [_button('Отменить', f'r:cancel:{item["id"]}')]]), parse_mode=None)
         return
     if request["field"] in SPECIAL_INPUTS:
+        if request["field"] == "_assignee_custom":
+            store.clear_edit_request(message.from_user.id)
+            await message.answer("Откройте карточку и выберите исполнителя на доске.")
+            return
         if len(value) > 100:
             await message.answer("Название слишком длинное. Используйте не более 100 символов.")
             return
@@ -928,7 +957,7 @@ async def edited_text_handler(message: Message) -> None:
                     "assignee_resolved": not bool(item["payload"].get("assignee")),
                 }
                 notice = "Доска создана. Колонка «Входящие» создана и выбрана для карточки."
-            elif request["field"] == "_create_stack":
+            else:
                 board_id = item["payload"].get("board_id")
                 if not board_id:
                     await message.answer("Сначала выберите доску.")
@@ -936,12 +965,6 @@ async def edited_text_handler(message: Message) -> None:
                 stack = await nc.create_stack(int(board_id), value)
                 changes = {"stack_id": int(stack["id"]), "stack_name": str(stack.get("title") or value)}
                 notice = "Колонка создана и выбрана для карточки."
-            else:
-                changes = {
-                    "assignee_uid": None, "assignee_custom": value,
-                    "assignee_resolved": True,
-                }
-                notice = "Ответственный записан в описание карточки."
             if not store.change_payload(item["id"], message.from_user.id, changes):
                 raise RuntimeError("Черновик больше недоступен")
         except (ValueError, nc.NextcloudError) as exc:
@@ -1090,9 +1113,8 @@ async def _choices(query: CallbackQuery, item_id: str, mode: str, page: int = 0,
                                 {'uid': user['uid'], 'board_id': board_id}))]
                     for user in visible(choices)]
             rows.append(_assignee_alternatives(item))
-            rows.append([_button("Ввести другое имя", f"r:usercustom:{item_id}")])
             empty = ""
-            title = "Выберите аккаунт на доске или сохраните имя в описании:"
+            title = "Выберите исполнителя на доске"
         elif mode == 'stacks':
             board_id = item['payload'].get('board_id')
             if not board_id or not any(int(b['id']) == board_id for b in await nc.list_boards()):
@@ -1281,10 +1303,7 @@ async def new_stack_callback(query: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("r:usercustom:"))
 async def custom_user_callback(query: CallbackQuery) -> None:
-    await _request_special_input(
-        query, query.data.split(":", 2)[2], "_assignee_custom",
-        "Напишите имя ответственного. Оно будет добавлено в описание карточки.",
-    )
+    await query.answer("Откройте карточку и выберите исполнителя на доске.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("r:board:"))
@@ -1358,16 +1377,13 @@ async def user_callback(query: CallbackQuery) -> None:
     if not item or item["kind"] != "task" or item["status"] != "pending" or not query.message:
         await query.answer("Предложение недоступно", show_alert=True)
         return
+    if index == 'keep':
+        await query.answer("Откройте карточку и выберите исполнителя на доске.", show_alert=True)
+        return
     await query.answer()
-    custom = None
-    if index in {'none', 'keep'}:
+    if index == 'none':
         uid = None
         name = None
-        if index == 'keep':
-            custom = str(item['payload'].get('assignee') or '').strip()
-            if item['payload'].get('assignee_resolved') or not 0 < len(custom) <= 100:
-                await query.message.answer('Откройте актуальную карточку и проверьте исполнителя.')
-                return
     else:
         try:
             choice = store.consume_object_choice(index, item_id, query.from_user.id, 'user')
@@ -1381,7 +1397,7 @@ async def user_callback(query: CallbackQuery) -> None:
         except (StopIteration, ValueError, IndexError, KeyError, TypeError, nc.NextcloudError):
             await query.message.answer("Список участников изменился; откройте выбор заново.")
             return
-    if not store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_custom": custom,
+    if not store.change_payload(item_id, query.from_user.id, {"assignee_uid": uid, "assignee_custom": None,
                                                                "assignee_name": name, "assignee_resolved": True},
                                 expected_payload=item['payload']):
         await query.message.answer('Карточка изменилась. Откройте её заново.')

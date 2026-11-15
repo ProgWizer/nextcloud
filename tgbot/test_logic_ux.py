@@ -73,19 +73,32 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(task['due_date'], expected)
         self.assertIsNone(draft_from_text('Пригласить до 11 человек', reference=reference)['tasks'][0]['due_date'])
 
-    async def test_unresolved_assignee_can_be_kept_without_board_account(self):
+    async def test_unresolved_assignee_can_be_left_unassigned(self):
         item = self.task('Сдать сайт; исполнитель: Саша')
         store.change_payload(item['id'], 101, {'board_id': 1, 'stack_id': 2})
         query = self.query(f'r:publish:{item["id"]}')
         with patch.object(nc, 'list_board_users', new=AsyncMock(return_value=[])):
             await review.publish_callback(query)
         keyboard = query.message.answer.await_args.kwargs['reply_markup']
-        keep = next(button for row in keyboard.inline_keyboard for button in row if button.text == 'Имя в описании')
-        await review.user_callback(self.query(keep.callback_data))
+        buttons = {button.text: button for row in keyboard.inline_keyboard for button in row}
+        self.assertNotIn('Имя в описании', buttons)
+        await review.user_callback(self.query(f'r:user:{item["id"]}:keep'))
+        self.assertFalse(store.get_item(item['id'], 101)['payload']['assignee_resolved'])
+        await review.user_callback(self.query(buttons['Без исполнителя'].callback_data))
         chosen = store.get_item(item['id'], 101)
-        self.assertEqual(chosen['payload']['assignee_custom'], 'Саша')
+        self.assertIsNone(chosen['payload']['assignee_custom'])
         self.assertTrue(chosen['payload']['assignee_resolved'])
         self.assertIsNone(chosen['payload']['assignee_uid'])
+
+    async def test_people_directory_respects_board_membership_and_ambiguous_names(self):
+        directory = {'worker': {'саша', 'александр', 'иванов'},
+                     'first': {'дима', 'петров'}, 'second': {'дима', 'сидоров'}}
+        users = [{'uid': 'worker', 'displayname': 'Worker'}, {'uid': 'first', 'displayname': 'First'}]
+        with patch.object(review, '_people_aliases', return_value=directory):
+            self.assertEqual(review._board_person(users, 'Саша Иванов')['uid'], 'worker')
+            self.assertEqual(review._board_person(users, 'Дима Петров')['uid'], 'first')
+            self.assertIsNone(review._board_person(users, 'Дима'))
+            self.assertIsNone(review._board_person(users, 'Сидоров'))
 
     async def test_spoken_fields_are_prefilled_and_checked_against_deck(self):
         text = ('Подготовить график до двенадцатого ноября 2026 года в пятнадцать часов. '
