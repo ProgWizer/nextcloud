@@ -1,5 +1,6 @@
 """Preview, confirm and run local checks of a separate corrected meeting copy."""
 import logging
+import re
 import os
 import tempfile
 import time
@@ -194,4 +195,25 @@ async def process(job, backend, messenger):
     applied = checks.finish(job, checked, result, checked_name=remote_name, error_code=error_code)
     if applied:
         item = store.get_material(job['material_id'], job['user_id'])
-        await messenger.answer(ui.material_text(item), reply_markup=ui.material_buttons(item), parse_mode=None)
+        if error_code:
+            summary = "Не удалось сохранить результат проверки. Попробуйте ещё раз."
+        elif item["status"] == "passed":
+            summary = "Текст прошёл проверку."
+        else:
+            summary = "Текст всё ещё требует внимания."
+        before, after = job["candidate"].splitlines(), checked.splitlines()
+        if before == after:
+            summary += "\nТекст этой версии не изменился."
+        elif len(before) == len(after):
+            changes = []
+            for number, (old, new) in enumerate(zip(before, after), 1):
+                if old != new:
+                    stamp = re.match(r"- \*\*([\d:.]+)[–-]", old)
+                    changes.append(stamp[1].split(".")[0] if stamp else f"строка {number}")
+            summary += "\nИзменены фрагменты: " + ", ".join(changes[:10])
+            if len(changes) > 10:
+                summary += f" и ещё {len(changes) - 10}."
+        else:
+            summary += "\nТекст изменился. Сравните копии в разделе «Версии проверки»."
+        await messenger.answer(summary + "\n\n" + ui.material_text(item),
+                               reply_markup=ui.material_buttons(item), parse_mode=None)

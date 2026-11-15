@@ -400,9 +400,8 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
             rows.append([button('Проверить готовность протокола', f'm:protocol-status:{ident}')])
     elif item['kind'] == 'meeting' and item['status'] == 'passed' and cabinet_url():
         rows.extend(cabinet_keyboard(ident).inline_keyboard)
-    elif can_prepare_protocol(item):
-        label = 'Подготовить протокол заново' if store.can_retry_generation(item) else 'Подготовить протокол'
-        rows.append([button(label,f'm:consent:{ident}')])
+    if not item['protocol_text'] and can_prepare_protocol(item):
+        rows.append([button('Подготовить протокол через OpenAI', f'm:consent:{ident}')])
     if item['raw_text'] or item['recording_name']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
     if item['kind'] not in {'text_card', 'text_event'}:
@@ -770,13 +769,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
         document = BufferedInputFile(visible_document(item[fields[parts[3]]]).encode('utf-8'),filename=f'{stem}_{suffix}.md')
         await query.message.answer_document(document,caption='Материал сохранён; вернуться можно через «Мои материалы».')
     elif action == 'consent':
-        if item['kind'] == 'meeting' and cabinet_paused():
-            await show_local_protocol(query, item)
-            return
-        if item['kind'] == 'meeting' and cabinet_url():
-            await present(query, 'Подготовьте протокол локально в кабинете.', cabinet_keyboard(item['id']))
-            return
-        if item['status'] != 'passed' or (item['generation_state'] != 'ready' and not store.can_retry_generation(item)):
+        if not can_prepare_protocol(item):
             await present(query,material_text(item),material_buttons(item))
             return
         await present(query,'Подготовить протокол?\n\nПроверенная копия будет отправлена во внешний сервис OpenAI. '
@@ -784,5 +777,5 @@ async def navigation_callback(query: CallbackQuery) -> None:
                       'Отключение хранения ответа не исключает журналы безопасности сервиса.\n\n'
                       'Объекты Nextcloud будут создаваться только после отдельного подтверждения.',
                       markup([[button('Посмотреть копию',f'm:view:{item["id"]}:checked:0')],
-                              [button('Согласен, подготовить',f'gpt:{item["id"]}:{store.generation_version(item)}')],
+                              [button('Согласен, подготовить',f'gpt2:{item["id"]}:{store.generation_version(item)}')],
                               [button('Назад',f'm:open:{item["id"]}')]]))

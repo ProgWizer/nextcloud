@@ -416,7 +416,7 @@ def register(router, backend):
         await query.answer()
         await create_text_card(query.message,material_id,query.from_user.id)
 
-    @router.callback_query(F.data.startswith('gpt:'))
+    @router.callback_query(F.data.regexp(r'^gpt2?:'))
     async def approve_gpt_handler(query: CallbackQuery):
         if not query.from_user or not ui.authorized(query.from_user.id) or not query.message:
             await query.answer('Нет доступа.',show_alert=True)
@@ -426,15 +426,15 @@ def register(router, backend):
             await query.answer('Откройте встречу через «Мои материалы» и подтвердите заново.',show_alert=True)
             return
         material = store.get_material(parts[1],query.from_user.id)
-        if material and material['kind'] == 'meeting' and ui.cabinet_paused():
-            await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол».', show_alert=True)
-            return
-        if material and material['kind'] == 'meeting' and ui.cabinet_url():
-            await query.answer('Подготовьте протокол локально в кабинете.', show_alert=True)
-            return
-        if (not material or material['kind']!='meeting' or not os.getenv('OPENAI_API_KEY','').strip()
-            or len(material['checked_text'])>int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000'))):
-            await query.answer('Протокол сейчас недоступен.',show_alert=True)
+        if parts[0] == 'gpt' and material and material['kind'] == 'meeting':
+            if ui.cabinet_paused():
+                await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол».', show_alert=True)
+                return
+            if ui.cabinet_url():
+                await query.answer('Подготовьте протокол локально в кабинете.', show_alert=True)
+                return
+        if not material or not ui.can_prepare_protocol(material):
+            await query.answer('Протокол сейчас недоступен.', show_alert=True)
             return
         try:
             claimed = store.claim_generation(parts[1],query.from_user.id,parts[2])
@@ -472,15 +472,15 @@ def register(router, backend):
         except UnsupportedOpenAIRegion:
             logging.warning('OpenAI rejected protocol generation from the deployment region')
             store.generation_attention(claimed['id'],query.from_user.id,failure_stage='openai_region')
-            await progress.edit_text(ui.PROTOCOL_REGION_UNAVAILABLE)
+            await query.message.answer(ui.PROTOCOL_REGION_UNAVAILABLE)
         except InvalidOpenAIKey:
             logging.warning('OpenAI rejected the configured API key')
             store.generation_attention(claimed['id'],query.from_user.id,failure_stage='openai_auth')
-            await progress.edit_text(ui.PROTOCOL_KEY_UNAVAILABLE)
+            await query.message.answer(ui.PROTOCOL_KEY_UNAVAILABLE)
         except Exception:
             logging.exception('User-approved protocol request failed; automatic repeat blocked')
             store.generation_attention(claimed['id'],query.from_user.id)
-            await progress.edit_text('Не удалось подтвердить получение протокола. Расшифровка сохранена. '
+            await query.message.answer('Не удалось подтвердить получение протокола. Расшифровка сохранена. '
                                      'Повторный внешний запрос заблокирован; администратор должен проверить результат.')
 
     media_runner = MediaRunner(backend,stage_status,check_material,persist_texts,save_local_card)

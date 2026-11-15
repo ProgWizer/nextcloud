@@ -16,7 +16,7 @@ MEETING = re.compile(rf'^{LEADING}(?:на\s+(?P<date>{card.DATE_CORE})\s+)?'
                      r'(?:встречу|созвон|звонок)\b', re.I)
 DATE_AT = re.compile(rf'(?<!\w)(?:на|в)\s+({card.DATE})(?![\w:]|\.\d)', re.I)
 DURATION = re.compile(r'\bна\s+(\d+\s*(?:минут(?:у|ы)?|час(?:а|ов)?)(?:\s+\d+\s*минут(?:у|ы)?)?)\b', re.I)
-TRANSCRIPT_SEGMENT = re.compile(r'^- \*\*(\d{2,}:\d{2}:\d{2}\.\d{3})[–-]\d{2,}:\d{2}:\d{2}\.\d{3}\*\* (.+)$', re.M)
+TRANSCRIPT_SEGMENT = re.compile(r'^- \*\*(\d{2,}:\d{2}:\d{2}(?:\.\d{3})?)[–-]\d{2,}:\d{2}:\d{2}(?:\.\d{3})?\*\* (.+)$', re.M)
 
 
 def transcript_segments(text):

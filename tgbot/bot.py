@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import quote
 
@@ -164,7 +165,7 @@ def write_transcript(filename: str, segments: list, language_probability: float 
     lines = [
         f"# Расшифровка: {filename}",
         "",
-        f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
+        f"- Дата обработки: {datetime.now(ZoneInfo('Europe/Moscow')).strftime('%Y-%m-%d %H:%M:%S %z')}",
         "- Язык распознавания: русский",
         "",
         "## Текст с таймкодами",
@@ -175,7 +176,7 @@ def write_transcript(filename: str, segments: list, language_probability: float 
         text = segment.text.strip()
         if text:
             content_found = True
-            lines.append(f"- **{timestamp(segment.start)}–{timestamp(segment.end)}** {text}")
+            lines.append(f"- **{timestamp(segment.start).split('.', 1)[0]}–{timestamp(segment.end).split('.', 1)[0]}** {text}")
     if not content_found:
         lines.append("_Речь не обнаружена._")
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
