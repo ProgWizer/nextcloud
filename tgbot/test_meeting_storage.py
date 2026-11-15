@@ -101,9 +101,9 @@ class MeetingStorageTests(unittest.TestCase):
         source = meeting_storage.reserve(material_id, 7)
         with store._connect() as db:
             db.execute("""CREATE TABLE telemost_jobs(
-                material_id TEXT, board_id INTEGER, project TEXT, server TEXT)""")
-            db.execute("INSERT INTO telemost_jobs VALUES(?,?,?,?)",
-                       (material_id, 12, 'Логистика', 'https://nc.example'))
+                material_id TEXT, board_id INTEGER, project TEXT, server TEXT, created INTEGER)""")
+            db.execute("INSERT INTO telemost_jobs VALUES(?,?,?,?,?)",
+                       (material_id, 12, 'Логистика', 'https://nc.example', 1794750974))
         with store._connect() as db:
             db.execute('UPDATE materials SET recording_name=? WHERE id=?', ('recording.webm', material_id))
         paths = {source}

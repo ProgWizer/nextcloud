@@ -293,7 +293,8 @@ class MediaPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original_call.kwargs['remote_name'],material['recording_name'])
         self.assertEqual(item['source_recording_name'],material['recording_name'])
         self.assertEqual(item['source_name'],material['transcript_name'])
-        self.assertEqual(Path(material['recording_name']).stem+'.md',material['transcript_name'])
+        self.assertEqual(material['transcript_name'], 'Расшифровка.md')
+        self.assertTrue(original_call.args[1].endswith('/Записи'))
 
     async def test_reprocess_keeps_original_and_matching_transcript_name(self):
         remote = '2026-10-09_12-00-00_abc123_synthetic.wav'
