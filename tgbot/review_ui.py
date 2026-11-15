@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardButton, Inlin
 
 import nextcloud_objects as nc
 import workflow_store as store
-from material_ui import MATERIALS, HOME, button, markup
+from material_ui import MATERIALS, HOME, button, markup, present
 
 
 router = Router(name="review")
@@ -280,7 +280,10 @@ def _deck_destination(choices, requested, *, column=False):
 def _people_aliases():
     path = Path(os.getenv('DECK_PEOPLE_ALIASES_FILE', '/state/deck-people.json'))
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            data = json.loads(Path(__file__).with_name('deck-people.json').read_text(encoding='utf-8'))
         if not isinstance(data, dict) or any(
             not isinstance(names, list) or not all(isinstance(name, str) for name in names)
             for names in data.values()
@@ -413,25 +416,35 @@ async def _prepare_item(item, user_id):
 
 async def send_review_intro(message: Message, draft_id: str, user_id: int,
                             mode: str | None = None) -> None:
-    items = store.list_items(draft_id, user_id)
-    if not items:
-        await message.answer("Обработка завершена. Явных задач, статьи или встреч для подтверждения не найдено.")
-        return
+    items = [item for item in store.list_items(draft_id, user_id)
+             if item['status'] != 'rejected' and not item.get('deleted_at')]
     if len(items) == 1:
         items[0] = await _prepare_item(items[0], user_id)
         await message.answer(_item_text(items[0]),reply_markup=_item_buttons(items[0]),parse_mode=None)
         return
-    await message.answer(
-        f"Предложения сохранены: {len(items)}. Проверьте текст, выберите место и подтвердите нужные пункты. "
-        "Вернуться можно через «Мои материалы»."
-    )
-    for start in range(0, len(items), 15):
-        chunk = items[start:start + 15]
-        rows = [[_button(
-            f"{KIND_LABELS[item['kind']]}: {_short(item['payload'].get('title'), 38)}",
-            f"r:item:{item['id']}",
-        )] for item in chunk]
-        await message.answer("Выберите предложение:", reply_markup=_markup(rows))
+    text, keyboard = _review_list(items, draft_id)
+    await message.answer(text, reply_markup=keyboard, parse_mode=None)
+
+
+def _review_list(items, draft_id, offset=0):
+    items = [item for item in items if item['status'] != 'rejected' and not item.get('deleted_at')]
+    items.sort(key=lambda item: item['status'] == 'done')
+    pending = sum(item['status'] == 'pending' for item in items)
+    labels = {'pending': 'К проверке', 'publishing': 'Создаётся',
+              'attention': 'Проверить результат', 'done': 'Создано'}
+    kinds = {'task': 'Задача', 'wiki': 'Wiki', 'event': 'Встреча'}
+    offset = min(max(0, offset), max(0, (len(items) - 1) // 15 * 15))
+    rows = [[_button(f"({labels[item['status']]}) {kinds[item['kind']]}: {item['payload'].get('title') or 'Без названия'}",
+                     f"r:item:{item['id']}")] for item in items[offset:offset + 15]]
+    nav = []
+    if offset:
+        nav.append(_button('Назад', f'r:list:{draft_id}:{offset - 15}'))
+    if offset + 15 < len(items):
+        nav.append(_button('Далее', f'r:list:{draft_id}:{offset + 15}'))
+    if nav:
+        rows.append(nav)
+    text = f'Предложения к проверке: {pending}.' if pending else 'Нет предложений к проверке.'
+    return text, _markup(rows)
 
 
 def _owned(query: CallbackQuery, item_id: str) -> dict | None:
@@ -449,7 +462,11 @@ async def _show(query: CallbackQuery, item_id: str) -> None:
         return
     await query.answer()
     item = await _prepare_item(item, query.from_user.id)
-    await query.message.answer(_item_text(item), reply_markup=_item_buttons(item))
+    if item['status'] == 'rejected' or item.get('deleted_at'):
+        text, keyboard = _review_list(store.list_items(item['draft_id'], query.from_user.id), item['draft_id'])
+        await present(query, text, keyboard)
+        return
+    await present(query, _item_text(item), _item_buttons(item))
 
 
 @router.message(Command("drafts"))
@@ -741,7 +758,11 @@ async def list_callback(query: CallbackQuery) -> None:
     if not query.from_user or not _authorized(query.from_user.id) or not query.message:
         return
     await query.answer()
-    await send_review_intro(query.message, query.data.split(":", 2)[2], query.from_user.id)
+    parts = query.data.split(':')
+    draft_id = parts[2]
+    offset = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
+    text, keyboard = _review_list(store.list_items(draft_id, query.from_user.id), draft_id, offset)
+    await present(query, text, keyboard)
 
 
 @router.callback_query(F.data.startswith("r:item:"))
@@ -1646,7 +1667,8 @@ async def reject_callback(query: CallbackQuery) -> None:
         await query.answer("Предложение уже рассмотрено", show_alert=True)
         return
     await query.answer("Отклонено")
-    await query.message.answer("Предложение отклонено. Другие пункты доступны через «Мои материалы».", reply_markup=markup([[button('К предложениям', f'r:list:{item["draft_id"]}')], [button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')]]))
+    text, keyboard = _review_list(store.list_items(item['draft_id'], query.from_user.id), item['draft_id'])
+    await present(query, 'Предложение отклонено.\n\n' + text, keyboard)
 
 
 from object_actions import router as object_actions_router

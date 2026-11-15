@@ -100,6 +100,21 @@ class LogicUXTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(review._board_person(users, 'Дима'))
             self.assertIsNone(review._board_person(users, 'Сидоров'))
 
+    async def test_rejection_refreshes_list_and_hides_rejected_item(self):
+        text = 'Сдать сайт'
+        draft = draft_from_text(text)
+        draft['tasks'].append({**draft['tasks'][0], 'title': 'Проверить сайт'})
+        ident = store.save_draft(101, 'Поручение', text, draft)
+        first, second = store.list_items(ident, 101)
+        query = self.query(f'r:reject:{first["id"]}')
+        await review.reject_callback(query)
+        notice = query.message.edit_text.await_args
+        self.assertIn('Предложения к проверке: 1', notice.args[0])
+        buttons = [button for row in notice.kwargs['reply_markup'].inline_keyboard for button in row]
+        self.assertNotIn(f'r:item:{first["id"]}', {button.callback_data for button in buttons})
+        self.assertTrue(any(button.callback_data == f'r:item:{second["id"]}' and
+                            button.text.startswith('(К проверке)') for button in buttons))
+
     async def test_spoken_fields_are_prefilled_and_checked_against_deck(self):
         text = ('Подготовить график до двенадцатого ноября 2026 года в пятнадцать часов. '
                 'Ответственная Анна. Проект «Поставки». Колонка «На неделе». '

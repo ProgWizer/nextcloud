@@ -442,9 +442,11 @@ async def history(message: Message, user_id: int, offset: int = 0, query=None, *
         stamp = datetime.fromtimestamp(item['created_at'],tz).strftime('%d.%m.%Y %H:%M')
         state = 'Готово' if item['status'] == 'passed' else STATUS_LABELS.get(item['status'],'Сохранено')
         name = source_label(item)
+        pending = item['pending_count']
+        marker = f'К проверке: {pending}' if pending else state
         summaries.append(f"{number}. {name[:60]} · {stamp}\n{state}" +
-                         (f" · К проверке: {item['pending_count']}" if item['draft_id'] else ''))
-        label = f"{number}. {stamp} · {name[:28]}"
+                         (f" ({marker})" if pending else ''))
+        label = f"{number}. ({marker}) {name} · {stamp}"
         rows.append([button(label,f'm:open:{item["id"]}')])
     nav = []
     route = 'transcripts' if transcripts else 'history'
