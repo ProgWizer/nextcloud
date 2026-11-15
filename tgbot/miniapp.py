@@ -336,7 +336,15 @@ def create_app(token, allowed_users, bot_username, extensions, telemost_enabled,
             with tempfile.TemporaryDirectory(prefix="cabinet-recording-") as temporary:
                 destination = Path(temporary) / "recording"
                 if recording:
-                    await nextcloud_objects.download_recording(recording, destination)
+                    folder = item.get("storage_folder")
+                    if folder:
+                        from meeting_storage import artifact_folder
+
+                        with identity.service_scope():
+                            await nextcloud_objects.download_recording(recording, destination,
+                                                                        folder=artifact_folder(folder, recording))
+                    else:
+                        await nextcloud_objects.download_recording(recording, destination)
                 else:
                     await asyncio.to_thread(uploads.copy, uploaded, destination)
                 filename = safe_filename(recording or uploaded["original_filename"])

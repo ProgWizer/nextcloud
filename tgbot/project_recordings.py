@@ -164,8 +164,9 @@ async def file_ids(rows, authorized):
                     continue
                 try:
                     if folder_override:
+                        from meeting_storage import artifact_folder
                         with identity.service_scope():
-                            props = await nc._file_properties(folder_override, name)
+                            props = await nc._file_properties(artifact_folder(folder_override, name), name)
                     else:
                         props = await nc._file_properties(os.getenv(setting, folder), name)
                 except nc.NextcloudError as exc:

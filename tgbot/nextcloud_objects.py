@@ -884,7 +884,7 @@ async def material_sources(material: dict) -> list[dict]:
         ('Исходная расшифровка', 'NEXTCLOUD_RAW_FOLDER', 'Транскрибация встреч', raw_name),
         ('Проверенная расшифровка', 'NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч', checked_name),
     ]:
-        folder = storage_folder or os.getenv(key, default)
+        folder = meeting_storage.artifact_folder(storage_folder, name) if storage_folder and name else storage_folder or os.getenv(key, default)
         result = {'label': label, 'folder': folder, 'url': None}
         if not name:
             result['message'] = 'Сохранение пока не подтверждено.'
@@ -948,9 +948,11 @@ async def resolve_source_links(item: dict) -> list[str]:
     if item.get('draft_id'):
         import workflow_store as store
         with store._connect() as db:
-            material = db.execute('SELECT storage_folder FROM materials WHERE draft_id=? AND user_id=?',
+            material = db.execute('SELECT storage_folder,recording_name,transcript_name FROM materials WHERE draft_id=? AND user_id=?',
                                   (item['draft_id'], item['user_id'])).fetchone()
         storage_folder = material['storage_folder'] if material else ''
+        if storage_folder:
+            recording_name, transcript_name = material['recording_name'], material['transcript_name']
     requires_both = item.get('source_kind') in {'meeting','voice'}
     if requires_both and not recording_name:
         raise SourceLinksUnavailable('Сохранение оригинала записи в Nextcloud не подтверждено.')
@@ -962,6 +964,7 @@ async def resolve_source_links(item: dict) -> list[str]:
     links = []
     if storage_folder:
         import identity
+        from meeting_storage import artifact_folder
         import project_file_access
         uid = identity.credentials().uid
         share_folder = storage_folder.rsplit('/Встречи/', 1)[0] if '/Проекты/' in storage_folder else storage_folder
@@ -976,7 +979,7 @@ async def resolve_source_links(item: dict) -> list[str]:
         try:
             if storage_folder:
                 with identity.service_scope():
-                    props = await _file_properties(storage_folder, filename)
+                    props = await _file_properties(artifact_folder(storage_folder, filename), filename)
                 value = props.get('{http://owncloud.org/ns}fileid')
                 file_id = value.text if value is not None else None
                 url = file_browser_url(file_id) if file_id and file_id.isascii() and file_id.isdigit() else None

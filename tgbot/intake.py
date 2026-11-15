@@ -241,12 +241,15 @@ def register(router, backend):
             try:
                 if storage_folder:
                     meeting_storage.require_service_account()
+                    name = 'Расшифровка.md' if suffix == '.md' else 'Проверенная расшифровка.md'
                     with identity.service_scope():
-                        await backend.upload_to_nextcloud(document, storage_folder)
+                        await backend.upload_to_nextcloud(document, meeting_storage.artifact_folder(storage_folder, name),
+                                                          remote_name=name)
                 else:
                     await backend.upload_to_nextcloud(document, folder)
+                    name = document.name
                 field = 'transcript_name' if suffix == '.md' else 'checked_name'
-                store.update_material(material_id, user, **{field: document.name})
+                store.update_material(material_id, user, **{field: name})
             except Exception:
                 saved = False
                 logging.warning('Material persists in SQLite; cloud upload failed')
@@ -448,7 +451,7 @@ def register(router, backend):
                 draft,usage = await backend.create_meeting_draft(
                     claimed['checked_text'], recorded_at=claimed['created_at'])
             markdown = backend.render_draft_markdown(draft,usage)
-            draft_id = store.save_draft(query.from_user.id,claimed.get('transcript_name') or claimed['source_name'],claimed['checked_text'],draft,
+            draft_id = store.save_draft(query.from_user.id,claimed['source_name'],claimed['checked_text'],draft,
                                        source_recording_name=claimed.get('recording_name'))
             finished = store.finish_generation(claimed['id'],query.from_user.id,draft_id,markdown)
             protocol_saved = False

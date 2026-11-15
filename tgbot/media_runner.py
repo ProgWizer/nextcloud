@@ -177,7 +177,7 @@ class MediaRunner:
                                     meeting_storage.require_service_account()
                                     with identity.service_scope():
                                         await backend.download_from_nextcloud_recording(remote, source,
-                                                                                       folder=material['storage_folder'])
+                                                                                       folder=meeting_storage.artifact_folder(material['storage_folder'], remote))
                                 else:
                                     await backend.download_from_nextcloud_recording(remote,source)
                             elif telemost_source is not None:
@@ -198,6 +198,7 @@ class MediaRunner:
                             stage = 'size'
                             raise ValueError('Recording exceeds configured size')
                     recording_saved = bool(material['recording_name'] or job['source_recording_name'])
+                    recording_name = material['recording_name'] or job['source_recording_name'] or job['recording_target']
                     if not recording_saved and source.is_file():
                         jobs.checkpoint(job,'recording')
                         try:
@@ -207,10 +208,11 @@ class MediaRunner:
                                 import meeting_storage
                                 target = meeting_storage.reserve(ident, user)
                                 if target:
+                                    recording_name = 'Запись' + source.suffix.lower()
                                     meeting_storage.require_service_account()
                                     with identity.service_scope():
-                                        await backend.upload_to_nextcloud(source, target,
-                                                                          remote_name=job['recording_target'])
+                                        await backend.upload_to_nextcloud(source, meeting_storage.artifact_folder(target, recording_name),
+                                                                          remote_name=recording_name)
                                 else:
                                     await backend.upload_to_nextcloud(source,os.getenv('NEXTCLOUD_RECORDINGS_FOLDER','Записи встреч'),
                                                                       remote_name=job['recording_target'])
@@ -218,7 +220,7 @@ class MediaRunner:
                         except Exception as exc:
                             logging.error('Original upload unavailable (%s)',type(exc).__name__)
                     if recording_saved:
-                        persisted = store.update_material(ident,user,recording_name=job['source_recording_name'] or job['recording_target'])
+                        persisted = store.update_material(ident,user,recording_name=recording_name)
                         if persisted:
                             miniapp_uploads.release(job)
                     if checkpoint is None:

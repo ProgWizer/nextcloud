@@ -58,6 +58,10 @@ async def share_inbox(folder: str, uid: str) -> bool:
     """Give the submitting Nextcloud account read access to its inbox item."""
     if not uid or uid == 'meeting_bot':
         return True
+    parent = meeting_storage.inbox_share_folder(folder)
+    if parent != folder and not _inbox_belongs_to(parent, uid):
+        return False
+    folder = parent
     async with _lock:
         if uid in await _shares(folder):
             return True
@@ -71,7 +75,16 @@ async def share_inbox(folder: str, uid: str) -> bool:
 async def shared_with(folder: str, uid: str) -> bool:
     if uid == 'meeting_bot':
         return True
-    return uid in await _shares(folder)
+    parent = meeting_storage.inbox_share_folder(folder)
+    if parent != folder and not _inbox_belongs_to(parent, uid):
+        return False
+    return uid in await _shares(parent)
+
+
+def _inbox_belongs_to(parent, uid):
+    with identity.service_scope():
+        server = identity.credentials().base
+    return parent.split("/")[-2] == meeting_storage.inbox_owner_key(server, uid)
 
 
 async def revoke_managed(server: str, board_id: int) -> None:
@@ -196,7 +209,8 @@ async def serve(allowed_users) -> None:
             destination = meeting_storage.folder_for_project(row['id'], board_id)
             known_paths = {meeting_storage.folder(row['id']), meeting_storage.legacy_folder(row['id']),
                            meeting_storage.legacy_folder(row['id'], board_id)}
-            if not destination or source == destination or source not in known_paths:
+            if not destination or source == destination or (source not in known_paths and
+                    source.rsplit("/", 1)[0] != meeting_storage.legacy_folder(row['id']).rsplit("/", 1)[0]):
                 continue
             try:
                 with identity.acting_as(row['user_id']):

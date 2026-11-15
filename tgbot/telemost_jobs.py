@@ -289,6 +289,7 @@ def enqueue_recording(row, run, result):
             file_size=size, source_name="Телемост · " + row["project"], kind="meeting",
             original_filename="telemost.webm", stamp=stamp, recording_target=stamp + "_telemost.webm", connection=db,
             material_id=row["material_id"] if row.get("auto") else None,
+            received_at=row["created"],
             clear_input=not current["cabinet"],
         )
         db.execute("UPDATE telemost_jobs SET state='done',material_id=?,partial=?,capture_reason=? WHERE id=?",

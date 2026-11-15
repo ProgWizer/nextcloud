@@ -7,6 +7,7 @@ write, so a retry uses exactly the same destination. Source files are retained.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,25 @@ import workflow_store as store
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}\Z")
 _BAD_COMPONENT = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+
+def artifact_folder(folder, name):
+    if name == "Протокол.md":
+        return f"{folder}/Протоколы"
+    if name.startswith("Запись."):
+        return f"{folder}/Записи"
+    if name.startswith(("Расшифровка.", "Проверенная расшифровка")):
+        return f"{folder}/Расшифровки"
+    return folder
+
+
+def inbox_share_folder(folder):
+    parent, sep, _ = folder.rpartition("/Встречи/")
+    return parent if sep and re.search(r"/Входящие/[0-9a-f]{24}/Входящие$", parent) else folder
+
+
+def inbox_owner_key(server, uid):
+    return hashlib.sha256(f"{server.rstrip('/')}\n{uid}".encode()).hexdigest()[:24]
 
 
 def initialize() -> None:
@@ -47,6 +67,8 @@ def _meeting_folder_base(material_id: str) -> str:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         job = db.execute("SELECT stamp,recording_target FROM media_jobs WHERE material_id=?",
                          (material_id,)).fetchone() if "media_jobs" in tables else None
+        telemost_job = db.execute("SELECT created FROM telemost_jobs WHERE material_id=?",
+                                  (material_id,)).fetchone() if "telemost_jobs" in tables else None
         session = None
         if {"conference_imports", "conference_sessions"} <= tables:
             session = db.execute("""SELECT s.call_start FROM conference_imports i
@@ -55,6 +77,7 @@ def _meeting_folder_base(material_id: str) -> str:
     if not material:
         raise ValueError("Unknown meeting")
 
+    source_name = str(material["source_name"] or "")
     stamp = str(job["stamp"] or "") if job else ""
     target = str(job["recording_target"] or "") if job else ""
     zone_name = os.getenv("MEETING_TIMEZONE", "Europe/Moscow")
@@ -71,27 +94,31 @@ def _meeting_folder_base(material_id: str) -> str:
                              str(material["recording_name"] or ""))
     if call_start > 0:
         moment = datetime.fromtimestamp(call_start, zone)
-    elif recording:
+    elif recording and not source_name.casefold().startswith("телемост") and "telemost" not in target.casefold():
         moment = None
         date, clock = recording.groups()
     else:
-        created_at = int(material["created_at"] or 0) or int(datetime.now(timezone.utc).timestamp())
+        created_at = int((telemost_job["created"] if telemost_job else material["created_at"]) or 0)
+        created_at = created_at or int(datetime.now(timezone.utc).timestamp())
         moment = datetime.fromtimestamp(created_at, zone)
     if moment is not None:
         date, clock = moment.strftime("%Y-%m-%d"), moment.strftime("%H-%M-%S")
 
     # Folder labels must be human-readable. The generated recording filename
     # contains provider/session tokens, so prefer the original meeting title.
-    title = str(material["source_name"] or "")
+    title = source_name
     title = os.path.basename(title.replace("\\", "/"))
     title = os.path.splitext(title)[0].strip(" .")
     title = re.sub(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_", "", title)
     title = re.sub(r"^[0-9a-f]{6,16}_", "", title, flags=re.IGNORECASE)
     title = re.sub(r"^(?:Телемост|Zoom)\s*[·:-]\s*", "", title, flags=re.IGNORECASE).strip()
-    if title.casefold() in {"telemost", "zoom"}:
+    telemost = source_name.casefold().startswith("телемост") or "telemost" in target.casefold()
+    if title.casefold() in {"телемост", "telemost", "zoom"}:
         title = ""
     if title.casefold() == "входящие":
         title = ""
+    if telemost:
+        return _safe_component(f"{date} {clock[:5]} — Телемост" + (f" — {title}" if title else ""))
     if title:
         return _safe_component(f"{date}_{clock} — {title}")
     return _safe_component(f"{date}_{clock}")
@@ -132,7 +159,15 @@ def folder(material_id: str, board_id: int = 0, project_name: str | None = None)
             raise ValueError("Deck project name is required")
         group = f"Проекты/{_safe_component(project_name)}"
     else:
-        group = "Входящие"
+        with store._connect() as db:
+            owner = db.execute("SELECT user_id FROM materials WHERE id=?", (material_id,)).fetchone()
+        if not owner:
+            raise ValueError("Unknown meeting")
+        from identity import binding
+
+        actor = binding(int(owner["user_id"]))
+        group = (f"Входящие/{inbox_owner_key(actor['server'], actor['uid'])}/Входящие"
+                 if actor and actor['status'] == 'active' else "Входящие")
     return f"{root}/{group}/Встречи/{_meeting_folder_name(material_id)}"
 
 
@@ -244,7 +279,10 @@ def legacy_folder(material_id: str, board_id: int = 0) -> str:
     current = folder_for_project(material_id, board_id) if board_id else folder(material_id, 0)
     if not current:
         return ""
-    return current.rsplit("/", 1)[0] + "/" + material_id
+    parent = current.rsplit("/", 1)[0]
+    if not board_id:
+        parent = re.sub(r"/Входящие/[0-9a-f]{24}/Входящие/Встречи$", "/Входящие/Встречи", parent)
+    return parent + "/" + material_id
 
 
 def is_inbox_folder(value: str) -> bool:
@@ -332,8 +370,12 @@ async def _move_folder(material_id: str, user_id: int, source: str, destination:
                 if await exists(source) or not await exists(destination):
                     raise
     with store._connect() as db:
-        db.execute('UPDATE materials SET storage_folder=? WHERE id=? AND user_id=? AND storage_folder=?',
-                   (destination, material_id, user_id, source))
+        changed = db.execute('UPDATE materials SET storage_folder=? WHERE id=? AND user_id=? AND storage_folder=?',
+                             (destination, material_id, user_id, source)).rowcount
+        if changed:
+            db.execute("""UPDATE meeting_protocol_files SET folder=? || substr(folder, ?)
+                          WHERE material_id=? AND user_id=? AND (folder=? OR instr(folder,?)=1)""",
+                       (destination, len(source)+1, material_id, user_id, source, source + "/"))
     return True
 
 
@@ -374,6 +416,9 @@ async def relocate(material_id: str, user_id: int, board_id: int) -> bool:
         return True
     allowed = {folder(material_id), folder(material_id, 0), legacy_folder(material_id),
                legacy_folder(material_id, board_id)}
+    old_inbox_parent = legacy_folder(material_id).rsplit("/", 1)[0]
+    if source.rsplit("/", 1)[0] == old_inbox_parent:
+        allowed.add(source)
     if source not in allowed:
         return False
     return await _move_folder(material_id, user_id, source, destination)

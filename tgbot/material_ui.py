@@ -541,7 +541,7 @@ async def send_original_recording(query, item: dict, user_id: int) -> None:
                     import meeting_storage
                     meeting_storage.require_service_account()
                     with identity.service_scope():
-                        await nc.download_recording(name,destination,folder=item['storage_folder'])
+                        await nc.download_recording(name,destination,folder=meeting_storage.artifact_folder(item['storage_folder'], name))
                 else:
                     with identity.acting_as(user_id):
                         await nc.download_recording(name,destination)

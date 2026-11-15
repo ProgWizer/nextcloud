@@ -32,6 +32,10 @@ def initialize() -> None:
 def _target(material: dict) -> tuple[str, str, bool]:
     folder = str(material.get("storage_folder") or "").strip(" /\\")
     if folder:
+        from meeting_storage import artifact_folder
+
+        if material.get("transcript_name") == "Расшифровка.md":
+            folder = artifact_folder(folder, "Протокол.md")
         return folder, "Протокол.md", True
 
     folder = os.getenv("NEXTCLOUD_PROCESSED_FOLDER", "Выгрузка встреч").strip(" /\\")

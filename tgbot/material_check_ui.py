@@ -184,11 +184,17 @@ async def process(job, backend, messenger):
                 import identity
                 import meeting_storage
                 meeting_storage.require_service_account()
+                with store._connect() as db:
+                    version = db.execute("""SELECT count(*) FROM material_checks
+                        WHERE material_id=? AND rowid <= (SELECT rowid FROM material_checks WHERE id=?)""",
+                                         (job['material_id'], job['id'])).fetchone()[0]
+                remote_name = f'Проверенная расшифровка — версия {version + 1}.md'
                 with identity.service_scope():
-                    await backend.upload_to_nextcloud(document, storage_folder)
+                    await backend.upload_to_nextcloud(document, meeting_storage.artifact_folder(storage_folder, remote_name),
+                                                      remote_name=remote_name)
             else:
                 await backend.upload_to_nextcloud(document, os.getenv('NEXTCLOUD_PROCESSED_FOLDER', 'Выгрузка встреч'))
-            remote_name = document.name
+                remote_name = document.name
     except Exception as exc:
         error_code = 'review_save'
         logging.warning('Corrected copy remains blocked (%s)', type(exc).__name__)
