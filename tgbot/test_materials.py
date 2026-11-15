@@ -280,7 +280,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             await bot.approve_gpt_handler(query)
             await bot.approve_gpt_handler(query)
         cloud.assert_awaited_once_with('Копия')
-        progress.edit_text.assert_awaited_with(ui.PROTOCOL_REGION_UNAVAILABLE)
+        self.message.answer.assert_awaited_with(ui.PROTOCOL_REGION_UNAVAILABLE)
         material = store.get_material(ident,101)
         self.assertEqual((material['generation_state'],material['failure_stage']),('attention','openai_region'))
         self.assertIn(ui.PROTOCOL_REGION_UNAVAILABLE,ui.material_text(material))
