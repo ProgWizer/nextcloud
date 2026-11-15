@@ -375,7 +375,8 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
     if check_history(ident, item['user_id']):
         rows.append([button('Версии проверки', f'v:history:{ident}:0')])
     if item['draft_id']:
-        rows.append([button('Карточки и предложения',f'r:list:{item["draft_id"]}')])
+        label = 'Задачи' if item['kind'] == 'meeting' else 'Карточки и предложения'
+        rows.append([button(label, f'r:list:{item["draft_id"]}')])
     elif store.is_text_event(item) and item['raw_text']:
         rows.append([button('Открыть черновик события', f't:event:{ident}')])
     elif item['kind'] == 'text_card' and item['raw_text']:
@@ -402,8 +403,8 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
                 primary = button('Читать расшифровку', primary.callback_data)
             result.append([primary])
         actions = []
-        if f'm:files:{ident}' in shortcuts:
-            actions.append(shortcuts[f'm:files:{ident}'])
+        if item['draft_id']:
+            actions.append(shortcuts[f'r:list:{item["draft_id"]}'])
         if f'm:view:{ident}:protocol:0' in shortcuts:
             actions.append(button('Читать протокол', f'm:view:{ident}:protocol:0'))
         if actions:
