@@ -288,7 +288,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture','OPENAI_EGRESS_PROXY_FILE':'/private/proxy.json'}), \
              patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
-            self.assertIn('Подготовить протокол заново',
+            self.assertIn('Подготовить протокол через OpenAI',
                           [button.text for row in ui.material_buttons(material, details=True).inline_keyboard for button in row])
             await bot.approve_gpt_handler(query)
             cloud.assert_not_awaited()
