@@ -2,6 +2,7 @@
 
 from html import escape
 import re
+from urllib.parse import urlsplit
 
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.default import Default
@@ -55,11 +56,12 @@ def detail(text):
 _TIMECODE = r"\d{2,}:\d{2}:\d{2}"
 _SEGMENT = re.compile(rf"^- \*\*({_TIMECODE})(?:[.,]\d+)?[–—-]({_TIMECODE})(?:[.,]\d+)?\*\*\s+(.*)$")
 _INLINE = re.compile(r"\*\*([^*\n]+)\*\*|(?<!\w)_([^_\n]+)_(?!\w)")
+_LINK = re.compile(r"\[((?:\\.|[^\]\\\n])+)\]\((https?://[^\s<>()]+)\)")
 
 
-def reading(title, subtitle, content, *, note=""):
+def reading(title, subtitle, content, *, note="", links=False):
     """Render the small Markdown subset produced by the meeting pipeline."""
-    def inline(value):
+    def emphasis(value):
         parts, start = [], 0
         for match in _INLINE.finditer(value):
             parts.append(escape(value[start:match.start()]))
@@ -67,6 +69,25 @@ def reading(title, subtitle, content, *, note=""):
             parts.append(f"<{tag}>{escape(match[1] or match[2])}</{tag}>")
             start = match.end()
         return "".join(parts) + escape(value[start:])
+
+    def inline(value):
+        if not links:
+            return emphasis(value)
+        parts, start = [], 0
+        for match in _LINK.finditer(value):
+            url = match[2]
+            try:
+                parsed = urlsplit(url)
+                valid = bool(parsed.hostname and not parsed.username and not parsed.password)
+            except ValueError:
+                valid = False
+            if not valid:
+                continue
+            label = re.sub(r"\\([\\\[\]<>*_])", r"\1", match[1])
+            parts.extend((emphasis(value[start:match.start()]),
+                          f'<a href="{escape(url, quote=True)}">{escape(label)}</a>'))
+            start = match.end()
+        return "".join(parts) + emphasis(value[start:])
 
     blocks = [heading(title), paragraph(subtitle)]
     pending = []

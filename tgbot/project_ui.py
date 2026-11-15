@@ -1,6 +1,7 @@
 """Project summary destination selection, complete preview and explicit publication."""
 import json
 import logging
+import re
 import time
 
 from aiogram import F, Router
@@ -13,6 +14,7 @@ import material_ui as ui
 import nextcloud_objects as nc
 import project_recordings
 import project_summary as summary
+import rich_ui
 import wiki_sources
 import workflow_store as store
 
@@ -131,8 +133,17 @@ async def preview(message, user, token, page):
     if nav:
         rows.append(nav)
     rows += [[ui.button("Подтвердить сводку", "o:confirm:"+token)], [ui.button("Отменить", "o:cancel:"+token)]]
-    await message.answer(f"Предпросмотр {page+1}/{len(pages)}\n\n"+pages[page],
-                         reply_markup=ui.markup(rows), parse_mode=None)
+    await send_project_page(message, "Предпросмотр сводки", pages, page, rows)
+
+
+async def send_project_page(message, title, pages, page, rows):
+    subtitle = f"Страница {page + 1} из {len(pages)}" if len(pages) > 1 else ""
+    content = pages[page]
+    plain = re.sub(r"(?m)^#{1,6}\s+", "", content)
+    plain = re.sub(r"\[([^\]\n]+)\]\((https?://[^\s()]+)\)", r"\1 — \2", plain)
+    text = "\n\n".join(part for part in (title, subtitle, plain) if part)
+    await rich_ui.send(message, text, ui.markup(rows),
+                       html=rich_ui.reading(title, subtitle, content, links=True))
 
 
 @router.message(Command("project"))
@@ -196,8 +207,7 @@ async def callback(query):
             if page+1 < len(pages):
                 rows.append([ui.button("Дальше →", f"ps:source:{parts[2]}:{page+1}")])
             rows.append([ui.button("К проекту", f"ps:board:{parts[2]}")])
-            await query.message.answer(f"Состояние {page+1}/{len(pages)}\n\n"+pages[page],
-                                       reply_markup=ui.markup(rows), parse_mode=None)
+            await send_project_page(query.message, "Состояние проекта", pages, page, rows)
         elif parts[1] in {"refresh", "check"}:
             bid = int(parts[2])
             saved = summary.mapping(bid)
