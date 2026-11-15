@@ -1,6 +1,7 @@
 """Shared formatting for Telegram screens with a plain-text fallback."""
 
 from html import escape
+import re
 
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
@@ -46,6 +47,67 @@ def detail(text):
             if line:
                 blocks.append(paragraph(line))
     flush_fields()
+    return "".join(blocks)
+
+
+_TIMECODE = r"\d{2,}:\d{2}:\d{2}"
+_SEGMENT = re.compile(rf"^- \*\*({_TIMECODE})(?:[.,]\d+)?[–—-]({_TIMECODE})(?:[.,]\d+)?\*\*\s+(.*)$")
+_INLINE = re.compile(r"\*\*([^*\n]+)\*\*|(?<!\w)_([^_\n]+)_(?!\w)")
+
+
+def reading(title, subtitle, content, *, note=""):
+    """Render the small Markdown subset produced by the meeting pipeline."""
+    def inline(value):
+        parts, start = [], 0
+        for match in _INLINE.finditer(value):
+            parts.append(escape(value[start:match.start()]))
+            tag = "b" if match[1] else "i"
+            parts.append(f"<{tag}>{escape(match[1] or match[2])}</{tag}>")
+            start = match.end()
+        return "".join(parts) + escape(value[start:])
+
+    blocks = [heading(title), paragraph(subtitle)]
+    pending = []
+    kind = None
+
+    def flush():
+        if kind == "timeline":
+            blocks.append(table(pending, ("Таймкод", "Текст")))
+        elif kind == "list":
+            blocks.append("<ul>" + "".join(f"<li>{inline(value)}</li>" for value in pending) + "</ul>")
+        elif kind == "quote":
+            blocks.append("<blockquote>" + "<br>".join(inline(value) for value in pending) + "</blockquote>")
+        elif kind == "paragraph":
+            blocks.append("<p>" + "<br>".join(inline(value) for value in pending) + "</p>")
+        pending.clear()
+
+    for line in content.splitlines():
+        clean = line.strip()
+        match = re.fullmatch(r"(#{1,6})\s+(.+)", clean)
+        if not clean or clean == "---" or match:
+            flush()
+            kind = None
+            if match:
+                blocks.append(heading(match[2], 3 if len(match[1]) < 3 else 4))
+            continue
+        segment = _SEGMENT.fullmatch(clean)
+        if segment:
+            current, value = "timeline", (f"{segment[1]}–{segment[2]}", segment[3])
+        elif clean.startswith(("- Основание: ", "- Цитата: ")):
+            current, value = "quote", clean[2:]
+        elif clean.startswith(("- ", "* ")):
+            current, value = "list", clean[2:]
+        elif clean.startswith("> "):
+            current, value = "quote", clean[2:]
+        else:
+            current, value = "paragraph", clean
+        if current != kind:
+            flush()
+            kind = current
+        pending.append(value)
+    flush()
+    if note:
+        blocks.append(paragraph(note))
     return "".join(blocks)
 
 

@@ -857,8 +857,10 @@ async def article_body_callback(query: CallbackQuery) -> None:
         row.append(_button('Далее', f'r:body:{item["id"]}:{index + 1}'))
     rows = [row] if row else []
     rows.append([_button('К статье', f'r:item:{item["id"]}')])
-    await query.message.answer(f'Статья · страница {index + 1} из {len(chunks)}\n\n{chunks[index]}',
-                               reply_markup=_markup(rows), parse_mode=None)
+    title = str(item['payload'].get('title') or 'Статья Wiki')
+    subtitle = f'Страница {index + 1} из {len(chunks)}'
+    await present(query, f'{title}\n{subtitle}\n\n{chunks[index]}', _markup(rows),
+                  html=rich_ui.reading(title, subtitle, chunks[index]))
 
 
 @router.callback_query(F.data.startswith("r:edit:"))

@@ -5,23 +5,26 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from datetime import datetime, timezone
 
 from aiogram import F
 
 import material_checks as checks
 import material_ui as ui
+import rich_ui
 import workflow_store as store
+from display_dates import moment
 from local_check import check_copy
 from moderation import ModerationResult
 
 
 def preview(job, page=0):
-    chunks = ui.pages(job["candidate"])
+    chunks = ui.pages(ui.visible_document(job["candidate"]))
     page = min(max(page, 0), len(chunks) - 1)
-    text = (f'Текст для повторной проверки · {page + 1}/{len(chunks)}\n\n'
-            + chunks[page] + '\n\nПроверка выполнится на сервере. Исходная расшифровка сохранится. '
+    title = 'Текст для повторной проверки'
+    subtitle = f'Страница {page + 1} из {len(chunks)}'
+    note = ('Проверка выполнится на сервере. Исходная расшифровка сохранится. '
             'Для подготовки протокола потребуется отдельное согласие после успешной проверки.')
+    text = f'{title}\n{subtitle}\n\n{chunks[page]}\n\n{note}'
     nav = []
     if page:
         nav.append(ui.button('Назад', f'v:view:{job["id"]}:{page - 1}'))
@@ -31,7 +34,7 @@ def preview(job, page=0):
     if job["state"] == "preview":
         rows.append([ui.button('Проверить эту версию', f'v:run:{job["id"]}')])
     rows.append([ui.button('К материалу', f'v:cancel:{job["material_id"]}')])
-    return text, ui.markup(rows)
+    return text, ui.markup(rows), rich_ui.reading(title, subtitle, chunks[page], note=note)
 
 
 async def receive_text(message, receipt):
@@ -39,8 +42,8 @@ async def receive_text(message, receipt):
     user = message.from_user.id
     previous = checks.by_receipt(receipt, user)
     if previous:
-        text, keyboard = preview(previous)
-        await message.answer(text, reply_markup=keyboard, parse_mode=None)
+        text, keyboard, html = preview(previous)
+        await rich_ui.send(message, text, keyboard, html=html)
         return True
     request = checks.input_request(user)
     if not request:
@@ -56,8 +59,8 @@ async def receive_text(message, receipt):
         return True
     if running_in_cabinet.get():
         checks.clear_input(user)
-    text, keyboard = preview(job)
-    await message.answer(text, reply_markup=keyboard, parse_mode=None)
+    text, keyboard, html = preview(job)
+    await rich_ui.send(message, text, keyboard, html=html)
     return True
 
 
@@ -82,18 +85,26 @@ def register(router, runner):
             offset = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
             saved = checks.history(ident, user, offset)
             rows = []
+            versions = []
             states = {'preview': 'Предпросмотр', 'queued': 'В очереди', 'running': 'Проверяется',
                       'done': 'Проверено', 'failed': 'Нужно проверить'}
             for item in saved[:8]:
-                date = datetime.fromtimestamp(item['created_at'], timezone.utc).strftime('%d.%m %H:%M UTC')
-                rows.append([ui.button(f'{date} · {states.get(item["state"], "Сохранено")}', f'v:saved:{item["id"]}:0')])
+                date = moment(item['created_at'])
+                state = states.get(item["state"], "Сохранено")
+                versions.append((date, state))
+                rows.append([ui.button(f'{date} · {state}', f'v:saved:{item["id"]}:0')])
             if offset:
                 rows.append([ui.button('Назад', f'v:history:{ident}:{max(0, offset - 8)}')])
             if len(saved) > 8:
                 rows.append([ui.button('Далее', f'v:history:{ident}:{offset + 8}')])
             rows.append([ui.button('К материалу', f'v:cancel:{ident}')])
             await query.answer()
-            await ui.present(query, 'Сохранённые версии проверки. Исходная расшифровка хранится отдельно.', ui.markup(rows))
+            title = 'Версии проверки'
+            text = title + ('\n\n' + '\n'.join(f'{date} · {state}' for date, state in versions)
+                            if versions else '\n\nСохранённых версий пока нет.')
+            html = (rich_ui.heading(title) + rich_ui.table(versions, ('Дата', 'Статус'))
+                    if versions else rich_ui.screen(text))
+            await ui.present(query, text, ui.markup(rows), html=html)
             return
         if action == 'edit':
             if not checks.begin_input(ident, user):
@@ -126,7 +137,7 @@ def register(router, runner):
             await query.answer('Версия недоступна. Откройте материал заново.', show_alert=True)
             return
         if action == 'saved':
-            chunks = ui.pages(job['result_text'] or job['candidate'])
+            chunks = ui.pages(ui.visible_document(job['result_text'] or job['candidate']))
             page = min(int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0, len(chunks) - 1)
             rows = []
             nav = []
@@ -140,8 +151,10 @@ def register(router, runner):
                 rows.append([ui.button('Повторно проверить эту копию', f'v:reuse:{ident}')])
             rows.append([ui.button('К версиям', f'v:history:{job["material_id"]}:0')])
             await query.answer()
-            await ui.present(query, f'Сохранённая версия · {page + 1}/{len(chunks)}\n\n' + chunks[page],
-                             ui.markup(rows))
+            title = 'Сохранённая версия'
+            subtitle = f'{moment(job["created_at"])} · Страница {page + 1} из {len(chunks)}'
+            await ui.present(query, f'{title}\n{subtitle}\n\n{chunks[page]}', ui.markup(rows),
+                             html=rich_ui.reading(title, subtitle, chunks[page]))
             return
         if action == 'reuse':
             job = checks.prepare(job['material_id'], user, checks.body_of_copy(job['result_text'] or job['candidate']))
@@ -159,8 +172,8 @@ def register(router, runner):
         elif action in {'clean', 'view'}:
             page = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
             await query.answer()
-            text, keyboard = preview(job, page)
-            await ui.present(query, text, keyboard)
+            text, keyboard, html = preview(job, page)
+            await ui.present(query, text, keyboard, html=html)
         else:
             await query.answer('Откройте материал заново.')
 

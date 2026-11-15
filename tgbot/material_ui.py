@@ -700,7 +700,13 @@ async def navigation_callback(query: CallbackQuery) -> None:
             row.append(button('Далее',f'm:view:{item["id"]}:{variant}:{index+1}'))
         rows = [row] if row else []
         rows.append([button('К итогам',f'm:open:{item["id"]}')])
-        await present(query,f'{source_label(item)} · {moment(item["created_at"])}\nСтраница {index+1} из {len(chunks)}\n\n{chunks[index]}',markup(rows),
+        title = {'raw': 'Расшифровка', 'checked': 'Очищенный текст', 'protocol': 'Протокол встречи'}[variant]
+        subtitle = f'{source_label(item)} · {moment(item["created_at"])}'
+        page_label = f'Страница {index+1} из {len(chunks)}'
+        if len(chunks) > 1:
+            subtitle += f'\n{page_label}'
+        await present(query, f'{title}\n{subtitle}\n\n{chunks[index]}', markup(rows),
+                      html=rich_ui.reading(title, subtitle, chunks[index]),
                       preserve_progress=action == 'raw' and item['status'] in {'queued', 'transcribing', 'checking', 'saving'})
     elif action == 'files':
         from media_jobs import telegram_original
