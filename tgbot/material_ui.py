@@ -57,7 +57,10 @@ STATUS_LABELS = {'received':'Получено','queued':'В очереди','tra
 
 
 def authorized(user_id: int) -> bool:
-    return str(user_id) in {part.strip() for part in os.getenv('ALLOWED_TELEGRAM_USER_IDS','').split(',')}
+    if str(user_id) in {part.strip() for part in os.getenv('ALLOWED_TELEGRAM_USER_IDS','').split(',')}:
+        return True
+    import identity
+    return user_id in identity.managed_telegram_ids()
 
 
 def cabinet_keyboard(material_id=None):

@@ -50,6 +50,7 @@ def initialize():
                 state TEXT NOT NULL DEFAULT 'pending',created_at INTEGER NOT NULL,
                 next_poll INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS telegram_managed_access (telegram_id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS identity_revisions (
                 telegram_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL
             );
@@ -249,6 +250,14 @@ def service_scope():
 
 def actor_id():
     return _actor.get()
+
+
+def managed_telegram_ids():
+    with store._connect() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='telegram_managed_access'").fetchone():
+            return set()
+        return {row[0] for row in db.execute("""SELECT a.telegram_id FROM telegram_managed_access a
+            JOIN identities i USING(telegram_id) WHERE i.status='active'""")}
 
 
 def binding(user):
@@ -498,6 +507,7 @@ def unlink(user, revision):
             return False
         release(db, user, row["server"], archive_uid(row["uid"], user, row["shared"]))
         next_revision(db, user, revision)
+        db.execute("DELETE FROM telegram_managed_access WHERE telegram_id=?", (user,))
         db.execute("DELETE FROM identities WHERE telegram_id=?", (user,))
         db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
                       WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))

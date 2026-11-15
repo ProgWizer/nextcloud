@@ -121,11 +121,15 @@ async def issue_login_link(message, user, *, cabinet=False):
             [ui.button("Проверить вход", "a:check:" + flow["id"])]]))
 
 
+def private_login(message, user):
+    return message.chat.type == "private" and message.chat.id == user
+
+
 @router.message(Command("start"))
 async def start_login(message):
     from aiogram.dispatcher.event.bases import SkipHandler
 
-    if not message.from_user or not allowed(message, message.from_user.id):
+    if not message.from_user or not private_login(message, message.from_user.id):
         raise SkipHandler
     saved = identity.binding(message.from_user.id)
     if saved and saved["status"] == "active":
@@ -136,7 +140,7 @@ async def start_login(message):
 
 @router.message(Command("login"))
 async def login_command(message):
-    if message.from_user and allowed(message, message.from_user.id):
+    if message.from_user and private_login(message, message.from_user.id):
         await admin_login.prompt(message)
 
 
@@ -148,7 +152,7 @@ async def admin_command(message):
 
 @router.message(F.reply_to_message.text == admin_login.PROMPT)
 async def login_reply(message):
-    if (message.from_user and allowed(message, message.from_user.id)
+    if (message.from_user and private_login(message, message.from_user.id)
             and admin_login.is_login_reply(message, message.bot.id)):
         await admin_login.submit(message, message.from_user.id, (message.text or "").strip())
 
@@ -173,7 +177,8 @@ async def account_command(message):
 async def callback(query):
     cabinet = running_in_cabinet.get()
     user = query.from_user.id
-    if not allowed(query.message, user):
+    onboarding = query.data == "a:request" and query.message and private_login(query.message, user)
+    if not onboarding and not allowed(query.message, user):
         await query.answer("Откройте личный чат с ботом.", show_alert=True)
         return
     await query.answer()

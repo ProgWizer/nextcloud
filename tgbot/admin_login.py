@@ -45,13 +45,13 @@ async def prompt(message):
 
 
 async def provision(uid, login, key, *, alias=None, telegram_id=None, shared=False):
-    if alias and (not re.fullmatch(r"[\w.@+-]{1,128}", alias) or (alias == uid and not shared) or not telegram_id or not ui.authorized(telegram_id)):
+    if alias and (not re.fullmatch(r"[\w.@+-]{1,128}", alias) or (alias == uid and not shared) or (telegram_id is not None and not ui.authorized(telegram_id))):
         raise ValueError("Укажите отдельный псевдоним и Telegram ID из списка доступа.")
     server = identity.server_url()
     confirmed, _ = await identity.verify_account(identity.Credentials(server, "", login, key))
     if confirmed != uid:
         raise ValueError("Ключ принадлежит другой учётной записи.")
-    if shared and not alias:
+    if shared and (not alias or not telegram_id):
         raise ValueError("Для общего доступа укажите логин заявки и Telegram ID.")
     lookup = identity.archive_uid(alias, telegram_id, True) if shared else alias or uid
     value = {"login": login, "password": key}
@@ -77,9 +77,15 @@ async def exists(uid, user=None):
         key = prepared_key(db, server, uid, user)
     if key:
         value = identity.unseal(0, f"login:{server}:{key['uid']}", key["secret"])
+        if value.get("managed_uid") and value.get("telegram_id") in (None, user):
+            return True
+        if not ui.authorized(user):
+            return False
         confirmed, _ = await identity.verify_account(
             identity.Credentials(server, "", value["login"], value["password"]))
         return confirmed == value.get("managed_uid", uid)
+    if not ui.authorized(user):
+        return False
     query = urlencode({"search": uid, "itemType": "file", "shareType": 0, "format": "json"})
     with identity.service_scope():
         result = await nc._json("GET", "/ocs/v2.php/apps/files_sharing/api/v1/sharees?" + query)
@@ -158,13 +164,14 @@ async def decide(message, token, accept):
         raise ValueError("Заявка уже рассмотрена или срок истёк.")
     user, uid = row["telegram_id"], row["uid"]
     if accept:
-        if not ui.authorized(user):
-            raise ValueError("Сотрудник больше не в списке доступа бота.")
         if not key:
             raise ValueError("Сначала загрузите личный ключ приложения на сервер. Заявка сохранена.")
         value = identity.unseal(0, f"login:{server}:{key['uid']}", key["secret"])
-        if value.get("managed_uid") and value.get("telegram_id") != user:
+        if value.get("managed_uid") and value.get("telegram_id") not in (None, user):
             raise ValueError("Telegram заявки не совпадает с настройкой учётной записи.")
+        invite = bool(value.get("managed_uid") and value.get("telegram_id") is None)
+        if not invite and not ui.authorized(user):
+            raise ValueError("Сотрудник больше не в списке доступа бота.")
         confirmed, name = await identity.verify_account(
             identity.Credentials(server, "", value["login"], value["password"]))
         if confirmed != value.get("managed_uid", uid):
@@ -176,12 +183,14 @@ async def decide(message, token, accept):
         if not changed:
             raise ValueError("Заявка уже рассмотрена или срок истёк.")
         if accept:
-            if not ui.authorized(user) or not db.execute(
+            if (not invite and not ui.authorized(user)) or not db.execute(
                 "SELECT secret FROM nextcloud_login_keys WHERE server=? AND uid=? AND secret=?",
                 (server, key["uid"], key["secret"]),
             ).fetchone():
                 raise ValueError("Доступ изменился. Проверьте настройки и повторите подтверждение.")
             identity._save_binding(db, user, confirmed, name, value | {"server": server})
+            if invite:
+                db.execute("INSERT OR IGNORE INTO telegram_managed_access VALUES(?)", (user,))
             if not value.get("managed_uid"):
                 db.execute("DELETE FROM nextcloud_login_keys WHERE server=? AND uid=?", (server, uid))
             db.execute("""UPDATE identity_flows SET state='cancelled', poll_secret=NULL, credential_secret=NULL

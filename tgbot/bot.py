@@ -78,7 +78,7 @@ def allowed_user_ids() -> set[int]:
                 ids.add(int(value))
             except ValueError:
                 logging.warning("Ignoring invalid Telegram user ID in configuration")
-    return ids
+    return ids | identity.managed_telegram_ids()
 
 
 def is_allowed(message: Message) -> bool:

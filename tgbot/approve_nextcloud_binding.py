@@ -59,9 +59,9 @@ def main():
     parser.add_argument("expected_uid", nargs="?")
     parser.add_argument("login", nargs="?")
     args = parser.parse_args()
-    if bool(args.alias) != bool(args.for_telegram) or (args.alias and not args.provision):
+    if (args.for_telegram and not args.alias) or (args.alias and not args.provision):
         parser.error("--alias и --for-telegram используются вместе с --provision.")
-    if args.shared and not args.alias:
+    if args.shared and not args.for_telegram:
         parser.error("--shared требует --alias и --for-telegram.")
     if args.list:
         with store._connect() as db:
