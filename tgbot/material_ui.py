@@ -249,8 +249,10 @@ def source_label(item):
 
 
 def visible_document(text):
+    from display_dates import transcript_dates
+
     text = re.sub(r'(?m)^- Модель: `GigaAM v3 E2E RNNT`, ONNX CPU `int8`\r?\n', '', text)
-    return re.sub(r'\n---\nМодель: `[^\n]+`\nТокены API: [^\n]*\n?\Z', '\n', text)
+    return transcript_dates(re.sub(r'\n---\nМодель: `[^\n]+`\nТокены API: [^\n]*\n?\Z', '\n', text))
 
 
 def material_text(item: dict) -> str:

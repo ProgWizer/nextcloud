@@ -102,6 +102,14 @@ async def _ensure(key, role, name, values, create, check):
 
 
 def _replacement(text, previous, desired, heading):
+    # Remove the stock Collectives introduction only when the full template is intact.
+    text = re.sub(
+        r"\A# Welcome [^\n]+\n\nAdd pages with the [^\n]+\n\n"
+        r"Press `✏️ Edit` to change this text and make yourself at home! Multiple people can edit together\. "
+        r"Find out more in the \[documentation\]\(https://docs\.nextcloud\.com/server/latest/user_manual/en/collectives/index\.html\)"
+        r" or ask \[the community\]\(https://help\.nextcloud\.com/tag/collectives-app\)\.?\n*",
+        "", text, count=1,
+    )
     if previous is not None:
         if text.count(previous) != 1:
             raise ValueError("Управляемая часть Wiki была изменена вручную.")
@@ -196,6 +204,44 @@ def _save_shared_section(server, uid, board_id, collective_id, page_id, title):
             ON CONFLICT(server,service_uid,board_id) DO UPDATE SET
             collective_id=excluded.collective_id,page_id=excluded.page_id,title=excluded.title""",
             (server, uid, int(board_id), int(collective_id), int(page_id), str(title)))
+
+
+async def article_destination(item):
+    """Use only a confirmed project and its current, writable project Wiki."""
+    import identity
+    from meeting_storage import project_details_for
+    from object_actions import published_resource
+
+    actor = identity.credentials()
+    server = actor.base.rstrip("/")
+    with store._connect() as db:
+        material = db.execute("SELECT id FROM materials WHERE user_id=? AND draft_id=?",
+                              (item["user_id"], item["draft_id"])).fetchone()
+    project = project_details_for(material["id"]) if material else None
+    board_id = project["board_id"] if project and project["server"] == server else 0
+    if not board_id:
+        boards = {published_resource(task)["board_id"] for task in store.list_items(item["draft_id"], item["user_id"])
+                  if task["kind"] == "task" and task["status"] == "done" and not task.get("deleted_at")}
+        if len(boards) != 1:
+            return {}
+        board_id = boards.pop()
+    with identity.service_scope():
+        service = identity.credentials()
+    if service.base.rstrip("/") != server:
+        return {}
+    mapping = _shared_section(server, service.uid, board_id)
+    if not mapping or board_id not in _boards(await nc.list_boards(include_readonly=True)):
+        return {}
+    collective = next((entry for entry in await nc.list_collectives()
+                       if int(entry["id"]) == mapping["collective_id"]), None)
+    if not collective:
+        return {}
+    with identity.service_scope():
+        participants = {str(person["uid"]) for person in await nc.list_board_users(board_id) if person.get("uid")}
+        members = {str(person["userId"]) for person in await _circle_members(collective) if person.get("userId")}
+    if actor.uid not in participants or members != participants | {service.uid}:
+        return {}
+    return {"collective_id": int(collective["id"]), "collective_name": collective["name"]}
 
 
 async def _circle_members(collective):

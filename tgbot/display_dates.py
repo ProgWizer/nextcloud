@@ -1,6 +1,7 @@
 """Russian presentation of source dates. Storage and API values remain ISO."""
 from datetime import date, datetime
 import os
+import re
 from zoneinfo import ZoneInfo
 
 
@@ -27,6 +28,12 @@ def instant(value):
         return moment(parsed.timestamp())
     except (ValueError, TypeError, OverflowError, OSError):
         return "время не распознано"
+
+
+def transcript_dates(text):
+    return re.sub(r"(?m)^(- Дата обработки: )"
+                  r"(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})? *(?:Z|[+-]\d{2}:?\d{2}))$",
+                  lambda match: match[1] + instant(match[2]), text)
 
 
 def due(value):

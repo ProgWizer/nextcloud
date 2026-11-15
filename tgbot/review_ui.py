@@ -411,6 +411,24 @@ def _fill_event_default(item, user_id):
 async def _prepare_item(item, user_id):
     if item['kind'] == 'event':
         return _fill_event_default(item, user_id)
+    if item['kind'] == 'wiki' and item['status'] == 'pending':
+        payload = item['payload']
+        if payload.get('collective_id') and not payload.get('automatic_collective'):
+            return item
+        from project_wiki import article_destination
+        from identity import IdentityError
+
+        try:
+            destination = await article_destination(item)
+        except (ValueError, nc.NextcloudError, IdentityError):
+            destination = {}
+        changes = {"collective_id": destination.get("collective_id"),
+                   "collective_name": destination.get("collective_name"),
+                   "automatic_collective": bool(destination)}
+        if any(payload.get(key) != value for key, value in changes.items()):
+            if store.change_payload(item['id'], user_id, changes, expected_payload=payload):
+                return store.get_item(item['id'], user_id) or item
+        return item
     return await _resolve_assignee(item, user_id)
 
 
@@ -1439,7 +1457,7 @@ async def collective_callback(query: CallbackQuery) -> None:
         collectives = await nc.list_collectives()
         selected = next(c for c in collectives if int(c["id"]) == int(collective_id))
         store.change_payload(item_id, query.from_user.id, {
-            "collective_id": int(selected["id"]), "collective_name": selected["name"],
+            "collective_id": int(selected["id"]), "collective_name": selected["name"], "automatic_collective": False,
         })
         changed = store.get_item(item_id, query.from_user.id)
         await query.message.answer(_item_text(changed), reply_markup=_item_buttons(changed))

@@ -1003,18 +1003,18 @@ async def create_collective_page(item: dict) -> str:
     source_links = await resolve_source_links(item)
     if not source_links:
         raise SourceLinksUnavailable("Не найдены ссылки на исходную запись и расшифровку")
-    from protocol_links import initial_section
+    from material_ui import visible_document
+    from project_recordings import save_block
+    from protocol_links import initial_section, tracking_key
     links_section = await initial_section(item)
     full_body = (
         f"## Протокол встречи\n\n{body}\n\n"
         "## Полная расшифровка после проверки\n\n"
-        "Текст ниже взят из отдельной проверенной копии. Найденные чувствительные фрагменты заменены маркерами.\n\n"
-        f"{approved_text}\n\n## Источники\n\n"
+        f"{visible_document(approved_text)}\n\n## Источники\n\n"
         + "\n".join(
             f"- [{label}]({url})" for label, url in (link.split(": ", 1) for link in source_links)
         )
         + "\n\n" + links_section
-        + "\nСоздано с помощью ИИ после подтверждения пользователем.\n"
     )
     pages_result = await _json("GET", f"{COLLECTIVES_PATH}/collectives/{collective_id}/pages")
     pages = pages_result.get("pages", []) if isinstance(pages_result, dict) else []
@@ -1041,6 +1041,7 @@ async def create_collective_page(item: dict) -> str:
                        data=markdown.encode("utf-8"),
                        extra_headers={"Content-Type": "text/markdown; charset=utf-8"},
                        expected=(200, 201, 204))
+        save_block(tracking_key(page_id), links_section.rstrip("\n"))
     except Exception as exc:
         raise PartialPublishError("Страница создана, но её текст не записан. Проверьте её вручную.", link) from exc
     return link
