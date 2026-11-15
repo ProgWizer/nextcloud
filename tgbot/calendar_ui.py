@@ -10,6 +10,7 @@ from aiogram.filters import Command
 import calendar_read as calendars
 import material_ui as ui
 import nextcloud_objects as nc
+import rich_ui
 import workflow_store as store
 
 router = Router(name="calendar")
@@ -63,11 +64,11 @@ async def show(message, user, mode="agenda", page=0):
         if event["all_day"] and (b - timedelta(seconds=1)).date() != a.date():
             period += f" до {(b-timedelta(seconds=1)):%d.%m}"
         title = str(event["title"] or "Встреча")[:180]
-        entries.append((max(a, start), f'{period} · {title}' + (" (не занимает время)" if not event["busy"] else "")))
+        entries.append((max(a, start), period, title + (" · не занимает время" if not event["busy"] else "")))
     if mode == "free":
         try:
             slots = calendars.free_intervals(result)
-            entries.extend((a, f"{a:%H:%M}–{b:%H:%M} · свободно") for a, b in slots)
+            entries.extend((a, f"{a:%H:%M}–{b:%H:%M}", "Свободно") for a, b in slots)
             if not slots:
                 lines.append("Подходящих свободных интервалов нет.")
         except ValueError as exc:
@@ -79,14 +80,26 @@ async def show(message, user, mode="agenda", page=0):
     entries.sort(key=lambda entry: entry[0])
     pages = max(1, (len(entries)+11)//12)
     page = min(max(0, page), pages-1)
+    html = [rich_ui.heading(lines[0]), *(rich_ui.paragraph(line) for line in lines[1:])]
+    table_rows = []
     previous_day = None
-    for stamp, entry in entries[page*12:(page+1)*12]:
+    for stamp, hours, entry in entries[page*12:(page+1)*12]:
         if stamp.date() != previous_day:
-            lines.extend(["", f"{WEEKDAYS[stamp.weekday()]}, {stamp:%d.%m}"])
+            if table_rows:
+                html.append(rich_ui.table(table_rows, ("Время", "Встречи и интервалы" if mode == "free" else "Встреча")))
+                table_rows.clear()
+            day_label = f"{WEEKDAYS[stamp.weekday()]}, {stamp:%d.%m}"
+            lines.extend(["", day_label])
+            html.append(rich_ui.heading(day_label, 3))
             previous_day = stamp.date()
-        lines.append(entry)
+        lines.append(f"{hours} · {entry}")
+        table_rows.append((hours, entry))
+    if table_rows:
+        html.append(rich_ui.table(table_rows, ("Время", "Встречи и интервалы" if mode == "free" else "Встреча")))
     if pages > 1:
-        lines.append(f"\nСтраница {page+1} из {pages}.")
+        label = f"Страница {page+1} из {pages}."
+        lines.append("\n" + label)
+        html.append(rich_ui.paragraph(label))
     rows = []
     nav = []
     if page:
@@ -99,7 +112,7 @@ async def show(message, user, mode="agenda", page=0):
              [ui.button("Календари", "cal:sources:0"), ui.button("Настройки", "cal:settings")],
              [ui.button(TODAY, "cal:today"), ui.button(FREE, "cal:free")],
              [ui.button(ui.HOME, "m:home")]]
-    await message.answer("\n".join(lines), reply_markup=ui.markup(rows), parse_mode=None)
+    await rich_ui.send(message, "\n".join(lines), ui.markup(rows), html="".join(html))
 
 
 async def entry(message, user, mode, args=""):

@@ -16,6 +16,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, Inline
                            InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo)
 
 from cabinet_config import cabinet_paused, cabinet_url
+import rich_ui
 import workflow_store as store
 from display_dates import moment
 
@@ -89,11 +90,9 @@ def markup(rows: list) -> InlineKeyboardMarkup:
 
 
 def home_text() -> str:
-    return ('Что хотите сделать?\n\n'
-            'Чтобы получить расшифровку, прикрепите аудио или видео прямо здесь.\n'
-            'Чтобы записать встречу, пришлите ссылку на Телемост.\n\n'
-            'Готовые записи ищите в «Моих материалах».\n'
-            'Для задач, календаря, Wiki и отчётов нажмите «Главное меню».')
+    return ('Транскрибатор\n\n'
+            'Прикрепите аудио или видео для расшифровки. Чтобы записать созвон, пришлите ссылку на Телемост.\n\n'
+            'Готовые записи, расшифровки и протоколы находятся в «Моих материалах».')
 
 
 HELP_COMMANDS = {
@@ -138,22 +137,13 @@ def guide_text() -> str:
 
 
 async def show_help_commands(query):
-    from html import escape
-    from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
-    from aiogram.types import InputRichMessage
-
-    sections = ["<h2>Команды бота</h2>"]
+    sections = [rich_ui.heading("Команды бота")]
     for title, rows in HELP_COMMANDS.items():
-        cells = "".join(f"<tr><td>/{escape(command)}</td><td>{escape(meaning)}</td></tr>"
-                        for command, meaning in rows)
-        sections.append(f"<h3>{escape(title)}</h3><table><tr><th>Команда</th><th>Что делает</th></tr>{cells}</table>")
+        sections.extend((rich_ui.heading(title, 3),
+                         rich_ui.table([(f"/{command}", meaning) for command, meaning in rows],
+                                       ("Команда", "Что делает"))))
     keyboard = markup([[button("Назад к помощи", "m:help")]])
-    try:
-        await query.bot.send_rich_message(chat_id=query.message.chat.id,
-                                          rich_message=InputRichMessage(html="".join(sections)),
-                                          reply_markup=keyboard)
-    except (TelegramBadRequest, TelegramNotFound):
-        await present(query, reference_text(), keyboard)
+    await present(query, reference_text(), keyboard, html="".join(sections))
 
 def help_keyboard() -> InlineKeyboardMarkup:
     return markup([[button('Как пользоваться', 'm:section:guide'), button('Команды', 'm:section:commands')],
@@ -171,11 +161,7 @@ def section(name):
     if name == 'guide':
         return guide_text(), markup([[button('Команды', 'm:section:commands')], [button('Назад к помощи', 'm:help')]])
     sections = {
-        'more': ('Главное меню\n\n'
-                 'Задачи — создать поручение, открыть доски или проверить результат.\n'
-                 'Календарь — запланировать встречу и найти свободное время.\n'
-                 'Проекты и отчёты — состояние проекта, записи встреч, Wiki и отчёты.\n'
-                 'Подключения — личный Nextcloud и источники записей.', [
+        'more': ('Главное меню', [
             [(TASKS, 'm:section:tasks'), ('Календарь', 'm:section:calendar')],
             [('Проекты и отчёты', 'm:section:projects')],
             [('Подключения', 'm:section:connections'), ('Помощь', 'm:help')],
@@ -429,11 +415,16 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
     return markup(rows)
 
 
-async def present(query: CallbackQuery, text: str, keyboard, *, preserve_progress: bool = False) -> None:
+async def present(query: CallbackQuery, text: str, keyboard, *, preserve_progress: bool = False, html=None) -> None:
     if not query.message:
         return
     if preserve_progress:
-        await query.message.answer(text, reply_markup=keyboard, parse_mode=None)
+        if html:
+            await rich_ui.send(query.message, text, keyboard, html=html)
+        else:
+            await query.message.answer(text, reply_markup=keyboard, parse_mode=None)
+        return
+    if html and await rich_ui.edit(query.message, keyboard, html):
         return
     try:
         await query.message.edit_text(text,reply_markup=keyboard,parse_mode=None)
@@ -445,13 +436,15 @@ async def present(query: CallbackQuery, text: str, keyboard, *, preserve_progres
 async def send_material(message: Message, material_id: str, user_id: int) -> None:
     item = store.get_material(material_id,user_id)
     if item:
-        await message.answer(result_text(item),reply_markup=material_buttons(item),parse_mode=None)
+        text = result_text(item)
+        await rich_ui.send(message, text, material_buttons(item), html=rich_ui.detail(text))
 
 
 async def history(message: Message, user_id: int, offset: int = 0, query=None, *, transcripts=False) -> None:
     entries = store.recent_materials(user_id,offset,9,meetings_only=transcripts)
     rows = []
     summaries = []
+    table_rows = []
     tz = ZoneInfo(os.getenv('MEETING_TIMEZONE','Europe/Moscow'))
     for number, item in enumerate(entries[:8], start=offset+1):
         stamp = datetime.fromtimestamp(item['created_at'],tz).strftime('%d.%m.%Y %H:%M')
@@ -459,6 +452,7 @@ async def history(message: Message, user_id: int, offset: int = 0, query=None, *
         name = source_label(item)
         pending = item['pending_count']
         marker = f'К проверке: {pending}' if pending else state
+        table_rows.append((f"{number}. {name[:60]}", stamp, marker))
         summaries.append(f"{number}. {name[:60]} · {stamp}\n{state}" +
                          (f" ({marker})" if pending else ''))
         label = f"{number}. ({marker}) {name} · {stamp}"
@@ -484,10 +478,13 @@ async def history(message: Message, user_id: int, offset: int = 0, query=None, *
             rows.append([button('Прерванные действия','m:received')])
         text = ('Мои материалы\n\n' + '\n\n'.join(summaries) + '\n\nВыберите результат:'
                 if entries else 'Материалов пока нет. Создайте карточку или отправьте запись встречи.')
+    title = 'Мои расшифровки' if transcripts else 'Мои материалы'
+    html = (rich_ui.heading(title) + rich_ui.table(table_rows, ('Материал', 'Дата · МСК' if tz.key == 'Europe/Moscow' else 'Дата', 'Статус'))
+            if table_rows else rich_ui.heading(title) + rich_ui.paragraph(text))
     if query:
-        await present(query,text,markup(rows))
+        await present(query, text, markup(rows), html=html)
     else:
-        await message.answer(text,reply_markup=markup(rows),parse_mode=None)
+        await rich_ui.send(message, text, markup(rows), html=html)
 
 
 @router.message(Command('materials'))
@@ -570,7 +567,8 @@ async def navigation_callback(query: CallbackQuery) -> None:
         if parts[2:] == ['commands']:
             await show_help_commands(query)
             return
-        await present(query, *section(parts[2] if len(parts) == 3 else 'more'))
+        text, keyboard = section(parts[2] if len(parts) == 3 else 'more')
+        await present(query, text, keyboard, html=rich_ui.screen(text))
         return
     if action == 'input' and len(parts) == 3 and parts[2] in {'card', 'event'}:
         await query.answer()
@@ -629,7 +627,8 @@ async def navigation_callback(query: CallbackQuery) -> None:
     if action in {'help', 'diagnostics', 'cancel'}:
         await query.answer()
         if action == 'help':
-            await present(query, help_text(), help_keyboard())
+            await present(query, 'Помощь\n\n' + help_text(), help_keyboard(),
+                          html=rich_ui.heading('Помощь') + rich_ui.paragraph(help_text()))
         else:
             owner_message = query.message.model_copy(update={'from_user': query.from_user})
             await (diagnostics_handler if action == 'diagnostics' else cancel_handler)(owner_message)
@@ -637,7 +636,7 @@ async def navigation_callback(query: CallbackQuery) -> None:
     if action == 'home':
         reset_input(user_id)
         await query.answer()
-        await query.message.answer(home_text(),reply_markup=menu_keyboard())
+        await rich_ui.send(query.message, home_text(), menu_keyboard())
         return
     if action == 'repair':
         await query.answer()
@@ -671,10 +670,12 @@ async def navigation_callback(query: CallbackQuery) -> None:
         return
     await query.answer()
     if action == 'open':
-        await present(query,result_text(item),material_buttons(item),
+        text = result_text(item)
+        await present(query,text,material_buttons(item), html=rich_ui.detail(text),
                       preserve_progress=item['status'] in {'queued','transcribing','checking','saving'})
     elif action == 'details' and item['kind'] == 'meeting':
-        await present(query, material_text(item), material_buttons(item, details=True))
+        text = material_text(item)
+        await present(query, text, material_buttons(item, details=True), html=rich_ui.detail(text))
     elif action in {'raw', 'view'}:
         if action == 'view' and (len(parts) != 5 or parts[3] not in {'raw','checked','protocol'}):
             return

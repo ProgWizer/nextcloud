@@ -9,6 +9,7 @@ from aiogram.types import BufferedInputFile
 
 import history_ui
 import material_ui as ui
+import rich_ui
 import project_history as history
 import project_reports as reports
 import conference_attendance as attendance
@@ -66,7 +67,7 @@ async def choose_person(message, user, page=0):
     text = "Выберите аккаунт сотрудника из доступных участников, назначений и авторов событий за период."
     if warnings:
         text += "\nСписок неполный: "+" ".join(warnings)
-    await message.answer(text, reply_markup=ui.markup(rows), parse_mode=None)
+    await rich_ui.send(message, text, ui.markup(rows), html=rich_ui.detail(text))
 
 
 async def show(message, user, page=0):
@@ -91,7 +92,7 @@ async def show(message, user, page=0):
         rows.append([ui.button("Другой сотрудник", "rep:people:0")])
     rows += [[ui.button("Скачать Excel", "rep:export:xlsx"), ui.button("Скачать Word", "rep:export:docx")],
              [ui.button("Обновить", f"rep:list:{page}"), ui.button(ui.HOME, "m:home")]]
-    await message.answer(f"Страница {page+1}/{len(pages)}\n\n"+pages[page], reply_markup=ui.markup(rows), parse_mode=None)
+    await rich_ui.send(message, f"Страница {page+1}/{len(pages)}\n\n"+pages[page], ui.markup(rows))
 
 
 @router.message(Command("report", "employee"))

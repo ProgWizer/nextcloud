@@ -7,6 +7,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+import rich_ui
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -96,7 +97,7 @@ def register(router, backend):
                     await message.answer("Эта встреча недоступна.")
                 return
         ui.reset_input(message.from_user.id)
-        await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
+        await rich_ui.send(message, ui.home_text(), ui.menu_keyboard())
 
     @router.message(Command("cabinet"))
     async def cabinet_handler(message: Message):
@@ -112,7 +113,8 @@ def register(router, backend):
 
     @router.message(Command('help'))
     async def help_handler(message: Message):
-        await message.answer(ui.help_text(),reply_markup=ui.help_keyboard() if backend.is_allowed(message) else None)
+        await rich_ui.send(message, "Помощь\n\n" + ui.help_text(),
+                           ui.help_keyboard() if backend.is_allowed(message) else None)
 
     @router.message(Command('status'))
     async def status_handler(message: Message):
@@ -184,9 +186,9 @@ def register(router, backend):
                                      reply_markup=ui.markup([[ui.button('В главное меню', 'm:home')]]))
         elif message.text in {ui.MAIN_MENU, ui.MORE, ui.TASKS}:
             text, keyboard = ui.section('tasks' if message.text == ui.TASKS else 'more')
-            await message.answer(text, reply_markup=keyboard)
+            await rich_ui.send(message, text, keyboard)
         elif message.text == ui.HELP:
-            await message.answer(ui.help_text(),reply_markup=ui.help_keyboard())
+            await rich_ui.send(message, "Помощь\n\n" + ui.help_text(), ui.help_keyboard())
         elif message.text == ui.CARD:
             await ui.begin_input(message, user, 'card')
         elif message.text == ui.MEETING:
@@ -200,7 +202,7 @@ def register(router, backend):
             from wiki_ui import begin
             await begin(message, user)
         else:
-            await message.answer(ui.home_text(),reply_markup=ui.menu_keyboard())
+            await rich_ui.send(message, ui.home_text(), ui.menu_keyboard())
 
     async def check_material(material_id, user_id, raw_text, source_name):
         store.update_material(material_id,user_id,status='checking',raw_text=raw_text)

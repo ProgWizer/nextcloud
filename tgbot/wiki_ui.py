@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton
 
 import material_ui as ui
+import rich_ui
 import nextcloud_objects as nc
 import wiki_answers
 import workflow_store as store
@@ -111,7 +112,9 @@ async def respond(message, user, question):
             lines += ["", "Поиск неполный: "+" ".join(result["warnings"])[:400]]
         if result["status"] == "not_found" and result["excluded"]:
             lines.append("Проекты, архивные и заменённые инструкции исключены из действующих источников.")
-        await message.answer("\n".join(lines), reply_markup=buttons(result["sources"]), parse_mode=None)
+        text = "\n".join(lines)
+        html = rich_ui.heading("Ответ Wiki") + rich_ui.paragraph(text)
+        await rich_ui.send(message, text, buttons(result["sources"]), html=html)
     except ValueError as exc:
         await message.answer(str(exc), reply_markup=buttons())
     except Exception as exc:

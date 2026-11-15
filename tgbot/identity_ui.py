@@ -10,6 +10,7 @@ from aiogram.types import InlineKeyboardButton, LinkPreviewOptions
 import admin_login
 import identity
 import material_ui as ui
+import rich_ui
 import workflow_store as store
 from miniapp_tools import running_in_cabinet
 
@@ -42,7 +43,7 @@ async def show(message, user):
                 ORDER BY created_at DESC LIMIT 1""", (user, int(time.time()) - 1200)).fetchone()
         if pending:
             markup.inline_keyboard.insert(0, [ui.button("Продолжить вход", "a:check:" + pending["id"])])
-    await message.answer(text, reply_markup=markup, parse_mode=None)
+    await rich_ui.send(message, text, markup, html=rich_ui.detail(text))
 
 
 class IdentityMiddleware(BaseMiddleware):

@@ -17,6 +17,7 @@ from aiogram.types import CallbackQuery, ForceReply, InlineKeyboardButton, Inlin
 import nextcloud_objects as nc
 import workflow_store as store
 from material_ui import MATERIALS, HOME, button, markup, present
+import rich_ui
 
 
 router = Router(name="review")
@@ -485,10 +486,11 @@ async def send_review_intro(message: Message, draft_id: str, user_id: int,
              if item['status'] != 'rejected' and not item.get('deleted_at')]
     if len(items) == 1:
         items[0] = await _prepare_item(items[0], user_id)
-        await message.answer(_item_text(items[0]),reply_markup=_item_buttons(items[0]),parse_mode=None)
+        text = _item_text(items[0])
+        await rich_ui.send(message, text, _item_buttons(items[0]), html=rich_ui.detail(text))
         return
     text, keyboard = _review_list(items, draft_id)
-    await message.answer(text, reply_markup=keyboard, parse_mode=None)
+    await rich_ui.send(message, text, keyboard)
 
 
 def _review_list(items, draft_id, offset=0):
@@ -529,9 +531,10 @@ async def _show(query: CallbackQuery, item_id: str) -> None:
     item = await _prepare_item(item, query.from_user.id)
     if item['status'] == 'rejected' or item.get('deleted_at'):
         text, keyboard = _review_list(store.list_items(item['draft_id'], query.from_user.id), item['draft_id'])
-        await present(query, text, keyboard)
+        await present(query, text, keyboard, html=rich_ui.screen(text))
         return
-    await present(query, _item_text(item), _item_buttons(item))
+    text = _item_text(item)
+    await present(query, text, _item_buttons(item), html=rich_ui.detail(text))
 
 
 @router.message(Command("drafts"))
@@ -578,10 +581,7 @@ async def _show_deck_boards(message: Message, page: int) -> None:
         if navigation:
             rows.append(navigation)
         rows.append([button(MATERIALS, 'm:history:0'), button(HOME, 'm:home')])
-        await message.answer(
-            f"Выберите доску Deck для просмотра и редактирования карточек. Страница {page + 1} из {total_pages}.",
-            reply_markup=_markup(rows),
-        )
+        await rich_ui.send(message, f"Доски Deck\n\nВыберите доску. Страница {page + 1} из {total_pages}.", _markup(rows))
     except Exception:
         logging.exception("Could not list Deck boards")
         await message.answer("Не удалось получить доски Deck. Проверьте подключение к Nextcloud.")
@@ -623,10 +623,10 @@ async def _show_deck_board(message: Message, board_id: int, page: int = 0) -> No
     if navigation:
         rows.append(navigation)
     rows.append([_button("↩ Назад к доскам", "d:back")])
-    await message.answer(
+    await rich_ui.send(message,
         f"Доска «{str(board.get('title') or '')}»: {len(cards)} карточек. "
         f"Страница {page + 1} из {total_pages}. Выберите карточку для просмотра и правки.",
-        reply_markup=_markup(rows),
+        _markup(rows),
     )
 
 
@@ -827,7 +827,7 @@ async def list_callback(query: CallbackQuery) -> None:
     draft_id = parts[2]
     offset = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
     text, keyboard = _review_list(store.list_items(draft_id, query.from_user.id), draft_id, offset)
-    await present(query, text, keyboard)
+    await present(query, text, keyboard, html=rich_ui.screen(text))
 
 
 @router.callback_query(F.data.startswith("r:item:"))

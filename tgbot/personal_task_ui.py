@@ -9,6 +9,7 @@ from aiogram.types import InlineKeyboardButton
 
 import identity
 import material_ui as ui
+import rich_ui
 import nextcloud_objects as nc
 import object_actions
 import personal_tasks as tasks
@@ -62,7 +63,7 @@ async def show(message, user, page=0):
         text += "\n\nСписок неполный:\n" + "\n".join(warnings[:5])
     if value["role"] == "check":
         text += "\n\nВ ожидание проверки задача попадает после передачи результата исполнителем. Достаточно одного подтверждения."
-    await message.answer(text, reply_markup=ui.markup(buttons), parse_mode=None)
+    await rich_ui.send(message, text, ui.markup(buttons), html=rich_ui.detail(text))
 
 
 async def entry(message, user, role, today=False):
