@@ -84,7 +84,7 @@ async def shared_with(folder: str, uid: str) -> bool:
 def _inbox_belongs_to(parent, uid):
     with identity.service_scope():
         server = identity.credentials().base
-    return parent.split("/")[-2] == meeting_storage.inbox_owner_key(server, uid)
+    return meeting_storage.owns_inbox_name(server, uid, parent.split("/")[-2])
 
 
 async def revoke_managed(server: str, board_id: int) -> None:

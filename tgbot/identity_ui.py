@@ -268,7 +268,7 @@ async def callback(query):
 
 
 async def preview(message, flow):
-    await message.answer(f'Найден аккаунт: {flow["display_name"]} ({flow["uid"]})\n'
+    await message.answer(f'Найден аккаунт: {flow["display_name"]}\n'
                          f'Сервер: {flow["server"]}\n\nСвязать его с вашим Telegram?',
                          reply_markup=ui.markup([[ui.button("Подтвердить аккаунт", "a:confirm:" + flow["id"])],
                                                 [ui.button("Начать заново", "a:start")]]), parse_mode=None)

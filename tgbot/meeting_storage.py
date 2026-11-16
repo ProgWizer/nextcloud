@@ -34,7 +34,7 @@ def artifact_folder(folder, name):
 
 def inbox_share_folder(folder):
     parent, sep, _ = folder.rpartition("/Встречи/")
-    return parent if sep and re.search(r"/Входящие/[0-9a-f]{24}/Входящие$", parent) else folder
+    return parent if sep and re.search(r"/Входящие/[^/]+/Входящие$", parent) else folder
 
 
 def inbox_owner_key(server, uid):
@@ -49,6 +49,9 @@ def initialize() -> None:
             PRIMARY KEY(server,board_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS meeting_storage_names (
             material_id TEXT PRIMARY KEY, folder_name TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS meeting_inbox_owners (
+            server TEXT NOT NULL, uid TEXT NOT NULL, folder_name TEXT NOT NULL,
+            PRIMARY KEY(server,uid))""")
 
 
 def _safe_component(value: str) -> str:
@@ -58,6 +61,113 @@ def _safe_component(value: str) -> str:
     while len(name.encode("utf-8")) > 180:
         name = name[:-1].rstrip(" .")
     return name or "Без названия"
+
+
+def inbox_owner_name(actor):
+    initialize()
+    server = actor["server"].rstrip("/")
+    uid = actor["uid"]
+    base = _safe_component(actor["display_name"] or uid)
+    if re.fullmatch(r"[0-9a-f]{24}", base, flags=re.IGNORECASE):
+        base = "Личные материалы"
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT server, uid, folder_name FROM meeting_inbox_owners").fetchall()
+        for row in rows:
+            if (row["server"], row["uid"]) == (server, uid):
+                return row["folder_name"]
+        used = {row["folder_name"].casefold() for row in rows}
+        name = base
+        number = 2
+        while name.casefold() in used:
+            name = f"{base} ({number})"
+            number += 1
+        db.execute("INSERT INTO meeting_inbox_owners VALUES(?,?,?)", (server, uid, name))
+        return name
+
+
+def owns_inbox_name(server, uid, name):
+    if name == inbox_owner_key(server, uid):
+        return True
+    initialize()
+    with store._connect() as db:
+        return bool(db.execute(
+            "SELECT 1 FROM meeting_inbox_owners WHERE server=? AND uid=? AND folder_name=?",
+            (server.rstrip("/"), uid, name),
+        ).fetchone())
+
+
+async def rename_owner_inbox(actor, *, apply=False):
+    """Rename a verified owner's inbox in place, preserving Nextcloud file IDs and shares."""
+    import identity
+    import nextcloud_objects as nc
+    from project_file_access import _shares
+
+    require_service_account()
+    root = os.getenv("MEETING_STORAGE_ROOT", "Встречи проектов").strip(" /\\")
+    source = f"{root}/Входящие/{inbox_owner_key(actor['server'], actor['uid'])}"
+    destination = f"{root}/Входящие/{inbox_owner_name(actor)}"
+    with identity.service_scope():
+        credential = identity.credentials()
+        if credential.base.rstrip("/") != actor["server"].rstrip("/"):
+            raise ValueError("Nextcloud server changed")
+        base = f"/remote.php/dav/files/{quote(credential.uid, safe='')}/"
+        source_path = base + nc._safe_path(source)
+        destination_path = base + nc._safe_path(destination)
+        old_status, _ = await nc._request("PROPFIND", source_path, extra_headers={"Depth": "0"},
+                                          expected=(207, 404))
+        new_status, _ = await nc._request("PROPFIND", destination_path, extra_headers={"Depth": "0"},
+                                          expected=(207, 404))
+        if old_status == new_status == 207:
+            raise ValueError("Both inbox folders exist")
+        if old_status == new_status == 404 or not apply:
+            return source, destination
+        verified_path = source if old_status == 207 else destination
+        if actor["uid"] not in await _shares(f"{verified_path}/Входящие"):
+            raise ValueError("Inbox owner share could not be verified")
+        if old_status == 207:
+            await nc._request("MOVE", source_path, extra_headers={
+                "Destination": credential.base.rstrip("/") + destination_path, "Overwrite": "F",
+            }, expected=(201,))
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        for table, column in (("materials", "storage_folder"), ("meeting_protocol_files", "folder")):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                db.execute(f"UPDATE {table} SET {column}=? || substr({column}, ?) WHERE instr({column}, ?)=1",
+                           (destination, len(source) + 1, source + "/"))
+    return source, destination
+
+
+async def migrate_named_inboxes(*, apply=False):
+    """Find legacy inboxes using shares whose recipient matches the old path hash."""
+    import identity
+    import nextcloud_objects as nc
+    from project_file_access import _SHARES
+
+    require_service_account()
+    root = os.getenv("MEETING_STORAGE_ROOT", "Встречи проектов").strip(" /\\")
+    pattern = re.compile(rf"/{re.escape(root)}/Входящие/([0-9a-f]{{24}})/Входящие/?")
+    with identity.service_scope():
+        server = identity.credentials().base
+        shares = await nc._json("GET", _SHARES)
+    if not isinstance(shares, list):
+        raise ValueError("Nextcloud did not return a share list")
+    owners = {}
+    for share in shares:
+        uid = share.get("share_with")
+        match = pattern.fullmatch(share.get("path", ""))
+        if uid and match and int(share["share_type"]) == 0 and match[1] == inbox_owner_key(server, uid):
+            owners[uid] = share.get("share_with_displayname") or uid
+    initialize()
+    with store._connect() as db:
+        for row in db.execute("SELECT uid, folder_name FROM meeting_inbox_owners WHERE server=?",
+                              (server.rstrip("/"),)):
+            owners.setdefault(row["uid"], row["folder_name"])
+    result = []
+    for uid, name in sorted(owners.items()):
+        result.append(await rename_owner_inbox(
+            {"server": server, "uid": uid, "display_name": name}, apply=apply))
+    return result
 
 
 def _meeting_folder_base(material_id: str) -> str:
@@ -166,7 +276,7 @@ def folder(material_id: str, board_id: int = 0, project_name: str | None = None)
         from identity import binding
 
         actor = binding(int(owner["user_id"]))
-        group = (f"Входящие/{inbox_owner_key(actor['server'], actor['uid'])}/Входящие"
+        group = (f"Входящие/{inbox_owner_name(actor)}/Входящие"
                  if actor and actor['status'] == 'active' else "Входящие")
     return f"{root}/{group}/Встречи/{_meeting_folder_name(material_id)}"
 
@@ -281,7 +391,7 @@ def legacy_folder(material_id: str, board_id: int = 0) -> str:
         return ""
     parent = current.rsplit("/", 1)[0]
     if not board_id:
-        parent = re.sub(r"/Входящие/[0-9a-f]{24}/Входящие/Встречи$", "/Входящие/Встречи", parent)
+        parent = re.sub(r"/Входящие/[^/]+/Входящие/Встречи$", "/Входящие/Встречи", parent)
     return parent + "/" + material_id
 
 
