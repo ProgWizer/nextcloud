@@ -308,9 +308,9 @@ class MediaRunner:
                     if status.message_id or status.original:
                         progress_text = result if final['cloud_saved'] else ui.material_text(final)
                         await status.edit_text(progress_text, parse_mode=None)
-                    action = (ui.button('Читать расшифровку', f'm:view:{ident}:checked:0') if ready else
-                              ui.button('Открыть результат', f'm:open:{ident}'))
-                    await message.answer(f'{result}.\n{ui.source_label(final)} · {ui.moment(final["created_at"])}', reply_markup=ui.markup([[action]]),
+                    keyboard = (ui.material_buttons(final) if ready else
+                                ui.markup([[ui.button('Открыть результат', f'm:open:{ident}')]]))
+                    await message.answer(f'{result}.\n{ui.source_label(final)} · {ui.moment(final["created_at"])}', reply_markup=keyboard,
                                          parse_mode=None)
                 else:
                     await status.edit_text(ui.material_text(final),reply_markup=ui.material_buttons(final),parse_mode=None)

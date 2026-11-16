@@ -407,6 +407,8 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
             actions.append(shortcuts[f'r:list:{item["draft_id"]}'])
         if f'm:view:{ident}:protocol:0' in shortcuts:
             actions.append(button('Читать протокол', f'm:view:{ident}:protocol:0'))
+        if can_prepare_protocol(item):
+            actions.append(shortcuts[f'gpt2:{ident}:{store.generation_version(item)}'])
         if actions:
             result.append(actions)
         result.append([button('Другие действия', f'm:details:{ident}'), button('К расшифровкам', 'm:transcripts:0')])

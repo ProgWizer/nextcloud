@@ -216,6 +216,8 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f'gpt2:{ident}:{store.generation_version(item)}', callbacks)
             self.assertNotIn(f'm:consent:{ident}', callbacks)
             self.assertNotIn(f'm:protocol:{ident}', callbacks)
+            self.assertIn(f'gpt2:{ident}:{store.generation_version(item)}',
+                          {button.callback_data for row in ui.material_buttons(item).inline_keyboard for button in row})
             self.message.edit_text = AsyncMock()
             query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
                                     data=f'm:protocol:{ident}', answer=AsyncMock())
