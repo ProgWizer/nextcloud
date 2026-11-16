@@ -87,7 +87,8 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["events"], [])
         text = reports.render(result)
         self.assertIn("Роль сотрудника: контролирующий", text)
-        self.assertIn("исполнитель: Имя (second)", text)
+        self.assertIn("исполнитель: Имя;", text)
+        self.assertNotIn("Имя (second)", text)
         self.assertIn("Нет подключённого подтверждённого источника", text)
         self.assertEqual(result["attendance"], [])
 
@@ -216,7 +217,7 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertIn("Отчёт проектного офиса", session.calls[-1].text)
         self.assertLessEqual(len(session.calls[-1].text), 4096)
         await send(text="/employee first 2026-10-01 2026-10-20")
-        self.assertIn("Отчёт по сотруднику first", session.calls[-1].text)
+        self.assertIn("Отчёт по сотруднику Одинаковое имя", session.calls[-1].text)
         await send(button="rep:office:0")
         self.assertIn("Отчёт проектного офиса", session.calls[-1].text)
         await send(text="/direction 5 Разработка")
