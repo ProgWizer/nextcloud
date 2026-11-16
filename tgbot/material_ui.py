@@ -127,7 +127,7 @@ def guide_text() -> str:
             "Вход\nНаберите /login, введите логин Nextcloud и дождитесь подтверждения администратора.\n\n"
             "Запись и протокол\nПришлите аудио, видео или ссылку на Телемост. Откройте результат в «Моих материалах». "
             "Если бот просит проверить очищенный текст, проверьте его и подтвердите версию. Затем в «Других действиях» "
-            "можно подготовить протокол через OpenAI. Отправка проверенной копии требует согласия.\n\n"
+            "можно составить протокол через OpenAI. Кнопка отправляет проверенную копию в OpenAI.\n\n"
             "Задачи\nНаберите /task или пришлите голосовое поручение. Проверьте задачу, выберите доску и исполнителя. "
             "После выполнения укажите результат и передайте на проверку, если назначен контролирующий.\n\n"
             "Календарь\nВыберите «Создать событие» и напишите «Обсуждение поставок завтра в 14:00». "
@@ -271,13 +271,13 @@ def material_text(item: dict) -> str:
             text += '\n\nОткройте текст или скачайте нужный файл.'
             if item['status'] in {'checking', 'transcribing'}:
                 text += '\nПроверка ещё идёт. '
-                text += ('После её завершения появится кнопка «Подготовить протокол через OpenAI». '
+                text += ('После её завершения появится кнопка «Составить протокол через OpenAI». '
                          'Протокол поможет выделить задачи; их создание вы подтвердите отдельно.'
                          if item['kind'] == 'meeting' else 'После проверки покажу черновик карточки.')
                 text += '\nСохранение текстов в Nextcloud будет следующим шагом.'
             elif item['status'] == 'saving':
                 text += '\nСохраняю тексты в Nextcloud. '
-                text += ('Кнопка «Подготовить протокол через OpenAI» появится после завершения.'
+                text += ('Кнопка «Составить протокол через OpenAI» появится после завершения.'
                          if item['kind'] == 'meeting' else 'Затем покажу черновик карточки.')
             else:
                 confirmed = sum(bool(item.get(field)) for field in ('recording_name','transcript_name','checked_name'))
@@ -333,7 +333,7 @@ def material_text(item: dict) -> str:
         if len(item['checked_text']) > int(os.getenv('OPENAI_MAX_INPUT_CHARS','100000')):
             text += '\n\nТекст превышает лимит подготовки протокола. Отправьте встречу частями.'
         else:
-            text += '\n\nСледующий шаг: «Подготовить протокол через OpenAI». Затем проверьте предложенные задачи и подтвердите нужные.'
+            text += '\n\nСледующий шаг: «Составить протокол через OpenAI». Затем проверьте предложенные задачи и подтвердите нужные.'
     if item.get('draft_id'):
         text += f'\nПредложений к проверке: {item.get("pending_count", 0)}.'
     return text
@@ -384,7 +384,7 @@ def material_buttons(item: dict, *, details=False) -> InlineKeyboardMarkup:
     if item['protocol_text']:
         rows.append([button('Протокол',f'm:view:{ident}:protocol:0')])
     if not item['protocol_text'] and can_prepare_protocol(item):
-        rows.append([button('Подготовить протокол через OpenAI', f'm:consent:{ident}')])
+        rows.append([button('Составить протокол через OpenAI', f'gpt2:{ident}:{store.generation_version(item)}')])
     if item['raw_text'] or item['recording_name']:
         rows.append([button('Скачать файлы',f'm:files:{ident}')])
     if item['kind'] not in {'text_card', 'text_event'}:
@@ -758,10 +758,4 @@ async def navigation_callback(query: CallbackQuery) -> None:
         if not can_prepare_protocol(item):
             await present(query,material_text(item),material_buttons(item))
             return
-        await present(query,'Подготовить протокол?\n\nПроверенная копия будет отправлена во внешний сервис OpenAI. '
-                      'Исходная запись не отправляется. Локальная проверка может пропустить чувствительные данные. '
-                      'Отключение хранения ответа не исключает журналы безопасности сервиса.\n\n'
-                      'Объекты Nextcloud будут создаваться только после отдельного подтверждения.',
-                      markup([[button('Посмотреть копию',f'm:view:{item["id"]}:checked:0')],
-                              [button('Согласен, подготовить',f'gpt2:{item["id"]}:{store.generation_version(item)}')],
-                              [button('Назад',f'm:open:{item["id"]}')]]))
+        await present(query,material_text(item),material_buttons(item, details=True))

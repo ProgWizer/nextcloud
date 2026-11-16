@@ -204,7 +204,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             await bot.approve_gpt_handler(query)
         cloud.assert_not_awaited()
         self.assertEqual(store.get_material(ident, 101)['generation_state'], 'ready')
-        self.assertIn('Подготовить протокол через OpenAI', query.answer.await_args.args[0])
+        self.assertIn('Составить протокол через OpenAI', query.answer.await_args.args[0])
 
     async def test_paused_cabinet_and_old_local_button_offer_only_openai(self):
         ident = store.create_material(101, 'Test meeting', 'meeting')
@@ -213,7 +213,8 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture', 'MINIAPP_PAUSED': 'true'}):
             buttons = ui.material_buttons(item, details=True).inline_keyboard
             callbacks = {button.callback_data for row in buttons for button in row}
-            self.assertIn(f'm:consent:{ident}', callbacks)
+            self.assertIn(f'gpt2:{ident}:{store.generation_version(item)}', callbacks)
+            self.assertNotIn(f'm:consent:{ident}', callbacks)
             self.assertNotIn(f'm:protocol:{ident}', callbacks)
             self.message.edit_text = AsyncMock()
             query = SimpleNamespace(from_user=SimpleNamespace(id=101), message=self.message,
@@ -288,7 +289,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ,{'OPENAI_API_KEY':'fixture','OPENAI_EGRESS_PROXY_FILE':'/private/proxy.json'}), \
              patch('bot.create_meeting_draft',new=AsyncMock(side_effect=UnsupportedOpenAIRegion)) as cloud:
-            self.assertIn('Подготовить протокол через OpenAI',
+            self.assertIn('Составить протокол через OpenAI',
                           [button.text for row in ui.material_buttons(material, details=True).inline_keyboard for button in row])
             await bot.approve_gpt_handler(query)
             cloud.assert_not_awaited()

@@ -432,7 +432,7 @@ def register(router, backend):
             return
         material = store.get_material(parts[1],query.from_user.id)
         if parts[0] == 'gpt' and material and material['kind'] == 'meeting':
-            await query.answer('Откройте встречу → «Другие действия» → «Подготовить протокол через OpenAI».', show_alert=True)
+            await query.answer('Откройте встречу → «Другие действия» → «Составить протокол через OpenAI».', show_alert=True)
             return
         if not material or not ui.can_prepare_protocol(material):
             await query.answer('Протокол сейчас недоступен.', show_alert=True)
@@ -446,7 +446,7 @@ def register(router, backend):
         if not claimed:
             await query.answer('Подтверждение устарело или запрос уже выполнялся. Откройте итог встречи.',show_alert=True)
             return
-        await query.answer('Согласие принято.')
+        await query.answer('Готовлю протокол.')
         progress = await query.message.answer('Готовлю протокол…')
         try:
             async with stage_status(progress,'Готовлю протокол. Карточки и страницы ещё не создаются…'):
