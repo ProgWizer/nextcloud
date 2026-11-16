@@ -38,6 +38,21 @@ class CheckFixture:
         return checks.claim_next({101})
 
 class CheckStoreTests(CheckFixture, unittest.TestCase):
+    def test_automatic_recheck_runs_once_for_a_changed_copy(self):
+        with store._connect() as db:
+            self.assertTrue(checks.enqueue_cleaned_after_transcription(db, self.ident, 101, 0))
+        job = checks.claim_next({101})
+        self.assertIn('[СКРЫТО:', job['candidate'])
+        self.assertEqual(store.get_material(self.ident, 101)['raw_text'], self.original)
+        checks.finish(job, self.cleaned, ModerationResult('review', (), 'policy'), checked_name='new.md')
+        with store._connect() as db:
+            self.assertFalse(checks.enqueue_cleaned_after_transcription(db, self.ident, 101, 0))
+
+    def test_automatic_recheck_skips_an_unchanged_copy(self):
+        store.update_material(self.ident, 101, checked_text=self.original)
+        with store._connect() as db:
+            self.assertFalse(checks.enqueue_cleaned_after_transcription(db, self.ident, 101, 0))
+
     def test_owner_immutable_candidate_and_one_time_queue_claim(self):
         self.assertIsNone(checks.prepare(self.ident, 202))
         job = self.pending()
