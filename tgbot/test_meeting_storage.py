@@ -41,6 +41,16 @@ class MeetingStorageTests(unittest.TestCase):
             db.execute('UPDATE materials SET recording_name=? WHERE id=?', ('old.webm', material_id))
         self.assertEqual(meeting_storage.reserve(material_id, 7), '')
 
+    def test_inbox_display_names_keep_distinct_owners(self):
+        server = "https://nc.example"
+        alice = {"server": server, "uid": "alice", "display_name": "Олеся"}
+        bob = alice | {"uid": "bob"}
+        self.assertEqual(meeting_storage.inbox_owner_name(alice), "Олеся")
+        self.assertEqual(meeting_storage.inbox_owner_name(bob), "Олеся (2)")
+        self.assertTrue(meeting_storage.owns_inbox_name(server, "alice", "Олеся"))
+        self.assertFalse(meeting_storage.owns_inbox_name(server, "bob", "Олеся"))
+        self.assertEqual(meeting_storage.inbox_owner_name(alice | {"display_name": "Новое имя"}), "Олеся")
+
     def test_book_destination_requires_explicit_mapping(self):
         material_id = store.create_material(7, 'test.webm', 'meeting')
         bookstack_staging.stage(material_id, 'https://nextcloud.example', 12)

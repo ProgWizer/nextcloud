@@ -217,6 +217,11 @@ async def build(first, last, *, board=None, employee=None, direction=None):
             "attendance_status": observed['status']}
 
 
+def person_name(report, uid, unknown="Имя не указано"):
+    return next((person["name"] for person in report.get("people", [])
+                 if person["uid"] == uid and person["name"] != uid), unknown)
+
+
 def render(report, *, telegram=False):
     """Plain text pages and same-origin native source URLs for Telegram."""
     lines, links = [], {}
@@ -229,7 +234,7 @@ def render(report, *, telegram=False):
         return f'[{links[url][0]}]'
     def task_line(row):
         card, meta = row["card"], row["meta"] or {}
-        people = ", ".join(person["name"]+" ("+person["uid"]+")" for person in row["assignees"]) or "не назначен"
+        people = ", ".join(person["name"] for person in row["assignees"]) or "не назначен"
         role = ""
         if report["employee"]:
             uid = report["employee"]
@@ -249,7 +254,7 @@ def render(report, *, telegram=False):
         return (f'{title}\n'+role+
                 f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {dates.due(card.get("duedate"))}\n'
                 f'  Заявленный результат: {str(meta.get("result") or "не указан")[:800]}')
-    kind = "Отчёт по сотруднику "+report["employee"] if report["employee"] else "Отчёт проектного офиса"
+    kind = "Отчёт по сотруднику "+person_name(report, report["employee"]) if report["employee"] else "Отчёт проектного офиса"
     lines += [kind, f'Период: {dates.day(report["first"])} — {dates.day(report["last"])}',
               "Текущий срез: "+dates.moment(report["as_of"]),
               f'По прочитанным данным: результаты периода — {len(report["results"])}; текущие незавершённые — {len(report["open"])}; '
@@ -276,7 +281,7 @@ def render(report, *, telegram=False):
     for event in report["events"]:
         resource = event["resource"]
         lines += [("- " if telegram else "") + f'{dates.moment(event["occurred_at"])} · '
-                  f'{event["actor_uid"] or "автор не указан"} · '
+                  f'{person_name(report, event["actor_uid"], "Автор не указан")} · '
                   f'{source(resource["title"], resource["url"])} {activity_text.display(event)[:1000]}']
     if report["employee"]:
         lines += ["", ("## " if telegram else "") + "Подтверждённое участие во встречах", report["attendance_status"]]

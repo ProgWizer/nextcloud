@@ -58,7 +58,7 @@ async def choose_person(message, user, page=0):
     value = reports.view() or default("employee")
     members, warnings = await people(value)
     page = min(max(0, page), max(0, (len(members)-1)//15))
-    rows = [[ui.button(f'{person["name"]} ({person["uid"]})', "rep:person:"+reports.person_key(person["uid"]))]
+    rows = [[ui.button(person["name"], "rep:person:"+reports.person_key(person["uid"]))]
             for person in members[page*15:(page+1)*15]]
     if page:
         rows.append([ui.button("← Назад", f"rep:people:{page-1}")])
@@ -94,7 +94,7 @@ async def show(message, user, page=0):
     rows += [[ui.button("Скачать Excel", "rep:export:xlsx"), ui.button("Скачать Word", "rep:export:docx")],
              [ui.button("Обновить", f"rep:list:{page}"), ui.button(ui.HOME, "m:home")]]
     employee = result["employee"]
-    title = f"{EMPLOYEE} {employee}" if employee else OFFICE
+    title = f"{EMPLOYEE} {reports.person_name(result, employee)}" if employee else OFFICE
     period = f'{dates.day(result["first"])} — {dates.day(result["last"])}'
     label = f"Страница {page + 1} из {len(pages)}" if len(pages) > 1 else ""
     subtitle = "\n".join(part for part in (period, label) if part)

@@ -11,11 +11,11 @@ import task_control
 
 
 def title(report):
-    return "Отчёт по сотруднику " + report["employee"] if report["employee"] else "Отчёт проектного офиса"
+    return "Отчёт по сотруднику " + reports.person_name(report, report["employee"]) if report["employee"] else "Отчёт проектного офиса"
 
 
 def people(row):
-    return ", ".join(f'{p["name"]} ({p["uid"]})' for p in row["assignees"]) or "Не назначен"
+    return ", ".join(p["name"] for p in row["assignees"]) or "Не назначен"
 
 
 def local_date(value):
@@ -111,14 +111,15 @@ def xlsx(report):
             tasks.append([label, report["directions"].get(int(row["board"]["id"]), "Без направления"),
                           str(row["board"].get("title") or row["board"]["id"]), str(card.get("title") or "Без названия"),
                           task_control.LABELS[row["state"]], people(row),
-                          ", ".join(f'{p["name"]} ({p["uid"]})' for p in meta.get("controllers", [])) or "Не назначены",
+                          ", ".join(p["name"] for p in meta.get("controllers", [])) or "Не назначены",
                           local_date(card.get("duedate")),
                           datetime.fromtimestamp(ended, dates.zone()).replace(tzinfo=None) if ended is not None else "Не подтверждено",
                           meta.get("result") or "Не указан", row["url"]])
     task_sheet = table("Задачи", ["Раздел", "Направление", "Проект", "Задача", "Статус", "Исполнители", "Контролирующие",
                     "Срок", "Завершение", "Заявленный результат", "Источник"], tasks, [24, 24, 28, 55, 25, 28, 28, 23, 23, 65, 50])
     task_sheet.print_title_cols = "D:D"
-    events = [[datetime.fromtimestamp(e["occurred_at"], dates.zone()).replace(tzinfo=None), e["actor_uid"] or "Не указан",
+    events = [[datetime.fromtimestamp(e["occurred_at"], dates.zone()).replace(tzinfo=None),
+               reports.person_name(report, e["actor_uid"], "Автор не указан"),
                activity_text.display(e), e["resource"]["title"], e["resource"]["url"]] for e in report["events"]]
     table("История", ["Дата и время", "Автор", "Действие", "Объект", "Источник"], events, [23, 24, 100, 45, 50])
     if report["employee"]:
@@ -222,7 +223,7 @@ def docx(report):
                 meta, card = row["meta"] or {}, row["card"]
                 doc.add_heading(str(card.get("title") or "Без названия"), 3)
                 doc.add_paragraph(f'{task_control.LABELS[row["state"]]}\nИсполнители: {people(row)}\n'
-                                  f'Контролирующие: {", ".join(p["name"]+" ("+p["uid"]+")" for p in meta.get("controllers", [])) or "Не назначены"}\n'
+                                  f'Контролирующие: {", ".join(p["name"] for p in meta.get("controllers", [])) or "Не назначены"}\n'
                                   f'Срок: {dates.due(card.get("duedate"))}\n'
                                   f'Заявленный результат: {meta.get("result") or "Не указан"}')
                 ended = reports.completed_at(row)
@@ -233,7 +234,8 @@ def docx(report):
     if not report["events"]:
         doc.add_paragraph("В доступной части журнала событий нет.")
     for event in report["events"]:
-        doc.add_paragraph(dates.moment(event["occurred_at"])+" · "+(event["actor_uid"] or "Автор не указан"), "Heading 3")
+        doc.add_paragraph(dates.moment(event["occurred_at"])+" · "+
+                          reports.person_name(report, event["actor_uid"], "Автор не указан"), "Heading 3")
         doc.add_paragraph(activity_text.display(event))
         link(doc.add_paragraph(), event["resource"]["url"])
     if report["employee"]:
