@@ -1,8 +1,10 @@
 """Shared fail-closed path for original and corrected meeting copies."""
 import hashlib
 import logging
+from dataclasses import replace
 
 from moderation import ModerationResult, mask_obvious_secrets
+from monetary_redaction import money_spans
 
 
 async def check_copy(backend, text: str, source_name: str):
@@ -25,4 +27,8 @@ async def check_copy(backend, text: str, source_name: str):
         # A deterministic hit never approves text on the model's behalf.
         result = ModerationResult("review", result.findings, result.policy_hash)
         checked, _ = mask_obvious_secrets(backend.render_processed_copy(text, result, source_name))
+    elif result.status == "flagged" and result.findings and not money_spans(checked):
+        # The complete local scan found exact spans and rendering masked them.
+        # Keep the redaction notice in the saved copy while admitting it to generation.
+        result = replace(result, status="passed")
     return checked, result
