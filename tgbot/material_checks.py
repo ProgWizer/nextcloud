@@ -143,28 +143,6 @@ def prepare(ident, user, text=None, *, base_version=None, receipt=None):
     return get(token, user)
 
 
-def enqueue_cleaned_after_transcription(db, ident, user, chat_id):
-    """Queue one extra local check in the transaction completing transcription."""
-    item = db.execute("SELECT * FROM materials WHERE id=? AND user_id=?", (ident, user)).fetchone()
-    if not eligible(item):
-        return False
-    candidate = body_of_copy(item["checked_text"])
-    if (not candidate.strip() or len(candidate) > MAX_TEXT
-            or candidate.strip() == body_of_copy(item["raw_text"] or "").strip()):
-        return False
-    now = int(time.time())
-    inserted = db.execute("""INSERT INTO material_checks
-        (id,material_id,user_id,base_version,origin,candidate,state,chat_id,created_at,
-         receipt,previous_text,previous_policy_hash)
-        VALUES(?,?,?,?,'cleaned',?,'queued',?,?,?,?,?)
-        ON CONFLICT(receipt) DO NOTHING""",
-        (secrets.token_urlsafe(9), ident, user, store.material_version(item), candidate,
-         chat_id, now, f"auto-clean:{ident}", item["checked_text"], item["policy_hash"])).rowcount
-    if inserted:
-        db.execute("UPDATE materials SET status='review_queued',updated_at=? WHERE id=?", (now, ident))
-    return bool(inserted)
-
-
 def enqueue(token, user, chat_id):
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")

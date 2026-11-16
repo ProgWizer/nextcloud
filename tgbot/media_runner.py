@@ -280,7 +280,7 @@ class MediaRunner:
                     if spoken:
                         segments = [(s['text'].strip(), backend.timestamp(s['start'])) for s in spoken]
                         await self.save_local_card(ident, user, '', segments=segments)
-                recheck_queued = jobs.finish(job,checked_status)
+                jobs.finish(job,checked_status)
                 if material['kind']=='meeting':
                     try:
                         import meeting_storage
@@ -302,9 +302,7 @@ class MediaRunner:
                 final = store.get_material(ident,user)
                 if final['kind'] == 'meeting':
                     ready = checked_status == 'passed' and bool(final['checked_text'])
-                    result = ('Расшифровка готова' if ready else
-                              'Проверяю очищенную расшифровку' if recheck_queued else
-                              'Расшифровка требует проверки')
+                    result = 'Расшифровка готова' if ready else 'Расшифровка требует проверки'
                     if final['capture_partial']:
                         result += ' · неполная запись'
                     if status.message_id or status.original:

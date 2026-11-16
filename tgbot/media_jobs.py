@@ -161,10 +161,6 @@ def finish(job, status, *, failure_stage=None):
             raise RuntimeError('Local job claim lost')
         db.execute('UPDATE materials SET status=?,failure_stage=?,updated_at=? WHERE id=? AND user_id=?',
                    (status,failure_stage,int(time.time()),job['material_id'],job['user_id']))
-        if status in {'flagged', 'review'}:
-            from material_checks import enqueue_cleaned_after_transcription
-            return enqueue_cleaned_after_transcription(db, job['material_id'], job['user_id'], job['chat_id'])
-        return False
 
 
 def retry(material_id, user_id, *, cabinet=False):
