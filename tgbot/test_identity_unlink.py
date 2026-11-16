@@ -30,6 +30,24 @@ class UnlinkTests(unittest.IsolatedAsyncioTestCase):
     def release(self):
         return auth.unlink(101, auth.binding(101)["revision"])
 
+    async def test_approved_switch_keeps_old_materials_out_of_new_account(self):
+        from types import SimpleNamespace
+        import admin_login
+
+        material, _ = await self.material()
+        message = SimpleNamespace(chat=SimpleNamespace(id=101), answer=AsyncMock())
+        with patch.object(auth, "verify_account", new=AsyncMock(return_value=("team", "Team"))), \
+             patch("project_wiki.wake"):
+            await admin_login.provision("team", "team", "fixture", alias="team", shared=True)
+            with store._connect() as db:
+                db.execute("INSERT INTO nextcloud_login_requests(token,telegram_id,uid,created) VALUES(?,?,?,?)",
+                           ("team-switch", 101, "team", int(time.time())))
+            await admin_login.decide(message, "team-switch", True)
+        self.assertEqual(auth.binding(101)["uid"], "team")
+        self.assertIsNone(store.get_material(material, 101))
+        with store._connect() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM materials WHERE id=? AND user_id<0", (material,)).fetchone())
+
     async def test_shared_account_keeps_each_chat_history_separate(self):
         value = {"server": "https://cloud.example", "login": "shared", "password": "test",
                  "managed_uid": "shared", "shared": True}

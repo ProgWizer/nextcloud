@@ -458,14 +458,14 @@ async def confirm_flow(ident, user):
         return _save_binding(db, user, uid, name, value)
 
 
-def _save_binding(db, user, uid, name, value):
+def _save_binding(db, user, uid, name, value, *, allow_shared_upgrade=False):
     from identity_archive import restore
 
     old = db.execute("SELECT uid,server,revision,shared FROM identities WHERE telegram_id=?", (user,)).fetchone()
     if old and (old["uid"] != uid or old["server"] != value["server"]):
         raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
     shared = bool(value.get("shared"))
-    if old and bool(old["shared"]) != shared:
+    if old and bool(old["shared"]) != shared and not (allow_shared_upgrade and shared):
         raise IdentityError("Сначала отвяжите прежнее подключение.")
     if not shared and db.execute("SELECT 1 FROM identities WHERE server=? AND uid=? AND shared=1",
                                  (value["server"], uid)).fetchone():
@@ -477,7 +477,7 @@ def _save_binding(db, user, uid, name, value):
         db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision,shared)
                       VALUES(?,?,?,?,?,'active',?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET
                       display_name=excluded.display_name,secret=excluded.secret,status='active',
-                      revision=excluded.revision,updated_at=excluded.updated_at""",
+                      revision=excluded.revision,updated_at=excluded.updated_at,shared=excluded.shared""",
                    (user, value["server"], uid, name, encrypted, int(time.time()), revision, int(shared)))
     except sqlite3.IntegrityError as exc:
         raise IdentityError("Этот аккаунт уже связан с другим Telegram-пользователем.") from exc

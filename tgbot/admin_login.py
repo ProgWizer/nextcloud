@@ -51,12 +51,14 @@ async def provision(uid, login, key, *, alias=None, telegram_id=None, shared=Fal
     confirmed, _ = await identity.verify_account(identity.Credentials(server, "", login, key))
     if confirmed != uid:
         raise ValueError("Ключ принадлежит другой учётной записи.")
-    if shared and (not alias or not telegram_id):
-        raise ValueError("Для общего доступа укажите логин заявки и Telegram ID.")
-    lookup = identity.archive_uid(alias, telegram_id, True) if shared else alias or uid
+    if shared and not alias:
+        raise ValueError("Для общего доступа укажите логин заявки.")
+    lookup = identity.archive_uid(alias, telegram_id, True) if shared and telegram_id is not None else alias or uid
     value = {"login": login, "password": key}
     if alias:
         value.update(managed_uid=uid, telegram_id=telegram_id, shared=shared)
+        if shared and telegram_id is None:
+            value["allow_enrollment"] = False
     secret = identity.seal(0, f"login:{server}:{lookup}", value)
     with store._connect() as db:
         initialize(db)
@@ -77,7 +79,8 @@ async def exists(uid, user=None):
         key = prepared_key(db, server, uid, user)
     if key:
         value = identity.unseal(0, f"login:{server}:{key['uid']}", key["secret"])
-        if value.get("managed_uid") and value.get("telegram_id") in (None, user):
+        if (value.get("managed_uid") and value.get("telegram_id") in (None, user)
+                and (value.get("allow_enrollment", True) or ui.authorized(user))):
             return True
         if not ui.authorized(user):
             return False
@@ -124,11 +127,14 @@ async def submit(message, user, uid):
         db.execute("BEGIN IMMEDIATE")
         initialize(db)
         db.execute("DELETE FROM nextcloud_login_requests WHERE created<=?", (int(time.time()) - TTL,))
-        current = db.execute("SELECT 1 FROM nextcloud_login_requests WHERE telegram_id=?", (user,)).fetchone()
-        if not current:
-            db.execute("INSERT INTO nextcloud_login_requests (token,telegram_id,uid,created,telegram_label) VALUES (?,?,?,?,?)",
+        current = db.execute("SELECT uid FROM nextcloud_login_requests WHERE telegram_id=?", (user,)).fetchone()
+        same_request = current and current["uid"] == uid
+        if not same_request:
+            db.execute("""INSERT INTO nextcloud_login_requests (token,telegram_id,uid,created,telegram_label)
+                          VALUES (?,?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET token=excluded.token,
+                          uid=excluded.uid,created=excluded.created,telegram_label=excluded.telegram_label""",
                        (token, user, uid, int(time.time()), label))
-    if current:
+    if same_request:
         await message.answer("У вас уже есть заявка. Она появится у администратора.")
         return
     for admin in sorted(admins()):
@@ -169,7 +175,8 @@ async def decide(message, token, accept):
         value = identity.unseal(0, f"login:{server}:{key['uid']}", key["secret"])
         if value.get("managed_uid") and value.get("telegram_id") not in (None, user):
             raise ValueError("Telegram заявки не совпадает с настройкой учётной записи.")
-        invite = bool(value.get("managed_uid") and value.get("telegram_id") is None)
+        invite = bool(value.get("managed_uid") and value.get("telegram_id") is None
+                      and value.get("allow_enrollment", True))
         if not invite and not ui.authorized(user):
             raise ValueError("Сотрудник больше не в списке доступа бота.")
         confirmed, name = await identity.verify_account(
@@ -188,7 +195,15 @@ async def decide(message, token, accept):
                 (server, key["uid"], key["secret"]),
             ).fetchone():
                 raise ValueError("Доступ изменился. Проверьте настройки и повторите подтверждение.")
-            identity._save_binding(db, user, confirmed, name, value | {"server": server})
+            old = db.execute("SELECT * FROM identities WHERE telegram_id=?", (user,)).fetchone()
+            if old and value.get("managed_uid") and (old["uid"], old["server"]) != (confirmed, server):
+                from identity_archive import release
+
+                identity.assert_idle(user)
+                release(db, user, old["server"], identity.archive_uid(old["uid"], user, old["shared"]))
+                db.execute("DELETE FROM identities WHERE telegram_id=?", (user,))
+            identity._save_binding(db, user, confirmed, name, value | {"server": server},
+                                   allow_shared_upgrade=bool(value.get("managed_uid")))
             if invite:
                 db.execute("INSERT OR IGNORE INTO telegram_managed_access VALUES(?)", (user,))
             if not value.get("managed_uid"):
