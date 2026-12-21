@@ -182,6 +182,10 @@ def main():
         raise SystemExit("Ollama не отвечает")
     compose("exec", "-T", "moderator", "ollama", "pull", MODEL)
     compose(*run, "core", "python", "bootstrap.py", "--cloud")
+    if not (LOCAL / "meeting-record-v1").exists():
+        compose(*run, "core", "python", "-c",
+                "import asyncio, meeting_record; asyncio.run(meeting_record.install())")
+        write_private(LOCAL / "meeting-record-v1", "installed")
     compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "300")
     subprocess.run(["sh", "docs/handbook/check.sh"], check=True)
 

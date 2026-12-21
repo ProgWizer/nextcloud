@@ -19,3 +19,6 @@
 !deploy/bootstrap.py
 **/test_*.py
 **/__pycache__
+!tgbot/meeting_prompts/
+!tgbot/meeting_prompts/*.md
+tgbot/meeting_prompts/example_*.md

@@ -130,7 +130,11 @@ async def generate(backend,item):
     format_token=active_format.set(weekly_status.PROFILES[name]['kind'] if name in weekly_status.PROFILES else '')
     participant_token=active_participants.set(roster)
     try:
-        draft,usage=await backend.create_meeting_draft(item['checked_text'],recorded_at=item['created_at'])
+        import meeting_record
+        if meeting_record.kind_of(prompt):
+            draft,usage=await meeting_record.generate(item,prompt)
+        else:
+            draft,usage=await backend.create_meeting_draft(item['checked_text'],recorded_at=item['created_at'])
         import protocol_history,openai_pipeline
         metadata={'name':name,'prompt_hash':hashlib.sha256(prompt.encode()).hexdigest(),'generated_at':int(time.time()),'manual':False}
         draft['_summary_template']=metadata

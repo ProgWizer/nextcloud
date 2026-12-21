@@ -285,6 +285,8 @@ def display_timecodes(text: str) -> str:
 
 
 def render_draft_markdown(draft: dict, usage: dict) -> str:
+    if draft.get('meeting_record'):
+        return __import__('protocol_history').stamp(draft['meeting_record'],draft.get('_summary_template'))
     if draft.get('weekly_status'):
         import weekly_status
         return __import__('protocol_history').stamp(weekly_status.render(draft),draft.get('_summary_template'))
@@ -355,6 +357,8 @@ def render_draft_markdown(draft: dict, usage: dict) -> str:
 
 
 def render_recording_summary(draft: dict) -> str:
+    if draft.get('meeting_record'):
+        return __import__('protocol_history').stamp(draft['meeting_record'],draft.get('_summary_template'))
     if draft.get('weekly_status'):
         import weekly_status
         return __import__('protocol_history').stamp(weekly_status.render(draft),draft.get('_summary_template'))
