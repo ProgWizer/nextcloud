@@ -1,0 +1,43 @@
+#processing-note .processing-line{align-items:center;gap:12px;flex-wrap:wrap}
+#processing-note .stage-link{border:0;background:transparent;color:#5945cc;cursor:pointer;font:inherit;padding:0 4px;text-decoration:underline}
+.bucket-toggle{display:block;width:100%;border:0;background:none;text-align:left;color:inherit;cursor:pointer;padding:0;font:inherit}
+.bucket-toggle:disabled{opacity:1;cursor:default}
+.bucket-toggle:not(:disabled) h2::after{content:" ▸";color:#6654db}
+.bucket-toggle[aria-expanded=true] h2::after{content:" ▾"}
+#activity-overview .activity-status-panel{min-height:0;padding:16px 20px}
+#activity-overview .activity-status-heading{margin:0}
+#activity-list .activity-row{padding:16px 0}
+#activity-list .history-diff{padding:6px 12px;background:#f6f6fe;border-radius:10px;margin-top:8px}
+#activity-list .activity-row>div:first-child{min-width:0;flex:1}
+#tasks-page #tasks-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));align-items:start;gap:12px}
+#tasks-list .book-panel{margin:0;padding:18px 20px;min-width:0;overflow-wrap:anywhere}
+#tasks-list h3{margin:0;font-size:16px;line-height:1.35}
+#tasks-list p,#tasks-list .task-fold{margin:7px 0;font-size:14px;line-height:1.5}
+#tasks-list .task-card-actions{margin-top:12px;flex-wrap:wrap;gap:8px}
+#tasks-list .task-card-actions .button{padding:6px 10px;min-height:32px}
+#tasks-page #tasks-draft-steps{font-size:14px;margin:12px 0}
+#tasks-page summary{cursor:pointer;color:#5848cc}
+#tasks-page #task-search{min-width:min(100%,240px);flex:1 1 270px}
+#tasks-page #tasks-meeting{flex:2 1 300px;min-width:0}
+#tasks-page #tasks-state{flex:1 1 160px}
+#tasks-page .task-sync-error{color:#8e4807;background:#fff6e8;border-radius:8px;padding:10px}
+#tasks-page .task-view-tabs{overflow-x:auto}
+#tasks-page .action-row{flex-wrap:wrap}
+@media(max-width:700px){#activity-list .activity-row{flex-direction:column}#activity-list .activity-result{flex-direction:row;align-items:center;gap:8px}}
+#tasks-page>.book-panel>.action-row:first-child{display:grid;grid-template-columns:1.15fr 1.4fr .75fr;gap:12px}
+#tasks-page>.book-panel>.action-row:first-child>*{width:100%;min-width:0}
+#tasks-page>.book-panel>.action-row:first-child:has(#tasks-state[hidden]){grid-template-columns:1fr 1fr}
+#tasks-page>.book-panel{padding:18px 22px}
+#tasks-page .task-filters{margin:8px 0;padding:8px 0}
+#tasks-page #tasks-notice:empty{display:none}
+#activity-overview .activity-status-grid{align-items:stretch}
+#activity-overview .activity-status-panel>.muted{display:none}
+@media(max-width:740px){#tasks-page>.book-panel>.action-row:first-child,#tasks-page>.book-panel>.action-row:first-child:has(#tasks-state[hidden]){grid-template-columns:1fr}}
+.meeting-orders {display:grid;gap:12px;margin:12px 0}
+.meeting-orders .book-panel {padding:16px;margin:0}
+.meeting-orders h3 {margin:0;font-size:16px}
+.meeting-orders p {margin:6px 0}
+.meeting-orders .task-card-actions,.task-view-tabs,.tabs:has([data-tab="orders"]) {flex-wrap:wrap}
+.task-fold {white-space:pre-line;overflow-wrap:anywhere;margin:8px 0}
+.task-fold summary {cursor:pointer;color:#5546c8}
+#tasks-page .task-filter-grid {grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}

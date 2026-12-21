@@ -174,12 +174,12 @@ class CheckWorkerTests(CheckFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(store.get_material(self.ident, 101)['status'], 'review')
                 backend.create_meeting_draft.assert_not_awaited()
 
-    async def test_corrected_text_with_money_is_blocked_even_if_model_misses_it(self):
+    async def test_corrected_text_with_money_is_masked_and_admitted_in_one_pass(self):
         job = checks.prepare(self.ident, 101, 'Цена 250 тысяч рублей.')
         checks.enqueue(job['id'], 101, 101)
         await process(checks.claim_next({101}), self.backend(), SimpleNamespace(answer=AsyncMock()))
         item = store.get_material(self.ident, 101)
-        self.assertEqual(item['status'], 'review')
+        self.assertEqual(item['status'], 'passed')
         self.assertNotIn('250 тысяч', item['checked_text'])
 
     async def test_interrupted_upload_keeps_checked_result_in_version_history(self):

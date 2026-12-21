@@ -9,6 +9,7 @@ from aiogram.types import InlineKeyboardButton
 
 import identity
 import material_ui as ui
+import rich_ui
 import nextcloud_objects as nc
 import object_actions
 import personal_tasks as tasks
@@ -62,29 +63,33 @@ async def show(message, user, page=0):
         text += "\n\nСписок неполный:\n" + "\n".join(warnings[:5])
     if value["role"] == "check":
         text += "\n\nВ ожидание проверки задача попадает после передачи результата исполнителем. Достаточно одного подтверждения."
-    await message.answer(text, reply_markup=ui.markup(buttons), parse_mode=None)
+    await rich_ui.send(message, text, ui.markup(buttons), html=rich_ui.detail(text))
 
 
 async def entry(message, user, role, today=False):
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     tasks.filters(user, {**tasks.DEFAULT, "role": role, "period": "today" if today else "all"})
     await show(message, user)
 
 
 def begin_input(user, kind, value):
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     tasks.set_input(user, kind, value)
 
 

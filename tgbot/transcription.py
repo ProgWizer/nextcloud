@@ -50,6 +50,7 @@ class Segment:
     start: float
     end: float
     text: str
+    speaker: str = ""
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class TranscriptionInfo:
     duration: float
     # GigaAM v3 recognizes Russian and does not return language confidence.
     language_probability: None = None
+    warning: str = ""
 
 
 def load_transcription_model(settings: TranscriptionSettings):
@@ -74,7 +76,7 @@ def load_transcription_model(settings: TranscriptionSettings):
                           speech_pad_ms=200, batch_size=1).with_timestamps()
 
 
-def transcribe_file(model_instance, source: Path):
+def transcribe_file(model_instance, source: Path, *, diarize=False):
     settings = TranscriptionSettings.from_env()
     started = time.monotonic()
     limits=MediaLimits.from_env()
@@ -110,6 +112,15 @@ def transcribe_file(model_instance, source: Path):
             text = item.text.strip()
             if text:
                 segments.append(Segment(start, min(end, duration), text))
+        if diarize and segments:
+            from speaker_diarization import labels_for_segments, run
+            try:
+                labels = labels_for_segments(segments, run(wav, duration))
+            except Exception as exc:
+                logging.warning("Diarization unavailable (%s)", type(exc).__name__)
+                raise MediaProcessingError('diarization') from None
+            segments = [Segment(segment.start, segment.end, segment.text, label)
+                        for segment, label in zip(segments, labels)]
     elapsed = time.monotonic() - started
     logging.info("ASR completed: model=%s runtime=onnx-int8 threads=%d chunks=%d "
                  "audio_seconds=%.1f seconds=%.1f real_time_factor=%.3f",

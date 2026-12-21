@@ -1,4 +1,5 @@
 """Verified Telegram/Nextcloud identities and an encrypted app-password vault."""
+import asyncio
 import json
 import os
 import secrets
@@ -8,6 +9,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,6 +20,7 @@ import workflow_store as store
 
 _actor = ContextVar("nextcloud_actor", default=None)
 _technical = ContextVar("nextcloud_technical", default=False)
+_active_actors = {}
 
 
 class IdentityError(RuntimeError):
@@ -47,7 +50,37 @@ def initialize():
                 state TEXT NOT NULL DEFAULT 'pending',created_at INTEGER NOT NULL,
                 next_poll INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS telegram_managed_access (telegram_id INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS identity_revisions (
+                telegram_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS identity_archives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,server TEXT NOT NULL,uid TEXT NOT NULL,
+                released_at INTEGER NOT NULL,UNIQUE(server,uid)
+            );
         """)
+        db.execute("BEGIN IMMEDIATE")
+        migrate_shared_bindings(db)
+
+
+def migrate_shared_bindings(db):
+    if any(row[1] == "shared" for row in db.execute("PRAGMA table_info(identities)")):
+        return
+    db.execute("""CREATE TABLE identities_new (
+        telegram_id INTEGER PRIMARY KEY, server TEXT NOT NULL, uid TEXT NOT NULL,
+        display_name TEXT NOT NULL, secret TEXT, revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)))""")
+    db.execute("""INSERT INTO identities_new
+        (telegram_id,server,uid,display_name,secret,revision,status,updated_at)
+        SELECT telegram_id,server,uid,display_name,secret,revision,status,updated_at FROM identities""")
+    db.execute("DROP TABLE identities")
+    db.execute("ALTER TABLE identities_new RENAME TO identities")
+    db.execute("CREATE UNIQUE INDEX identities_personal_uid ON identities(server,uid) WHERE shared=0")
+
+
+def archive_uid(uid, user, shared):
+    return f"{uid}\0{user}" if shared else uid
 
 
 def _key_path():
@@ -60,6 +93,8 @@ def initialize_key():
         with store._connect() as db:
             encrypted = db.execute("SELECT 1 FROM identities WHERE secret IS NOT NULL LIMIT 1").fetchone()
             pending = db.execute("SELECT 1 FROM identity_flows WHERE poll_secret IS NOT NULL OR credential_secret IS NOT NULL LIMIT 1").fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='nextcloud_login_keys'").fetchone():
+                encrypted = encrypted or db.execute("SELECT 1 FROM nextcloud_login_keys LIMIT 1").fetchone()
         if encrypted or pending:
             raise IdentityError("Отсутствует ключ сохранённых подключений. Восстановите ключ из резервной копии.")
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -136,10 +171,30 @@ def checked_url(value, server, *, root=False):
     return value
 
 
-def tls_options():
+def _uses_private_personal_endpoint(url):
+    if not url or os.getenv("NEXTCLOUD_PERSONAL_PRIVATE_TLS") != "1":
+        return False
+    base = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+    try:
+        if base != server_url() or not ip_address(urlparse(base).hostname).is_private:
+            return False
+        checked_url(url, base)
+    except (IdentityError, ValueError):
+        return False
+    return True
+
+
+def tls_options(*, personal=False, url=None):
     ca = os.getenv("NEXTCLOUD_CA_FILE", "").strip()
-    options = {"ssl": ssl.create_default_context(cafile=ca) if ca else True}
     hostname = os.getenv("NEXTCLOUD_TLS_SERVER_NAME", "").strip()
+    if personal and not (ca and hostname and _uses_private_personal_endpoint(url)):
+        # Verify the requested HTTPS origin independently of technical TLS.
+        if not ca:
+            return {"ssl": True}
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=ca)
+        return {"ssl": context}
+    options = {"ssl": ssl.create_default_context(cafile=ca) if ca else True}
     if hostname:
         options["server_hostname"] = hostname
     return options
@@ -147,11 +202,40 @@ def tls_options():
 
 @contextmanager
 def acting_as(user):
-    token = _actor.set(int(user))
+    user = int(user)
+    task = _current_task()
+    tasks = _active_actors.setdefault(user, {})
+    tasks[task] = tasks.get(task, 0) + 1
+    token = _actor.set(user)
     try:
         yield
     finally:
         _actor.reset(token)
+        tasks[task] -= 1
+        if not tasks[task]:
+            del tasks[task]
+        if not tasks:
+            del _active_actors[user]
+
+
+def _current_task():
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def assert_idle(user):
+    if any(task is not _current_task() for task in _active_actors.get(user, {})):
+        raise IdentityError("Дождитесь завершения текущей обработки и повторите отвязку.")
+
+
+def next_revision(db, user, current=0):
+    saved = db.execute("SELECT revision FROM identity_revisions WHERE telegram_id=?", (user,)).fetchone()
+    revision = max(current, saved[0] if saved else 0) + 1
+    db.execute("INSERT INTO identity_revisions VALUES(?,?) ON CONFLICT(telegram_id) DO UPDATE SET revision=excluded.revision",
+               (user, revision))
+    return revision
 
 
 @contextmanager
@@ -168,10 +252,27 @@ def actor_id():
     return _actor.get()
 
 
+def managed_telegram_ids():
+    with store._connect() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='telegram_managed_access'").fetchone():
+            return set()
+        return {row[0] for row in db.execute("""SELECT a.telegram_id FROM telegram_managed_access a
+            JOIN identities i USING(telegram_id) WHERE i.status='active'""")}
+
+
 def binding(user):
     with store._connect() as db:
         row = db.execute("SELECT telegram_id,server,uid,display_name,status,revision FROM identities WHERE telegram_id=?", (user,)).fetchone()
     return dict(row) if row else None
+
+
+def managed_binding(user, revision):
+    with store._connect() as db:
+        row = db.execute(
+            "SELECT secret FROM identities WHERE telegram_id=? AND revision=? AND status='active'",
+            (user, revision),
+        ).fetchone()
+    return bool(row and row["secret"] and unseal(user, "binding", row["secret"]).get("managed_uid"))
 
 
 def credentials():
@@ -179,11 +280,13 @@ def credentials():
     if user is None:
         if not _technical.get():
             raise IdentityError("Не определён пользователь запроса к Nextcloud.")
-        base, uid, password = (os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/"),
-                               os.getenv("NEXTCLOUD_USER", "").strip(), os.getenv("NEXTCLOUD_PASSWORD", ""))
-        if not base or not uid or not password:
+        base = os.getenv("NEXTCLOUD_BASE_URL", "").rstrip("/")
+        login = os.getenv("NEXTCLOUD_USER", "").strip()
+        uid = (os.getenv("NEXTCLOUD_SERVICE_UID") or login).strip()
+        password = os.getenv("NEXTCLOUD_PASSWORD", "")
+        if not base or not login or not uid or not password:
             raise IdentityError("Не настроено техническое подключение Nextcloud.")
-        return Credentials(base, uid, uid, password)
+        return Credentials(base, uid, login, password)
     with store._connect() as db:
         row = db.execute("SELECT * FROM identities WHERE telegram_id=? AND status='active'", (user,)).fetchone()
     if not row or not row["secret"]:
@@ -198,9 +301,10 @@ def credentials():
 
 async def request_json(method, url, *, credentials=None, data=None, expected=(200,)):
     headers = {"OCS-APIRequest": "true", "Accept": "application/json", "User-Agent": "Meeting Bot personal connection"}
-    auth = aiohttp.BasicAuth(credentials.login, credentials.password) if credentials else None
+    auth = aiohttp.BasicAuth(credentials.login, credentials.password, encoding="utf-8") if credentials else None
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35, connect=10), auth=auth) as session:
-        async with session.request(method, url, data=data, headers=headers, allow_redirects=False, **tls_options()) as response:
+        async with session.request(method, url, data=data, headers=headers, allow_redirects=False,
+                                   **tls_options(personal=True, url=url)) as response:
             if response.status not in expected:
                 raise IdentityError(f"Nextcloud не подтвердил запрос (HTTP {response.status}).")
             if response.status == 404:
@@ -344,25 +448,40 @@ async def confirm_flow(ident, user):
     uid, name = await verify_account(credential)
     if uid != job["uid"]:
         raise IdentityError("Аккаунт изменился. Подключение остановлено.")
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        changed = db.execute("""UPDATE identity_flows SET state='done',credential_secret=NULL,poll_secret=NULL
+                                WHERE id=? AND telegram_id=? AND state='preview' AND created_at>=?""",
+                             (ident, user, int(time.time()) - 1200))
+        if changed.rowcount != 1:
+            raise IdentityError("Подтверждение уже использовано.")
+        return _save_binding(db, user, uid, name, value)
+
+
+def _save_binding(db, user, uid, name, value, *, allow_shared_upgrade=False):
+    from identity_archive import restore
+
+    old = db.execute("SELECT uid,server,revision,shared FROM identities WHERE telegram_id=?", (user,)).fetchone()
+    if old and (old["uid"] != uid or old["server"] != value["server"]):
+        raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
+    shared = bool(value.get("shared"))
+    if old and bool(old["shared"]) != shared and not (allow_shared_upgrade and shared):
+        raise IdentityError("Сначала отвяжите прежнее подключение.")
+    if not shared and db.execute("SELECT 1 FROM identities WHERE server=? AND uid=? AND shared=1",
+                                 (value["server"], uid)).fetchone():
+        raise IdentityError("Подайте заявку на доступ к общей учётной записи.")
     encrypted = seal(user, "binding", value | {"uid": uid})
     try:
-        with store._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT * FROM identities WHERE telegram_id=?", (user,)).fetchone()
-            if old and (old["uid"] != uid or old["server"] != value["server"]):
-                raise IdentityError("К Telegram уже привязан другой аккаунт. Перенос материалов требует администратора.")
-            changed = db.execute("""UPDATE identity_flows SET state='done',credential_secret=NULL,poll_secret=NULL
-                                    WHERE id=? AND telegram_id=? AND state='preview' AND created_at>=?""",
-                                 (ident, user, int(time.time()) - 1200))
-            if changed.rowcount != 1:
-                raise IdentityError("Подтверждение уже использовано.")
-            db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at)
-                          VALUES(?,?,?,?,?,'active',?) ON CONFLICT(telegram_id) DO UPDATE SET
-                          display_name=excluded.display_name,secret=excluded.secret,status='active',
-                          revision=identities.revision+1,updated_at=excluded.updated_at""",
-                       (user, value["server"], uid, name, encrypted, int(time.time())))
+        restored = restore(db, user, value["server"], archive_uid(uid, user, shared))
+        revision = next_revision(db, user, old["revision"] if old else 0)
+        db.execute("""INSERT INTO identities(telegram_id,server,uid,display_name,secret,status,updated_at,revision,shared)
+                      VALUES(?,?,?,?,?,'active',?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET
+                      display_name=excluded.display_name,secret=excluded.secret,status='active',
+                      revision=excluded.revision,updated_at=excluded.updated_at,shared=excluded.shared""",
+                   (user, value["server"], uid, name, encrypted, int(time.time()), revision, int(shared)))
     except sqlite3.IntegrityError as exc:
         raise IdentityError("Этот аккаунт уже связан с другим Telegram-пользователем.") from exc
+    return restored
 
 
 def disconnect(user, revision):
@@ -375,6 +494,24 @@ def disconnect(user, revision):
             db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
                           WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
         return changed
+
+
+def unlink(user, revision):
+    """Release a verified account, keeping its local data outside any Telegram ID."""
+    assert_idle(user)
+    from identity_archive import release
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM identities WHERE telegram_id=? AND revision=?", (user, revision)).fetchone()
+        if not row:
+            return False
+        release(db, user, row["server"], archive_uid(row["uid"], user, row["shared"]))
+        next_revision(db, user, revision)
+        db.execute("DELETE FROM telegram_managed_access WHERE telegram_id=?", (user,))
+        db.execute("DELETE FROM identities WHERE telegram_id=?", (user,))
+        db.execute("""UPDATE identity_flows SET state='cancelled',poll_secret=NULL,credential_secret=NULL
+                      WHERE telegram_id=? AND state NOT IN ('done','failed','cancelled')""", (user,))
+    return True
 
 
 def fail_flow(ident):

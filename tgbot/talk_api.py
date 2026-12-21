@@ -4,8 +4,12 @@ The official Talk recording backend joins the media call; a POST to /call alone
 does not capture audio. Call mutations only from a durable, confirmed action.
 This module never retries writes, acquires recordings, or invents attendance.
 """
+import asyncio
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+import json
 import re
+import time
 
 import identity
 import nextcloud_objects as nc
@@ -27,6 +31,10 @@ class TalkUnavailable(TalkError):
 
 class TalkUncertain(TalkError):
     """A request may have taken effect; never automatically send it again."""
+
+
+class TalkCallEnded(TalkError):
+    """The requested native call is no longer the current active call."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +109,89 @@ async def rooms():
     return {"capabilities": caps, "rooms": [_room(value, caps) for value in result]}
 
 
+async def room_snapshot(token):
+    """Personal read access, including a room after its call has ended."""
+    token = room_token(token)
+    caps = await capabilities()
+    raw = await nc._json("GET", ROOM_API+"/room/"+token, response_limit=128000)
+    return {'server':caps.server,'uid':caps.uid,'room':_room(raw,caps,token), 'capabilities':caps}
+
+
+async def participant_snapshot(token, room_id, call_start):
+    """Read native in-call evidence, bounded by two reads of the same call.
+
+    Only local authenticated UIDs with a live session and fresh server ping
+    qualify. Session IDs are authentication material: never return/store them.
+    This observation is neither a join event nor an attendance duration.
+    """
+    started = int(time.time())
+    token = room_token(token)
+    _integer(room_id,'id',minimum=1)
+    _integer(call_start,'callStartTime',minimum=1)
+    before = await room_snapshot(token)
+    def same_call(value):
+        room = value['room']
+        return room['id']==room_id and room['has_call'] and room['call_start']==call_start
+    if not same_call(before):
+        raise TalkCallEnded('Этот звонок завершился или был заменён новым.')
+    request_started = int(time.time())
+    _,payload,headers = await nc._request('GET',ROOM_API+'/room/'+token+'/participants?includeStatus=false',
+        include_headers=True,response_limit=2*1024*1024,
+        extra_headers={'Cache-Control':'no-cache','Pragma':'no-cache'})
+    response_received = int(time.time())
+    try:
+        wrapper = json.loads(payload)['ocs']
+        if wrapper['meta']['statuscode'] not in {100,200} or wrapper['meta']['status']!='ok':
+            raise ValueError
+        entries = wrapper['data']
+        if not isinstance(entries,list) or len(entries)>1000:raise ValueError
+        date = parsedate_to_datetime({key.lower():value for key,value in headers.items()}['date'])
+        if date.tzinfo is None:raise ValueError
+        source_at = int(date.timestamp())
+    except (ValueError,TypeError,KeyError,OverflowError):
+        raise TalkError('Talk не подтвердил список участников и время наблюдения.') from None
+    after = await room_snapshot(token)
+    current = await identity.validate_current()
+    if (before['server'],before['uid'])!=(after['server'],after['uid']) or \
+            (current.base.rstrip('/'),current.uid)!=(before['server'],before['uid']):
+        raise TalkError('Аккаунт Nextcloud изменился во время наблюдения.')
+    if not same_call(after):
+        raise TalkCallEnded('Звонок изменился во время наблюдения; участие не сохранено.')
+    observed = int(time.time())
+    if not request_started-5<=source_at<=response_received+5 or source_at<call_start or not 0<=observed-started<=45:
+        raise TalkError('Не удалось согласовать время наблюдения с сервером Talk.')
+    people,seen,duplicates = {},set(),set()
+    incomplete = False
+    for entry in entries:
+        if not isinstance(entry,dict):
+            incomplete = True
+            continue
+        if entry.get('actorType')!='users' or entry.get('remoteServer'):
+            continue
+        uid = entry.get('actorId')
+        if not isinstance(uid,str) or not uid or len(uid)>255 or any(ord(c)<32 or ord(c)==127 for c in uid):
+            incomplete = True
+            continue
+        if uid in seen:
+            duplicates.add(uid)
+            incomplete = True
+        seen.add(uid)
+        flags,ping,sessions = entry.get('inCall'),entry.get('lastPing'),entry.get('sessionIds')
+        if type(flags) is not int or not 0<=flags<=15 or type(ping) is not int or not isinstance(sessions,list):
+            incomplete = True
+            continue
+        # Talk 22 generates 255-character local sessions. The v4 API also
+        # documents 512-character session IDs.
+        live_session = (0<len(sessions)<=50 and all(isinstance(value,str) and len(value) in {255,512}
+                        and not any(ord(c)<33 or ord(c)==127 for c in value) for value in sessions))
+        if flags&1 and live_session and call_start<=ping<=source_at+5 and source_at-60<=ping:
+            people[uid] = {'uid':uid,'last_ping':ping,'in_call':flags}
+    for uid in duplicates:people.pop(uid,None)
+    return {'server':before['server'],'uid':before['uid'],'room_id':room_id,'call_start':call_start,
+            'started_at':started,'observed_at':observed,'source_at':source_at,
+            'people':sorted(people.values(),key=lambda value:value['uid']),'incomplete':incomplete}
+
+
 async def recording_snapshot(token):
     token = room_token(token)
     caps = await capabilities()
@@ -150,11 +241,19 @@ async def _change(token, expected_version, *, mode=None):
     except Exception:
         raise TalkUncertain("Результат запроса записи не подтверждён. Проверьте Talk; повтор не отправлен.") from None
     try:
-        after = await recording_snapshot(token)
-        if (after["server"] != current["server"] or after["uid"] != current["uid"]
-                or after["room"]["id"] != room["id"] or after["room"]["call_start"] != room["call_start"]):
-            raise TalkError("Звонок сменился.")
-        state = after["room"]["recording"]
+        # Talk can acknowledge DELETE before the recorder reports that it stopped.
+        delays = (0, 0.5, 1, 2, 4) if mode is None else (0,)
+        async with asyncio.timeout(10):
+            for delay in delays:
+                if delay:
+                    await asyncio.sleep(delay)
+                after = await recording_snapshot(token)
+                if (after["server"] != current["server"] or after["uid"] != current["uid"]
+                        or after["room"]["id"] != room["id"] or after["room"]["call_start"] != room["call_start"]):
+                    raise TalkError("Звонок сменился.")
+                state = after["room"]["recording"]
+                if mode is not None or state != room["recording"]:
+                    break
         if mode is None:
             if state != 0:
                 raise TalkError("Остановка ещё не подтверждена.")

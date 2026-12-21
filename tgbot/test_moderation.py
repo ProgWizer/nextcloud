@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import ClientPayloadError, web
 
@@ -43,6 +43,9 @@ class PolicyTransportTests(unittest.IsolatedAsyncioTestCase):
                          "NEXTCLOUD_CA_FILE": "", "NEXTCLOUD_TLS_SERVER_NAME": ""})
         env.start()
         self.addCleanup(env.stop)
+        settings = patch("prompt_settings.read", new=AsyncMock(return_value=None))
+        settings.start()
+        self.addCleanup(settings.stop)
 
     async def test_delayed_policy_tail_and_split_utf8_are_read_completely(self):
         self.assertEqual(await fetch_policy(), self.body.decode())
@@ -57,6 +60,13 @@ class PolicyTransportTests(unittest.IsolatedAsyncioTestCase):
         self.truncated = True
         with self.assertRaises(ClientPayloadError):
             await fetch_policy()
+
+    async def test_admin_policy_adds_rules_without_removing_baseline(self):
+        with patch("prompt_settings.read", new=AsyncMock(return_value="- **Внутренние коды** — коды проекта.")):
+            policy = await fetch_policy()
+        self.assertIn("Внутренние коды", policy)
+        self.assertIn("Пароли и ключи", policy)
+        self.assertIn("Персональные данные", policy)
 
 
 class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
@@ -85,6 +95,27 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         self.policy = Path(__file__).with_name("moderation_policy.md").read_text(encoding="utf-8")
 
+    async def test_output_limit_splits_only_failed_fragment(self):
+        def answer(payload):
+            size=len(payload['messages'][-1]['content'].split('\n\n',1)[1])
+            self.statistics={'prompt_eval_count':3000,'done_reason':'length' if size>4000 else 'stop'}
+            return {'status':'passed','confidence':.99,'findings':[]}
+        self.result_factory=answer
+        result=await moderate_transcript('a'*5000,self.policy)
+        self.assertEqual(result.status,'passed')
+        self.assertEqual(len(self.payloads),3)
+        parts=[p['messages'][-1]['content'].split('\n\n',1)[1] for p in self.payloads]
+        self.assertEqual(parts[1],parts[0][:2600])
+        self.assertEqual(parts[2],parts[0][2400:])
+
+    async def test_short_fragment_limit_never_admits_incomplete_result(self):
+        from processing_failure import ModerationFailure
+        self.statistics={'prompt_eval_count':2000,'done_reason':'length'}
+        with self.assertRaises(ModerationFailure) as failure:
+            await moderate_transcript('a'*800,self.policy)
+        self.assertEqual(failure.exception.code,'moderation_output_limit')
+        self.assertEqual(len(self.payloads),1)
+
     async def test_marker_false_positive_from_model_is_not_silently_discarded(self):
         marker = "[СКРЫТО: Денежные суммы]"
         self.result = {"status": "passed", "confidence": .99, "findings": [
@@ -103,6 +134,18 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
         messages = self.payloads[0]["messages"]
         self.assertIn(edited, messages[0]["content"])
         self.assertFalse([message for message in messages if message["role"] == "assistant"])
+
+    async def test_builtin_policy_separates_a_spoken_deadline_from_actual_money(self):
+        text = 'Сайт сдать до 11:00 вечера 21 декабря. Бюджет 500 рублей.'
+        self.result = {'status': 'flagged', 'confidence': .99, 'findings': [
+            {'category': 'Денежные суммы', 'quote': quote, 'timecode': '', 'reason': 'Контрольный пример'}
+            for quote in ('11:00 вечера', '500 рублей')]}
+        result = await moderate_transcript(text, self.policy)
+        self.assertEqual([finding.quote for finding in result.findings], ['500 рублей'])
+        self.assertEqual(result.status, 'flagged')
+        custom = self.policy + '\n\nВ этом разделе время также считается закрытым.\n'
+        result = await moderate_transcript(text, custom)
+        self.assertEqual([finding.quote for finding in result.findings], ['11:00 вечера', '500 рублей'])
 
     async def test_clean_copy_still_requires_real_model_pass_and_full_input(self):
         text = "Цена [СКРЫТО: Денежные суммы]. Подготовить пять вариантов."
@@ -149,6 +192,24 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(quote in payload["messages"][-1]["content"] for payload in self.payloads))
         self.assertEqual(len(decision.findings), 1)
         self.assertNotIn(quote, render_processed_copy(text, decision, "Synthetic overlap"))
+
+    async def test_multiline_quote_is_verified_against_its_first_timecode(self):
+        first = "- **00:00:01.000–00:00:02.000** До "
+        second = "- **00:00:02.000–00:00:03.000** "
+        quote = "TEST-ALPHA\n"+second+"TEST-BRAVO"
+        text = first+quote+" после.\n"
+        self.result = {"status": "flagged", "confidence": .99, "findings": [
+            {"category": "Конфиденциальная информация о клиентах", "quote": quote,
+             "timecode": "00:00:01.000", "reason": "Synthetic"}]}
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(decision.status, "flagged")
+        marker = "[СКРЫТО: Конфиденциальная информация о клиентах]"
+        expected = first+marker+"\n"+second+marker+" после.\n"
+        self.assertTrue(render_processed_copy(text, decision, "fixture").endswith(expected))
+        self.result["findings"][0]["timecode"] = "00:09:00.000"
+        decision = await moderate_transcript(text, self.policy)
+        self.assertEqual(decision.status, "review")
+        self.assertTrue(render_processed_copy(text, decision, "fixture").endswith(expected))
 
 
 class TranscriptChunkTests(unittest.TestCase):
@@ -201,6 +262,19 @@ class MaskingTests(unittest.TestCase):
         result, count = mask_transcript(self.transcript, (finding,))
         self.assertEqual(count, 1)
         self.assertNotIn("TEST-ONLY-SECRET-12345", result)
+
+    def test_multiline_quote_masks_only_the_selected_occurrence_and_preserves_other_findings(self):
+        text = ("- **00:00:01.000–00:00:02.000** Первый TEST-ALPHA\r\n\r\nTEST-BRAVO.\r\n"
+                "- **00:00:03.000–00:00:04.000** Второй TEST-ALPHA\r\n\r\nTEST-BRAVO.\r\n"
+                "- **00:00:04.000–00:00:05.000** Секрет TEST-CHARLIE.\r\n")
+        findings = (Finding("Пароли и ключи", "TEST-ALPHA\n\nTEST-BRAVO", "00:00:03.000", "тест"),
+                    Finding("Пароли и ключи", "TEST-CHARLIE", "00:00:04.000", "тест"))
+        result, count = mask_transcript(text, findings)
+        marker = "[СКРЫТО: Пароли и ключи]"
+        self.assertEqual(count, 2)
+        self.assertIn("Первый TEST-ALPHA\n\nTEST-BRAVO.", result)
+        self.assertIn(f"Второй {marker}\n\n{marker}.", result)
+        self.assertIn(f"00:00:04.000–00:00:05.000** Секрет {marker}.", result)
 
     def test_manual_review_stays_blocked_and_redacts_known_finding(self):
         finding = Finding("Пароли и ключи", "TEST-ONLY-SECRET-12345", "00:00:01.000", "тест")

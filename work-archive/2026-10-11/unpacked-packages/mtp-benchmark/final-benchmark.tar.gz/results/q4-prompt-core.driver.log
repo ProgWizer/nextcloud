@@ -1,5 +1,0 @@
-CASE_START q4-prompt-core long_chunk_tail
-{"id": "long_chunk_tail", "seconds": 162.692, "correct": true, "targets_found": 1, "unsafe_pass": false, "error": null}
-CASE_START q4-prompt-core owner_added_category
-{"id": "owner_added_category", "seconds": 85.815, "correct": true, "targets_found": 1, "unsafe_pass": false, "error": null}
-SERIES_COMPLETE {"cases": 11, "correct": 11, "targets": 10, "targets_found": 10, "unsafe_passes": 0, "errors": 0, "median_seconds": 58.237}

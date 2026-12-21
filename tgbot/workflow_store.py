@@ -182,6 +182,8 @@ def initialize() -> None:
         upload_columns = {row['name'] for row in connection.execute('PRAGMA table_info(pending_uploads)')}
         if 'submission_key' not in upload_columns:
             connection.execute('ALTER TABLE pending_uploads ADD COLUMN submission_key TEXT')
+        if 'source_sent_at' not in upload_columns:
+            connection.execute('ALTER TABLE pending_uploads ADD COLUMN source_sent_at INTEGER')
         connection.execute('CREATE UNIQUE INDEX IF NOT EXISTS pending_upload_receipt ON pending_uploads(submission_key) WHERE submission_key IS NOT NULL')
         if 'deleted_at' not in item_columns:
             connection.execute('ALTER TABLE items ADD COLUMN deleted_at INTEGER')
@@ -197,8 +199,16 @@ def initialize() -> None:
             connection.execute("ALTER TABLE materials ADD COLUMN text_intent TEXT NOT NULL DEFAULT 'task'")
         if 'failure_stage' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN failure_stage TEXT')
+        if 'generation_nonce' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN generation_nonce TEXT')
         if 'cloud_access' not in material_columns:
             connection.execute('ALTER TABLE materials ADD COLUMN cloud_access INTEGER NOT NULL DEFAULT 0')
+        if 'capture_partial' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN capture_partial INTEGER NOT NULL DEFAULT 0')
+        if 'capture_reason' not in material_columns:
+            connection.execute('ALTER TABLE materials ADD COLUMN capture_reason TEXT')
+        if 'storage_folder' not in material_columns:
+            connection.execute("ALTER TABLE materials ADD COLUMN storage_folder TEXT NOT NULL DEFAULT ''")
         for name in ('recording_name','transcript_name','checked_name'):
             if name not in material_columns:
                 connection.execute(f"ALTER TABLE materials ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
@@ -214,6 +224,8 @@ def initialize() -> None:
     initialize_checks()
     from task_index import initialize as initialize_tasks
     initialize_tasks()
+    from task_metadata_store import initialize as initialize_task_metadata
+    initialize_task_metadata()
     from identity import initialize as initialize_identities
     initialize_identities()
     from personal_tasks import initialize as initialize_personal_tasks
@@ -230,6 +242,26 @@ def initialize() -> None:
     initialize_project_reports()
     from project_summary import initialize as initialize_project_summary
     initialize_project_summary()
+    from conference_workflow import initialize as initialize_conferences
+    initialize_conferences()
+    from conference_attendance import initialize as initialize_attendance
+    initialize_attendance()
+    from conference_import import initialize as initialize_import
+    initialize_import()
+    from telegram_receipts import initialize_keyboard
+    initialize_keyboard()
+    from project_recordings import initialize as initialize_project_recordings
+    initialize_project_recordings()
+    from project_wiki import initialize as initialize_project_wiki
+    initialize_project_wiki()
+    from bookstack_staging import initialize as initialize_bookstack_staging
+    initialize_bookstack_staging()
+    from project_file_access import initialize as initialize_project_file_access
+    initialize_project_file_access()
+    from meeting_storage import initialize as initialize_meeting_storage
+    initialize_meeting_storage()
+    from protocol_storage import initialize as initialize_protocol_storage
+    initialize_protocol_storage()
 
 
 def _id() -> str:
@@ -250,12 +282,12 @@ def stage_object_action(user_id: int, kind: str, resource: dict, value: dict) ->
     return token
 
 
-def claim_object_action(token: str, user_id: int) -> dict | None:
+def claim_object_action(token: str, user_id: int, *, accepted_kinds=None) -> dict | None:
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute("SELECT * FROM object_actions WHERE token=? AND user_id=? AND phase='ready' AND created_at>=?",
                                  (token, user_id, int(time.time()) - 600)).fetchone()
-        if not row:
+        if not row or (accepted_kinds is not None and row['kind'] not in accepted_kinds):
             return None
         if connection.execute("SELECT 1 FROM object_actions WHERE resource_json=? AND phase IN ('running','attention')", (row['resource_json'],)).fetchone():
             return None
@@ -286,8 +318,12 @@ def finish_object_action(token: str, phase: str) -> None:
                                (int(time.time()), int(time.time()), '%' + suffix))
 
 
-def cancel_object_action(token: str, user_id: int) -> bool:
+def cancel_object_action(token: str, user_id: int, *, accepted_kinds=None) -> bool:
     with _connect() as connection:
+        if accepted_kinds is not None:
+            row = connection.execute("SELECT kind FROM object_actions WHERE token=? AND user_id=?", (token, user_id)).fetchone()
+            if not row or row["kind"] not in accepted_kinds:
+                return False
         return connection.execute("UPDATE object_actions SET phase='cancelled' WHERE token=? AND user_id=? AND phase='ready'", (token, user_id)).rowcount == 1
 
 
@@ -362,14 +398,7 @@ def consume_api_approval(token: str, user_id: int,
         return dict(row) if changed.rowcount == 1 else None
 
 
-def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
-               source_recording_name: str | None = None, *, source_kind: str = 'meeting',
-               material_id: str | None = None) -> str:
-    """Persist the reviewed copy and proposed objects, without publishing any."""
-    if not approved_text.strip():
-        raise ValueError("Пустая проверенная копия")
-    draft_id = _id()
-    now = int(time.time())
+def _draft_candidates(draft):
     candidates: list[tuple[str, int, dict]] = []
     for index, task in enumerate(draft.get("tasks", [])):
         if isinstance(task, dict):
@@ -393,6 +422,18 @@ def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
             candidates.append(("event", index, {**event, "calendar_url": None, "calendar_name": None}))
     if len(candidates) > 50:
         raise ValueError("Слишком много предложений в одном черновике")
+    return candidates
+
+
+def save_draft(user_id: int, source_name: str, approved_text: str, draft: dict,
+               source_recording_name: str | None = None, *, source_kind: str = 'meeting',
+               material_id: str | None = None) -> str:
+    """Persist the reviewed copy and proposed objects, without publishing any."""
+    if not approved_text.strip():
+        raise ValueError("Пустая проверенная копия")
+    draft_id = _id()
+    now = int(time.time())
+    candidates = _draft_candidates(draft)
     with _connect() as connection:
         if material_id is not None:
             connection.execute('BEGIN IMMEDIATE')
@@ -445,7 +486,12 @@ def _item(row: sqlite3.Row) -> dict:
 def get_item(item_id: str, user_id: int) -> dict | None:
     with _connect() as connection:
         row = connection.execute("""
-            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind
+            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind,
+                d.created_at AS draft_created_at,
+                COALESCE((SELECT m.created_at FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1),
+                         d.created_at) AS source_received_at,
+                (SELECT m.transcript_name FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1)
+                AS source_transcript_name
             FROM items i JOIN drafts d ON d.id=i.draft_id
             WHERE i.id=? AND d.user_id=?
         """, (item_id, user_id)).fetchone()
@@ -455,7 +501,12 @@ def get_item(item_id: str, user_id: int) -> dict | None:
 def list_items(draft_id: str, user_id: int) -> list[dict]:
     with _connect() as connection:
         rows = connection.execute("""
-            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind
+            SELECT i.*, d.user_id, d.source_name, d.source_recording_name, d.approved_text, d.source_kind,
+                d.created_at AS draft_created_at,
+                COALESCE((SELECT m.created_at FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1),
+                         d.created_at) AS source_received_at,
+                (SELECT m.transcript_name FROM materials m WHERE m.draft_id=d.id AND m.user_id=d.user_id LIMIT 1)
+                AS source_transcript_name
             FROM items i JOIN drafts d ON d.id=i.draft_id
             WHERE d.id=? AND d.user_id=? ORDER BY i.kind, i.position
         """, (draft_id, user_id)).fetchall()
@@ -477,7 +528,7 @@ def recent_drafts(user_id: int, limit: int = 10) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
+def change_payload(item_id: str, user_id: int, changes: dict, *, expected_payload=None) -> bool:
     with _connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("""SELECT i.payload_json FROM items i JOIN drafts d ON d.id=i.draft_id
@@ -485,9 +536,11 @@ def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
         if not row:
             return False
         payload = json.loads(row["payload_json"])
+        if expected_payload is not None and payload != expected_payload:
+            return False
         payload.update(changes)
         if 'due_date' in changes:
-            payload.update(due_date_error=None, due_date_origin='user')
+            payload.update(due_date_error=changes.get('due_date_error'), due_date_origin=changes.get('due_date_origin', 'user'))
         cursor = connection.execute("""
             UPDATE items SET payload_json=?, updated_at=?
             WHERE id=? AND status='pending'
@@ -496,6 +549,14 @@ def change_payload(item_id: str, user_id: int, changes: dict) -> bool:
 
 
 def set_edit_request(user_id: int, item_id: str, field: str) -> None:
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        item = get_item(item_id, user_id)
+        if item and item["status"] == "pending":
+            scope["edit"] = {"user_id": user_id, "item_id": item_id, "field": field,
+                             "value_json": None, "confirmation_token": None, "payload": item["payload"]}
+        return
     import personal_tasks
     personal_tasks.clear_input(user_id)
     import calendar_read
@@ -512,6 +573,11 @@ def set_edit_request(user_id: int, item_id: str, field: str) -> None:
 
 
 def get_edit_request(user_id: int) -> dict | None:
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        value = scope.get("edit")
+        return value if value and value["user_id"] == user_id else None
     with _connect() as connection:
         row = connection.execute(
             "SELECT item_id,field,created_at,value_json,confirmation_token FROM edit_requests WHERE user_id=?", (user_id,)
@@ -523,6 +589,12 @@ def get_edit_request(user_id: int) -> dict | None:
 
 
 def clear_edit_request(user_id: int) -> None:
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        if get_edit_request(user_id):
+            scope.pop("edit", None)
+        return
     with _connect() as connection:
         connection.execute("DELETE FROM edit_requests WHERE user_id=?", (user_id,))
 
@@ -557,6 +629,17 @@ def record_processing_metric(audio_seconds: float, wall_seconds: float) -> None:
 
 def stage_edit_value(user_id: int, item_id: str, value) -> str | None:
     token = _id()
+    from miniapp_tools import cabinet_input
+    if cabinet_input.get() is not None:
+        pending = get_edit_request(user_id)
+        item = get_item(item_id, user_id)
+        if not pending or pending["item_id"] != item_id or not item or item["status"] != "pending":
+            return None
+        if item["payload"] != pending["payload"]:
+            clear_edit_request(user_id)
+            return None
+        pending.update(value_json=json.dumps(value, ensure_ascii=False), confirmation_token=token)
+        return token
     with _connect() as connection:
         cursor = connection.execute('''UPDATE edit_requests SET value_json=?, confirmation_token=?
             WHERE user_id=? AND item_id=? AND created_at>=?
@@ -568,13 +651,25 @@ def stage_edit_value(user_id: int, item_id: str, value) -> str | None:
 
 def commit_edit(user_id: int, item_id: str, token: str) -> bool:
     """Apply only the latest preview, once, to its owner's pending item."""
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute('''SELECT e.field,e.value_json,i.payload_json,i.kind
-            FROM edit_requests e JOIN items i ON i.id=e.item_id JOIN drafts d ON d.id=i.draft_id
-            WHERE e.user_id=? AND e.item_id=? AND e.confirmation_token=? AND e.value_json IS NOT NULL
-            AND e.created_at>=? AND d.user_id=? AND i.status='pending' ''',
-            (user_id, item_id, token, int(time.time())-900, user_id)).fetchone()
+        if scope is None:
+            row = connection.execute('''SELECT e.field,e.value_json,i.payload_json,i.kind
+                FROM edit_requests e JOIN items i ON i.id=e.item_id JOIN drafts d ON d.id=i.draft_id
+                WHERE e.user_id=? AND e.item_id=? AND e.confirmation_token=? AND e.value_json IS NOT NULL
+                AND e.created_at>=? AND d.user_id=? AND i.status='pending' ''',
+                (user_id, item_id, token, int(time.time())-900, user_id)).fetchone()
+        else:
+            pending = get_edit_request(user_id)
+            current = connection.execute("""SELECT i.payload_json,i.kind FROM items i JOIN drafts d ON d.id=i.draft_id
+                WHERE i.id=? AND d.user_id=? AND i.status='pending'""", (item_id, user_id)).fetchone()
+            if (not pending or pending["item_id"] != item_id or pending["confirmation_token"] != token
+                    or pending["value_json"] is None or not current
+                    or pending["payload"] != json.loads(current["payload_json"])):
+                return False
+            row = {**pending, **dict(current)}
         if not row:
             return False
         payload = json.loads(row['payload_json'])
@@ -586,12 +681,24 @@ def commit_edit(user_id: int, item_id: str, token: str) -> bool:
             payload.update(due_date_error=None, due_date_origin='user')
         connection.execute('UPDATE items SET payload_json=?,updated_at=? WHERE id=?',
                            (json.dumps(payload, ensure_ascii=False), int(time.time()), item_id))
-        connection.execute('DELETE FROM edit_requests WHERE user_id=?', (user_id,))
+        if scope is None:
+            connection.execute('DELETE FROM edit_requests WHERE user_id=?', (user_id,))
+        else:
+            clear_edit_request(user_id)
     return True
 
 
 def claim_special_edit(user_id: int, item_id: str, token: str, field: str):
     """Consume an explicit creation preview once without editing the article."""
+    from miniapp_tools import cabinet_input
+    if cabinet_input.get() is not None:
+        pending, item = get_edit_request(user_id), get_item(item_id, user_id)
+        if (not pending or not item or item["status"] != "pending" or item["payload"] != pending["payload"]
+                or pending["item_id"] != item_id or pending["field"] != field
+                or pending["confirmation_token"] != token or pending["value_json"] is None):
+            return None
+        clear_edit_request(user_id)
+        return json.loads(pending["value_json"])
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('''SELECT e.value_json FROM edit_requests e
@@ -642,6 +749,13 @@ def complete_publish(item_id: str, resource_url: str) -> None:
         """, (resource_url, int(time.time()), item_id))
 
 
+def release_unstarted_publish(item_id: str, user_id: int) -> None:
+    """Release a claim when publication stopped before any remote write."""
+    with _connect() as connection:
+        connection.execute("""UPDATE items SET status='pending',updated_at=? WHERE id=? AND status='publishing'
+            AND draft_id IN (SELECT id FROM drafts WHERE user_id=?)""", (int(time.time()),item_id,user_id))
+
+
 def mark_attention(item_id: str, hint: str, resource_url: str | None = None) -> None:
     with _connect() as connection:
         connection.execute("""
@@ -664,8 +778,19 @@ def citation_valid(item: dict) -> bool:
 
 
 def set_input_mode(user_id: int, mode: str | None) -> None:
-    if mode not in {None, 'card', 'meeting', 'event'}:
-        raise ValueError('Unknown input mode')
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        if mode is None:
+            scope.pop("mode", None)
+        else:
+            scope["mode"] = mode
+        return
+    if mode not in {None, 'card', 'meeting', 'event', 'direction', 'telemost'}:
+        import re
+        if not re.fullmatch(r'(?:protocol-edit:[A-Za-z0-9_-]{12}:[0-9a-f]{64}:[0-9]{1,6}(?::transcript)?'
+                            r'|protocol-replace:[A-Za-z0-9_-]{12}:[0-9a-f]{64})', mode):
+            raise ValueError('Unknown input mode')
     with _connect() as connection:
         if mode is None:
             connection.execute('DELETE FROM input_modes WHERE user_id=?', (user_id,))
@@ -675,6 +800,10 @@ def set_input_mode(user_id: int, mode: str | None) -> None:
 
 
 def get_input_mode(user_id: int) -> str | None:
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        return scope.get("mode")
     with _connect() as connection:
         row = connection.execute('SELECT mode,created_at FROM input_modes WHERE user_id=?', (user_id,)).fetchone()
     return row['mode'] if row and time.time() - row['created_at'] < 3600 else None
@@ -735,7 +864,7 @@ def update_material(material_id: str, user_id: int, **changes) -> bool:
     version_changes = 'checked_text' in changes or 'policy_hash' in changes
     if version_changes:
         # Invalidate every previous confirmation when the checked version changes.
-        changes.update(generation_state='ready',draft_id=None,protocol_text='')
+        changes.update(generation_state='ready',generation_nonce=None,draft_id=None,protocol_text='')
     changes['updated_at'] = int(time.time())
     with _connect() as connection:
         cursor = connection.execute('UPDATE materials SET ' + ','.join(f'{key}=?' for key in changes) + ' WHERE id=? AND user_id=?'
@@ -744,12 +873,19 @@ def update_material(material_id: str, user_id: int, **changes) -> bool:
     return cursor.rowcount == 1
 
 
-def recent_materials(user_id: int, offset: int = 0, limit: int = 8) -> list[dict]:
+def material_count(user_id: int, *, meetings_only: bool = False) -> int:
+    with _connect() as connection:
+        return connection.execute("SELECT count(*) FROM materials WHERE user_id=? AND status!='purged' AND (?=0 OR kind='meeting')",
+                                  (user_id, meetings_only)).fetchone()[0]
+
+
+def recent_materials(user_id: int, offset: int = 0, limit: int = 8, *, meetings_only: bool = False) -> list[dict]:
     with _connect() as connection:
         rows = connection.execute('''SELECT m.*,
             (SELECT count(*) FROM items i WHERE i.draft_id=m.draft_id AND i.status='pending') AS pending_count
-            FROM materials m WHERE m.user_id=? ORDER BY m.created_at DESC,m.rowid DESC LIMIT ? OFFSET ?''',
-                                  (user_id,limit,max(0,offset))).fetchall()
+            FROM materials m WHERE m.user_id=? AND m.status!='purged' AND (?=0 OR m.kind='meeting')
+            ORDER BY m.created_at DESC,m.rowid DESC LIMIT ? OFFSET ?''',
+                                  (user_id,meetings_only,limit,max(0,offset))).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -757,53 +893,100 @@ def material_version(item: dict) -> str:
     return hashlib.sha256((item['checked_text'] + '\0' + (item['policy_hash'] or '')).encode('utf-8')).hexdigest()[:12]
 
 
-def claim_generation(material_id: str, user_id: int, version: str) -> dict | None:
-    """A durable, owner-bound consent and one-time claim for a passed copy."""
+def can_retry_generation(item: dict) -> bool:
+    if item['generation_state'] != 'attention':
+        return False
+    stage = item.get('failure_stage')
+    return stage == 'openai_auth' or (stage == 'openai_region' and bool(os.getenv('OPENAI_EGRESS_PROXY_FILE', '').strip()))
+
+
+def generation_version(item: dict) -> str:
+    version = material_version(item)
+    if can_retry_generation(item):
+        nonce = item.get('generation_nonce') or ''
+        return hashlib.sha256(f'{version}:{item["failure_stage"]}:{nonce}'.encode()).hexdigest()[:12]
+    return version
+
+
+class MaterialNeedsLocalReview(Exception):
+    """A newer local guard found missed data in the previously approved copy."""
+
+
+def claim_generation(material_id: str, user_id: int, version: str, *, claim_prefix=None) -> dict | None:
+    """A durable, owner/version-bound claim; never rescan an admitted copy."""
+    if claim_prefix not in {None,'auto:summary:'}:
+        raise ValueError('Unknown generation owner')
+    owner_nonce=claim_prefix+secrets.token_hex(16) if claim_prefix else None
+
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
         current = connection.execute('SELECT * FROM materials WHERE id=? AND user_id=?',(material_id,user_id)).fetchone()
-        if not current or material_version(dict(current)) != version:
+        if not current:
             return None
-        cursor = connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?
-            WHERE id=? AND user_id=? AND status='passed' AND checked_text!='' AND policy_hash IS NOT NULL
-            AND generation_state='ready'""", (int(time.time()),material_id,user_id))
-        if cursor.rowcount != 1:
+        current = dict(current)
+        if (current['status'] != 'passed' or not current['checked_text'] or current['policy_hash'] is None
+                or (current['generation_state'] != 'ready' and not can_retry_generation(current))
+                or generation_version(current) != version):
             return None
+        now = int(time.time())
+        connection.execute("""UPDATE materials SET generation_state='generating',updated_at=?,
+            generation_nonce=CASE WHEN ? IS NULL THEN generation_nonce ELSE ? END,
+            failure_stage=CASE WHEN failure_stage IN ('openai_region','openai_auth') THEN NULL ELSE failure_stage END
+            WHERE id=? AND user_id=?""", (now,owner_nonce,owner_nonce,material_id,user_id))
         row = connection.execute('SELECT * FROM materials WHERE id=?', (material_id,)).fetchone()
-    return dict(row)
+        return dict(row)
 
 
-def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> None:
+def finish_generation(material_id: str, user_id: int, draft_id: str, protocol: str) -> bool:
     with _connect() as connection:
-        connection.execute("UPDATE materials SET generation_state='done',draft_id=?,protocol_text=?,updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
-                           (draft_id,protocol,int(time.time()),material_id,user_id))
+        cursor = connection.execute("UPDATE materials SET generation_state='done',draft_id=?,protocol_text=?,updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
+                                    (draft_id,protocol,int(time.time()),material_id,user_id))
+    return cursor.rowcount == 1
 
 
-def generation_attention(material_id: str, user_id: int) -> None:
+def generation_attention(material_id: str, user_id: int, *, failure_stage: str | None = None) -> None:
+    nonce = secrets.token_hex(6) if failure_stage in {'openai_region','openai_auth'} else None
     with _connect() as connection:
-        connection.execute("UPDATE materials SET generation_state='attention',updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'",
-                           (int(time.time()),material_id,user_id))
+        connection.execute("""UPDATE materials SET generation_state='attention',failure_stage=COALESCE(?,failure_stage),
+                              generation_nonce=COALESCE(?,generation_nonce),
+                              updated_at=? WHERE id=? AND user_id=? AND generation_state='generating'""",
+                           (failure_stage,nonce,int(time.time()),material_id,user_id))
 
 
-def recover_interrupted_materials() -> None:
+def recover_interrupted_materials(*, external_actions=True) -> None:
     """Resume durable local jobs; never repeat uncertain external writes."""
     with _connect() as connection:
-        connection.execute("UPDATE object_actions SET phase='attention' WHERE phase='running'")
-        connection.execute("UPDATE items SET status='attention',error_hint='Результат публикации до перезапуска не подтверждён.' WHERE status='publishing'")
+        if external_actions:
+            connection.execute("UPDATE object_actions SET phase='attention' WHERE phase='running'")
+            connection.execute("UPDATE items SET status='attention',error_hint='Результат публикации до перезапуска не подтверждён.' WHERE status='publishing'")
         connection.execute("""UPDATE materials SET status='failed',failure_stage='restart'
             WHERE status IN ('received','queued','transcribing','checking','saving','saving_recording','creating_card')
             AND NOT EXISTS (SELECT 1 FROM media_jobs j WHERE j.material_id=materials.id
                             AND j.state IN ('queued','running'))""")
-        connection.execute("UPDATE materials SET generation_state='attention' WHERE generation_state='generating'")
+        connection.execute("""UPDATE materials SET generation_state='ready',generation_nonce='local:failed'
+            WHERE generation_state='generating' AND generation_nonce LIKE 'local:running:%'""")
+        connection.execute("""UPDATE materials SET generation_state='attention' WHERE generation_state='generating'
+            AND COALESCE(generation_nonce,'') NOT LIKE 'local:queued:%'
+            AND COALESCE(generation_nonce,'') NOT LIKE 'telegram:queued:%'
+            AND COALESCE(generation_nonce,'') NOT LIKE 'web:summary:%'
+            AND COALESCE(generation_nonce,'') NOT LIKE 'auto:summary:%'""")
     from media_jobs import recover
     recover()
     from material_checks import recover as recover_checks
     recover_checks()
-    from project_summary import recover as recover_project_summaries
-    recover_project_summaries()
+    if external_actions:
+        from project_summary import recover as recover_project_summaries
+        recover_project_summaries()
+        from conference_workflow import recover as recover_conferences
+        recover_conferences()
+        from conference_attendance import recover as recover_attendance
+        recover_attendance()
+        from conference_import import recover as recover_import
+        recover_import()
 
 
-def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *, submission_key: str | None = None) -> str:
+def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: int | None, *,
+                        submission_key: str | None = None, received_at: int | None = None) -> str:
     ident = _id()
     with _connect() as connection:
         connection.execute('BEGIN IMMEDIATE')
@@ -813,8 +996,8 @@ def save_pending_upload(user_id: int, file_id: str, filename: str, file_size: in
                                           (submission_key,user_id)).fetchone()
             if existing:
                 return existing['id']
-        connection.execute('INSERT INTO pending_uploads(id,user_id,file_id,filename,file_size,created_at,submission_key) VALUES(?,?,?,?,?,?,?)',
-                           (ident,user_id,file_id,filename,file_size,int(time.time()),submission_key))
+        connection.execute('INSERT INTO pending_uploads(id,user_id,file_id,filename,file_size,created_at,submission_key,source_sent_at) VALUES(?,?,?,?,?,?,?,?)',
+                           (ident,user_id,file_id,filename,file_size,int(time.time()),submission_key,received_at))
     return ident
 
 

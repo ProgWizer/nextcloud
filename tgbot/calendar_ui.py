@@ -10,10 +10,12 @@ from aiogram.filters import Command
 import calendar_read as calendars
 import material_ui as ui
 import nextcloud_objects as nc
+import rich_ui
 import workflow_store as store
 
 router = Router(name="calendar")
 TODAY, FREE = "Встречи сегодня", "Свободное время"
+WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 PROMPTS = {"range": "Укажите первую и последнюю даты включительно: 2026-10-20 2026-10-23 (до 31 дня).",
            "hours": "Укажите начало и конец рабочего дня: 09:00 18:00.",
            "weekdays": "Укажите рабочие дни числами через запятую: 1,2,3,4,5 (1 — понедельник, 7 — воскресенье).",
@@ -49,41 +51,55 @@ async def show(message, user, mode="agenda", page=0):
     result = await calendars.agenda(user, first, last)
     zone = ZoneInfo(prefs["timezone"])
     start, end = datetime.combine(first, time.min, zone), datetime.combine(last+timedelta(days=1), time.min, zone)
-    heading = ("Встречи" if mode == "agenda" else "Свободные интервалы")
-    lines = [f"{heading}: {first:%d.%m.%Y} — {last:%d.%m.%Y}",
-             "Часовой пояс: "+prefs["timezone"],
-             "Источники: выбранные календари Nextcloud (включая доступные только для чтения)."]
-    items = []
-    if mode == "agenda":
-        for event in result["events"]:
-            if event["start"] >= end or event["end"] < start or (event["end"] == start and event["start"] != event["end"]):
-                continue
-            a, b = event["start"].astimezone(zone), event["end"].astimezone(zone)
-            period = (f"{a:%d.%m} — {(b-timedelta(seconds=1)):%d.%m}, весь день" if event["all_day"] else
-                      f"{a:%d.%m %H:%M %Z} — {b:%d.%m %H:%M %Z}")
-            items.append(f'{period} · {event["title"]}\n{event["calendar"]}'
-                         + (" · не блокирует время" if not event["busy"] else ""))
-        if not items:
-            lines.append("В прочитанной части событий не найдено." if not result["complete"] else "Событий за период нет.")
-    else:
-        lines += [f'Рабочие часы: {prefs["work_start"]}–{prefs["work_end"]}; дни: '
-                  + ",".join(str(day+1) for day in prefs["weekdays"]),
-                  f'Длительность: {prefs["duration"]} мин. Буфер: {prefs["buffer"]} мин.',
-                  "Расчёт относится к выбранным календарям; внешние источники пока не подключены."]
+    heading = "Встречи" if mode == "agenda" else FREE
+    period = f"{first:%d.%m.%Y}" if first == last else f"{first:%d.%m}–{last:%d.%m.%Y}"
+    lines = [f"{heading} · {period} ({'МСК' if zone.key == 'Europe/Moscow' else zone.key})"]
+    entries = []
+    for event in result["events"]:
+        if event["start"] >= end or event["end"] < start or (event["end"] == start and event["start"] != event["end"]):
+            continue
+        a, b = event["start"].astimezone(zone), event["end"].astimezone(zone)
+        period = ("весь день" if event["all_day"] else f"{a:%H:%M}–{b:%H:%M}"
+                  if a.date() == b.date() else f"{a:%H:%M}–{b:%d.%m %H:%M}")
+        if event["all_day"] and (b - timedelta(seconds=1)).date() != a.date():
+            period += f" до {(b-timedelta(seconds=1)):%d.%m}"
+        title = str(event["title"] or "Встреча")[:180]
+        entries.append((max(a, start), period, title + (" · не занимает время" if not event["busy"] else "")))
+    if mode == "free":
         try:
             slots = calendars.free_intervals(result)
-            for a, b in slots:
-                proposed_end = (a.astimezone(ZoneInfo("UTC"))+timedelta(minutes=prefs["duration"])).astimezone(zone)
-                items.append(f'{a:%d.%m %H:%M %Z}–{b:%H:%M %Z}; встреча может пройти {a:%H:%M %Z}–{proposed_end:%H:%M %Z}.')
-            if not items:
-                lines.append("Подходящих интервалов в рабочие часы не найдено.")
+            entries.extend((a, f"{a:%H:%M}–{b:%H:%M}", "Свободно") for a, b in slots)
+            if not slots:
+                lines.append("Подходящих свободных интервалов нет.")
         except ValueError as exc:
             lines.append(str(exc))
+    elif not entries:
+        lines.append("В прочитанных календарях встреч нет." if not result["complete"] else "Встреч нет.")
     if result["warnings"]:
         lines.append("Данные неполны:\n"+"\n".join(result["warnings"][:5]))
-    pages = max(1, (len(items)+5)//6)
+    entries.sort(key=lambda entry: entry[0])
+    pages = max(1, (len(entries)+11)//12)
     page = min(max(0, page), pages-1)
-    lines += ["", *items[page*6:(page+1)*6], f"\nСтраница {page+1} из {pages}."]
+    html = [rich_ui.heading(lines[0]), *(rich_ui.paragraph(line) for line in lines[1:])]
+    table_rows = []
+    previous_day = None
+    for stamp, hours, entry in entries[page*12:(page+1)*12]:
+        if stamp.date() != previous_day:
+            if table_rows:
+                html.append(rich_ui.table(table_rows, ("Время", "Встречи и интервалы" if mode == "free" else "Встреча")))
+                table_rows.clear()
+            day_label = f"{WEEKDAYS[stamp.weekday()]}, {stamp:%d.%m}"
+            lines.extend(["", day_label])
+            html.append(rich_ui.heading(day_label, 3))
+            previous_day = stamp.date()
+        lines.append(f"{hours} · {entry}")
+        table_rows.append((hours, entry))
+    if table_rows:
+        html.append(rich_ui.table(table_rows, ("Время", "Встречи и интервалы" if mode == "free" else "Встреча")))
+    if pages > 1:
+        label = f"Страница {page+1} из {pages}."
+        lines.append("\n" + label)
+        html.append(rich_ui.paragraph(label))
     rows = []
     nav = []
     if page:
@@ -92,22 +108,24 @@ async def show(message, user, mode="agenda", page=0):
         nav.append(ui.button("Дальше →", f"cal:show:{mode}:{page+1}"))
     if nav:
         rows.append(nav)
-    rows += [[ui.button("Обновить", f"cal:show:{mode}:{page}"), ui.button("Период", "cal:input:range")],
+    rows += [[ui.button("Обновить", f"cal:show:{mode}:{page}"), ui.button("Период", "cal:period")],
              [ui.button("Календари", "cal:sources:0"), ui.button("Настройки", "cal:settings")],
              [ui.button(TODAY, "cal:today"), ui.button(FREE, "cal:free")],
              [ui.button(ui.HOME, "m:home")]]
-    await message.answer("\n".join(lines), reply_markup=ui.markup(rows), parse_mode=None)
+    await rich_ui.send(message, "\n".join(lines), ui.markup(rows), html="".join(html))
 
 
 async def entry(message, user, mode, args=""):
-    calendars.clear_input(user)
-    store.clear_edit_request(user)
-    store.cancel_ready_actions(user)
-    store.set_input_mode(user, None)
-    import material_checks
-    material_checks.clear_input(user)
-    from review_ui import _deck_edit_requests
-    _deck_edit_requests.pop(user, None)
+    from miniapp_tools import running_in_cabinet
+    if not running_in_cabinet.get():
+        calendars.clear_input(user)
+        store.clear_edit_request(user)
+        store.cancel_ready_actions(user)
+        store.set_input_mode(user, None)
+        import material_checks
+        material_checks.clear_input(user)
+        from review_ui import _deck_edit_requests
+        _deck_edit_requests.pop(user, None)
     first = today(user)
     changes = {"view_mode": mode, "view_first": first.isoformat(), "view_last": first.isoformat()}
     parts = args.split()
@@ -119,7 +137,7 @@ async def entry(message, user, mode, args=""):
     elif mode == "free":
         if len(parts) > 2:
             raise ValueError("Пример: /free 45 7 — встреча на 45 минут в ближайшие 7 дней.")
-        days = int(parts[1]) if len(parts) == 2 else 3
+        days = int(parts[1]) if len(parts) == 2 else 7
         if not 1 <= days <= 31:
             raise ValueError("Укажите от 1 до 31 дня.")
         changes.update(duration=int(parts[0]) if parts else calendars.preferences(user)["duration"],
@@ -177,6 +195,27 @@ async def callback(query):
         elif parts[1] == "show":
             await show(query.message, user, parts[2], int(parts[3]))
         elif parts[1] == "result":
+            await show(query.message, user, prefs.get("view_mode", "agenda"))
+        elif parts[1] == "period" or parts[1:] == ["input", "range"]:
+            calendars.clear_input(user)
+            await query.message.answer("За какой период показать календарь?", reply_markup=ui.markup([
+                [ui.button("Сегодня", "cal:span:today"), ui.button("Завтра", "cal:span:tomorrow")],
+                [ui.button("Ближайшие 7 дней", "cal:span:seven"), ui.button("Следующая неделя", "cal:span:next")],
+                [ui.button("← Неделя назад", "cal:span:prev"), ui.button("Неделя вперёд →", "cal:span:forward")],
+                [ui.button("Назад", "cal:result")],
+            ]))
+        elif parts[1] == "span":
+            day = today(user)
+            selected = parts[2]
+            if selected in {"prev", "forward"}:
+                current, _ = dates(user)
+                first = current + timedelta(days=-7 if selected == "prev" else 7)
+            else:
+                first = {"today": day, "tomorrow": day + timedelta(days=1), "seven": day,
+                         "next": day + timedelta(days=7-day.weekday())}[selected]
+            last = first + timedelta(days=0 if selected in {"today", "tomorrow"} else 6)
+            calendars.clear_input(user)
+            calendars.preferences(user, {"view_first": first.isoformat(), "view_last": last.isoformat()})
             await show(query.message, user, prefs.get("view_mode", "agenda"))
         elif parts[1] in {"sources", "all", "toggle"}:
             if parts[1] == "all":

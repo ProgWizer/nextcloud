@@ -1,6 +1,0 @@
-# Explicitly overrides legacy WHISPER_MODEL/WHISPER_BEAM_SIZE in server .env.
-# Activate with: docker compose -f compose.yml -f compose.fast.yml ...
-services:
-  tgbot:
-    environment:
-      ASR_MODEL: nemo-parakeet-tdt-0.6b-v3

@@ -82,6 +82,18 @@ class TalkAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mutations[0][1], talk.RECORDING_API+"/recording/abc123")
         self.assertNotIn("json_data", mutations[0][2])
 
+    async def test_stop_waits_for_delayed_backend_confirmation_with_one_delete(self):
+        self.room["callRecording"] = self.after_state = 2
+
+        async def recording_stops(_delay):
+            self.after_state = 0
+
+        with patch.object(talk.asyncio, "sleep", side_effect=recording_stops) as wait:
+            result = await talk.stop_recording("abc123", (await self.snapshot())["version"])
+        self.assertEqual(result["phase"], "awaiting_file")
+        wait.assert_awaited_once()
+        self.assertEqual(self.writes, 1)
+
     async def test_backend_failure_is_reported_as_failed_and_not_retried(self):
         self.after_state = 5
         result = await talk.start_recording("abc123", "audio", (await self.snapshot())["version"])
@@ -109,6 +121,24 @@ class TalkAPITests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.snapshot()
         self.request.assert_not_called()
+
+    async def test_room_read_after_call_end_does_not_claim_active_recording(self):
+        self.room.update(hasCall=False,callStartTime=0,callRecording=0)
+        result = await talk.room_snapshot('abc123')
+        self.assertFalse(result['room']['has_call'])
+        self.assertEqual(result['room']['call_start'],0)
+        self.assertEqual(self.writes,0)
+
+    async def test_room_read_does_not_require_recording_backend_to_be_enabled(self):
+        self.caps['capabilities']['spreed']['config']['call']['recording'] = False
+        result = await talk.room_snapshot('abc123')
+        self.assertFalse(result['capabilities'].recording)
+        self.assertEqual(self.writes,0)
+
+    async def test_room_read_rejects_another_native_actor(self):
+        self.room['actorId'] = 'someone-else'
+        with self.assertRaises(talk.TalkError):await talk.room_snapshot('abc123')
+        self.assertEqual(self.writes,0)
 
     async def test_non_moderator_readonly_guest_federated_and_inactive_are_refused(self):
         original = copy.deepcopy(self.room)

@@ -1,13 +1,17 @@
 """Actual loopback TLS checks, including private trust and certificate names."""
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import asyncio
 import os
 from pathlib import Path
+import socket
 import ssl
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+
+import aiohttp
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -15,6 +19,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 import healthcheck
+import identity
+import nextcloud_objects
 
 
 class NextcloudHealthTests(unittest.TestCase):
@@ -72,7 +78,8 @@ class NextcloudHealthTests(unittest.TestCase):
         self.requests.clear()
         self.env = patch.dict(os.environ, {"NEXTCLOUD_BASE_URL": self.base, "NEXTCLOUD_PUBLIC_URL": self.base,
                                           "NEXTCLOUD_CA_FILE": str(self.ca),
-                                          "NEXTCLOUD_TLS_SERVER_NAME": "nextcloud-health.test"})
+                                          "NEXTCLOUD_TLS_SERVER_NAME": "nextcloud-health.test",
+                                          "NEXTCLOUD_PERSONAL_PRIVATE_TLS": "0"})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -90,6 +97,51 @@ class NextcloudHealthTests(unittest.TestCase):
         os.environ["NEXTCLOUD_CA_FILE"] = ""
         with self.assertRaises(RuntimeError):
             healthcheck._check_nextcloud()
+        self.assertEqual(self.requests, [])
+
+    def test_personal_tls_does_not_accept_internal_name_for_public_ip(self):
+        with self.assertRaises(aiohttp.ClientConnectorCertificateError):
+            asyncio.run(identity.request_json("GET", self.base + "/status.php"))
+        self.assertEqual(self.requests, [])
+        healthcheck._check_nextcloud()
+        self.assertEqual(self.requests, ["/status.php"])
+
+    def test_personal_requests_use_the_public_name_even_with_a_different_internal_override(self):
+        public_name = "nextcloud-health.test"
+        public = f"https://{public_name}:{self.server.server_port}"
+        os.environ["NEXTCLOUD_PUBLIC_URL"] = public
+        os.environ["NEXTCLOUD_TLS_SERVER_NAME"] = "internal-only.test"
+        os.environ["NEXTCLOUD_PERSONAL_PRIVATE_TLS"] = "1"
+        original = socket.getaddrinfo
+
+        def lookup(host, *args, **kwargs):
+            return original("127.0.0.1" if host == public_name else host, *args, **kwargs)
+
+        account = identity.Credentials(public, "fixture", "fixture", "fixture-password")
+        with patch("socket.getaddrinfo", side_effect=lookup), patch("identity.credentials", return_value=account):
+            result = asyncio.run(identity.request_json("GET", public + "/login-test"))
+            self.assertTrue(result["installed"])
+            with identity.acting_as(1001):
+                result = asyncio.run(nextcloud_objects._json("GET", "/objects-test"))
+            self.assertTrue(result["installed"])
+        self.assertEqual(self.requests, ["/login-test", "/objects-test"])
+
+    def test_opted_in_private_endpoint_uses_the_verified_name_for_personal_access(self):
+        os.environ["NEXTCLOUD_PERSONAL_PRIVATE_TLS"] = "1"
+        account = identity.Credentials(self.base, "fixture", "fixture", "fixture-password")
+        self.assertTrue(asyncio.run(identity.request_json("GET", self.base + "/login-test"))["installed"])
+        with patch("identity.credentials", return_value=account), identity.acting_as(1001):
+            self.assertTrue(asyncio.run(nextcloud_objects._json("GET", "/objects-test"))["installed"])
+        os.environ["NEXTCLOUD_TLS_SERVER_NAME"] = "wrong.test"
+        with self.assertRaises(aiohttp.ClientConnectorCertificateError):
+            asyncio.run(identity.request_json("GET", self.base + "/rejected"))
+        self.assertEqual(self.requests, ["/login-test", "/objects-test"])
+
+    def test_private_override_is_limited_to_the_configured_nextcloud_path(self):
+        os.environ["NEXTCLOUD_PERSONAL_PRIVATE_TLS"] = "1"
+        os.environ["NEXTCLOUD_BASE_URL"] = os.environ["NEXTCLOUD_PUBLIC_URL"] = self.base + "/nextcloud"
+        with self.assertRaises(aiohttp.ClientConnectorCertificateError):
+            asyncio.run(identity.request_json("GET", self.base + "/outside"))
         self.assertEqual(self.requests, [])
 
     def test_redirect_is_not_followed_and_bad_states_fail(self):

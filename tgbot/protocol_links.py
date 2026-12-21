@@ -24,21 +24,26 @@ def markdown_label(value):
     return re.sub(r"([\\\[\]<>*_])", r"\\\1", text)
 
 
-def replace_section(document, section):
+def replace_section(document, section, previous=None):
     """Only our intact block changes; everything else remains byte-for-byte."""
     section = section.rstrip("\n") + "\n"
-    replacement = PREFIX + "v1:" + digest(section) + " -->\n" + section + END
     matches = list(BLOCK.finditer(document))
     if not matches:
         if PREFIX in document or END in document:
             raise ValueError("Блок связей изменён вручную или имеет неизвестную версию. Проверьте статью в Wiki.")
-        return document + ("\n\n" if document and not document.endswith("\n\n") else "") + replacement + "\n"
+        if previous is not None:
+            if document.count(previous) != 1:
+                raise ValueError("Связи отредактированы вручную. Автоматическое обновление остановлено.")
+            return document.replace(previous, section.rstrip("\n"), 1)
+        if re.search(r"(?m)^## Опубликованные карточки\s*$", document):
+            raise ValueError("В статье уже есть отдельный список карточек.")
+        return document + ("\n\n" if document and not document.endswith("\n\n") else "") + section
     if len(matches) != 1 or document.count(PREFIX) != 1 or document.count(END) != 1:
         raise ValueError("В статье несколько блоков связей. Проверьте её в Wiki.")
     match = matches[0]
     if digest(match[2]) != match[1]:
         raise ValueError("Связи отредактированы вручную. Автоматическое обновление остановлено.")
-    return document[:match.start()] + replacement + document[match.end():]
+    return document[:match.start()] + section.rstrip("\n") + document[match.end():]
 
 
 async def references(item):
@@ -75,15 +80,15 @@ async def references(item):
         if not card:
             missing += 1
             continue
-        rows.append({"board_id": key[0], "card_id": key[1], "title": str(card.get("title") or "Без названия"),
+        rows.append({"board_id": key[0], "card_id": key[1], "board_name": boards[key[0]].get("title"),
+                     "title": str(card.get("title") or "Без названия"),
                      "url": nc._public_url(f"/apps/deck/#/board/{key[0]}/card/{key[1]}")})
     return sorted(rows, key=lambda row: (row["board_id"], row["card_id"])), unpublished, missing
 
 
 def section(rows, unpublished=0, missing=0):
-    lines = ["## Опубликованные карточки", "",
-             "Ниже — карточки из предложений этой встречи, публикация которых подтверждена.", ""]
-    lines += [f'- [{markdown_label(row["title"])}]({row["url"]}) — ID {row["card_id"]}, доска {row["board_id"]}.'
+    lines = ["## Опубликованные карточки", ""]
+    lines += [f'- [{markdown_label(row["title"])}]({row["url"]}) — доска «{markdown_label(row["board_name"])}».'
               for row in rows]
     if not rows:
         lines.append("Опубликованных доступных карточек пока нет.")
@@ -95,7 +100,12 @@ def section(rows, unpublished=0, missing=0):
 
 
 async def initial_section(item):
-    return replace_section("", section(*await references(item)))
+    return section(*await references(item))
+
+
+def tracking_key(page_id):
+    server, uid, _ = nc._configuration()
+    return {"server": server.rstrip("/"), "actor_uid": uid, "board_id": 0, "page_id": int(page_id)}
 
 
 async def page_snapshot(item):
@@ -132,13 +142,17 @@ async def page_snapshot(item):
 
 
 async def stage(message, user, item_id):
+    from display_dates import transcript_dates
+    from project_recordings import stored_block
+
     item = store.get_item(item_id, user)
     if not item or item["kind"] != "wiki" or item["status"] != "done" or item.get("deleted_at"):
         raise ValueError("Опубликованная статья недоступна.")
     page = await page_snapshot(item)
     rows, unpublished, missing = await references(item)
     rendered = section(rows, unpublished, missing)
-    desired = replace_section(page["text"], rendered)
+    previous = stored_block(tracking_key(page["resource"]["page_id"]), page["text"])
+    desired = transcript_dates(replace_section(page["text"], rendered, previous))
     if desired == page["text"]:
         await message.answer("Связи с опубликованными карточками уже актуальны.", reply_markup=ui.help_keyboard())
         return
@@ -157,6 +171,9 @@ async def stage(message, user, item_id):
 async def confirm(query, claimed, token):
     """Claim is durable and shared with edits/deletions of the same Wiki page."""
     write_started = False
+    from display_dates import transcript_dates
+    from project_recordings import save_block, stored_block
+
     try:
         item = store.get_item(claimed["value"]["item_id"], claimed["user_id"])
         if not item or item["kind"] != "wiki" or item["status"] != "done" or item.get("deleted_at"):
@@ -165,10 +182,15 @@ async def confirm(query, claimed, token):
         if (page["resource"] != claimed["resource"] or page["path"] != claimed["value"]["path"]
                 or page["version"] != claimed["value"]["version"]):
             raise ValueError("Статья изменилась после предпросмотра. Откройте обновление связей заново.")
-        desired = replace_section(page["text"], section(*await references(item)))
+        key = tracking_key(page["resource"]["page_id"])
+        rendered = section(*await references(item))
+        previous = stored_block(key, page["text"])
+        desired = transcript_dates(replace_section(page["text"], rendered, previous))
         if digest(desired) != claimed["value"]["desired_hash"]:
             raise ValueError("Список карточек изменился после предпросмотра. Подтвердите новый список.")
         if desired != page["text"]:
+            save_block(key, previous, pending=rendered.rstrip("\n"),
+                       before=digest(page["text"]), after=digest(desired))
             write_started = True
             await nc._request("PUT", page["path"], data=desired.encode("utf-8"),
                               extra_headers={"If-Match": page["version"], "Content-Type": "text/markdown; charset=utf-8"},
@@ -176,11 +198,14 @@ async def confirm(query, claimed, token):
             saved = await page_snapshot(item)
             if saved["text"] != desired:
                 raise ValueError("Содержимое статьи после записи не подтверждено.")
+            save_block(key, rendered.rstrip("\n"))
         store.finish_object_action(token, "done")
         await query.message.answer("Связи обновлены в существующей статье.", reply_markup=ui.help_keyboard())
     except Exception as exc:
         # A failed precondition proves that the conditional write was rejected.
         conflict = isinstance(exc, nc.NextcloudError) and exc.status == 412
+        if write_started and conflict:
+            save_block(key, previous)
         phase = "attention" if write_started and not conflict else "cancelled"
         store.finish_object_action(token, phase)
         if phase == "attention":

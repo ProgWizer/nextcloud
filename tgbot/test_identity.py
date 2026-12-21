@@ -80,6 +80,11 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(auth.credentials().uid, "meeting_bot")
         self.assertIsNone(auth.actor_id())
 
+    async def test_service_uid_can_differ_from_basic_auth_login(self):
+        with patch.dict(os.environ, {"NEXTCLOUD_SERVICE_UID": "meeting-bot-canonical"}), auth.service_scope():
+            credential = auth.credentials()
+        self.assertEqual((credential.uid, credential.login), ("meeting-bot-canonical", "meeting_bot"))
+
     async def test_vault_does_not_store_plain_secrets_and_ciphertext_cannot_move_between_people(self):
         await self.connect()
         with store._connect() as db:
@@ -307,7 +312,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             auth.disconnect(101, auth.binding(101)["revision"])
             await dispatch()
             self.assertEqual(len(calls), 2)
-            self.assertIn("материалы не открываются", session.calls[-1].text)
+            self.assertIn("подключите личный Nextcloud", session.calls[-1].text)
+            self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:account")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=auth.IdentityError("HTTP 401"))):
             await dispatch(202)
             self.assertEqual(len(calls), 2)
@@ -331,6 +337,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         dispatcher, router = Dispatcher(), Router()
         dispatcher.update.outer_middleware(IdentityMiddleware())
         router.message.register(identity_ui.account_command, Command("account"))
+        router.message.register(identity_ui.login_command, Command("login"))
         router.callback_query.register(identity_ui.callback, F.data.startswith("a:"))
         dispatcher.include_router(router)
         session = SyntheticSession()
@@ -347,7 +354,9 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                                              message=message, data=button))
             await dispatcher.feed_update(bot, update)
         await send(text="/account")
-        self.assertIn("Вход выполняется в браузере", session.calls[-1].text)
+        self.assertIn("Личный Nextcloud", session.calls[-1].text)
+        self.assertIn("Проекты и файлы доступны", session.calls[-1].text)
+        self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].callback_data, "a:request")
         with patch.object(auth, "request_json", new=AsyncMock(side_effect=[
             {"poll": {"endpoint": "https://cloud.example/poll", "token": "synthetic-poll-token"},
              "login": "https://cloud.example/login"},
@@ -355,7 +364,11 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             account("person-a"),
         ])):
             await send(button="a:start")
+            self.assertIn("VPN", session.calls[-1].text)
+            await send(button="a:ready")
             self.assertEqual(session.calls[-1].reply_markup.inline_keyboard[0][0].url, "https://cloud.example/login")
+            self.assertIn("https://cloud.example/login", session.calls[-1].text)
+            self.assertTrue(session.calls[-1].link_preview_options.is_disabled)
             pending = auth.claim_pending()
             await auth.poll_once(pending)
             await auth.verify_flow(auth.flow(pending["id"], 101))

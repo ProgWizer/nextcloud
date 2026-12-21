@@ -109,6 +109,18 @@ def _cell(value):
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r", "").replace("\n", "<br>")
 
 
+def _source_lines(sources, *, canonical=True):
+    from nextcloud_objects import canonical_file_link
+    rendered = []
+    for line in sources:
+        match = re.fullmatch(r"(Оригинальная запись|Расшифровка): (https?://[^\s<>()\[\]]+)", line)
+        if match:
+            url = canonical_file_link(match[2]) if canonical else match[2]
+            line = f"[{match[1]}]({url})"
+        rendered.append(line)
+    return "\n\n".join(rendered) + "\n\n" if rendered else ""
+
+
 def table(card, meta, *, assigned=None):
     assigned = assignees(card) if assigned is None else people(assigned)
     names = lambda values: ", ".join(p["name"] for p in values) or "Не назначены"
@@ -123,25 +135,45 @@ def table(card, meta, *, assigned=None):
         assignee += " · аккаунт не выбран"
     elif not assigned and card.get("assignedUsers"):
         assignee = "Групповое назначение — см. Deck"
+    from display_dates import due
     values = [card.get("title"), meta.get("project"), assignee,
-              names(meta["controllers"]), card.get("duedate") or "Не указан", status, meta.get("result")]
+              names(meta["controllers"]), due(card.get("duedate")), status, meta.get("result")]
     return ("\n\n| " + " | ".join(columns) + " |\n| " + " | ".join(["---"] * len(columns))
             + " |\n| " + " | ".join(_cell(v) for v in values)
             + " |\n\nДля подтверждения результата достаточно одного контролирующего.\n\n"
-            + ("\n\n".join(meta["sources"]) + "\n\n" if meta["sources"] else ""))
+            + _source_lines(meta["sources"]))
+
+
+def _block(visible, meta):
+    meta = {**meta, "table_hash": hashlib.sha256(visible.encode()).hexdigest()}
+    encoded = base64.urlsafe_b64encode(json.dumps(meta, ensure_ascii=False, sort_keys=True).encode()).decode()
+    if len(encoded) > 40_000:
+        raise TaskFormatError("Поля и ссылки карточки слишком длинные. Сократите их перед сохранением.")
+    return START + encoded + " -->" + visible + END
 
 
 def render(description, card, meta, *, assigned=None):
     prefix, suffix, _ = parse(description)
     meta = validate(meta)
-    visible = table(card, meta, assigned=assigned)
-    meta["table_hash"] = hashlib.sha256(visible.encode()).hexdigest()
-    encoded = base64.urlsafe_b64encode(json.dumps(meta, ensure_ascii=False, sort_keys=True).encode()).decode()
-    if len(encoded) > 40_000:
-        raise TaskFormatError("Поля и ссылки карточки слишком длинные. Сократите их перед сохранением.")
     if not suffix and "meeting-bot:task" not in (description or ""):
         prefix += "\n\n" if prefix else ""
-    return prefix + START + encoded + " -->" + visible + END + suffix
+    return prefix + _block(table(card, meta, assigned=assigned), meta) + suffix
+
+
+def refresh_source_labels(description):
+    """Update the rendered source links without changing the stored source identities."""
+    prefix, suffix, meta = parse(description)
+    if not meta or not meta["sources"]:
+        return description
+    updated = _source_lines(meta["sources"])
+    start = description.index(" -->", len(prefix)) + len(" -->")
+    visible = description[start:description.index(END, start)]
+    if not visible.endswith(updated):
+        old_formats = (_source_lines(meta["sources"], canonical=False), "\n\n".join(meta["sources"]) + "\n\n")
+        for old in old_formats:
+            if visible.endswith(old):
+                return prefix + _block(visible[:-len(old)] + updated, meta) + suffix
+    return description
 
 
 def replace_body(current, new_body):

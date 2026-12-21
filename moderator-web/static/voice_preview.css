@@ -1,0 +1,10 @@
+.voice-options{font-size:14px;margin:4px 0 8px}
+.voice-options summary{cursor:pointer;color:#5848cc;width:fit-content}
+.voice-fields{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0}
+.voice-fields label{display:flex;align-items:center;gap:6px}
+.voice-fields input{width:165px;max-width:45vw;padding:5px 8px;height:34px}
+.voice-options input[type=checkbox]{width:auto;height:auto;vertical-align:middle}
+.voice-rows li{overflow-wrap:anywhere}
+.voice-rows li button{font:inherit;color:#4739a5;background:none;border:0;padding:0;min-height:0;cursor:pointer;vertical-align:baseline;display:inline;white-space:normal;overflow-wrap:anywhere}
+.voice-rows li button:hover,.voice-rows li button:focus-visible{text-decoration:underline}
+.voice-rows .voice-confirmed::after{content:" ✓";color:#087958;font-weight:600}

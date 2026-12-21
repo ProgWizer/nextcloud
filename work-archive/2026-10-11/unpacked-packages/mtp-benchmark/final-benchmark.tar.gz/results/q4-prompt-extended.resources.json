@@ -1,1 +1,0 @@
-{"container_memory_sampled_peak_bytes": 4423626752, "process_rss_sampled_peak_bytes": 4453036032, "host_mem_available_min_bytes": 10990092288, "memory_events": {"low": 0, "high": 0, "max": 0, "oom": 0, "oom_kill": 0, "oom_group_kill": 0}, "live_activity_interruption": false, "exit_code": "0"}

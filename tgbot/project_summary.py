@@ -160,13 +160,14 @@ async def sources(board_id, *, as_of=None):
     stages = {}
     for row in rows:
         stages.setdefault(str(row["stack"].get("title") or row["stack"]["id"]), []).append(row)
-    when = datetime.fromtimestamp(as_of or time.time(), timezone.utc).isoformat(timespec="seconds")
+    from display_dates import moment, due
+    when = moment(as_of or time.time())
     label = protocol_links.markdown_label
     def line(row):
         card, meta = row["card"], row["meta"] or {}
         people = ", ".join(person["name"]+" ("+person["uid"]+")" for person in row["assignees"]) or "не назначен"
         result = f'- [{label(card.get("title"))}]({row["url"]}) — {task_control.LABELS[row["state"]]}; '
-        result += f'исполнитель: {label(people)}; срок: {label(card.get("duedate") or "не указан")}.'
+        result += f'исполнитель: {label(people)}; срок: {label(due(card.get("duedate")))}.'
         if meta.get("result"):
             result += " Результат по карточке: "+label(meta["result"]) + "."
         if (meta.get("control") or {}).get("comment"):
@@ -428,6 +429,11 @@ async def confirm(query, claimed, token):
             step(token, active_step, "done", {"hash": digest(desired_card), "id": response["id"]})
         update_mapping(board_id, phase="ready", token=None, stack_id=int(fresh["card_stack"]["id"]))
         store.finish_object_action(token, "done")
+        try:
+            from project_recordings import register
+            register(claimed["user_id"], board_id, value["collective_id"], int(fresh["page"]["id"]))
+        except Exception as exc:
+            logging.warning("Project recording sync registration deferred (%s)", type(exc).__name__)
         await query.message.answer("Сводка сохранена в одной статье и одной обзорной карточке.\n"+link,
                                    reply_markup=ui.help_keyboard(), parse_mode=None)
     except Exception as exc:

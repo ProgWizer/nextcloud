@@ -1,0 +1,55 @@
+// Human-readable routing editor. Drafts do not publish or change existing meetings.
+let routingState=null,routingCatalogue=null,routingEditing=null,routingDirty=false,routingBusy=false,routingChapterTicket=0;
+const routingError=e=>{$('book-rules-result').textContent=typeof e==='string'?e:e.message;};
+function routingMeetings(select,placeholder){select.replaceChildren(new Option(placeholder,''),...routingState.meetings.map(m=>new Option(m.title+' · '+m.date,m.id)));}
+async function openBookRules(){
+ try{const [data,catalogue]=await Promise.all([command('book_rules_read'),command('book_catalog')]);routingState=data;routingCatalogue=catalogue;
+ const ids=[...new Set(data.rules.filter(r=>!r.chapter_name&&r.chapter_id).map(r=>r.book_id))];
+ await Promise.all(ids.map(async id=>{try{const c=await command('book_catalog',{book_id:id});for(const r of data.rules.filter(r=>r.book_id===id&&!r.chapter_name))r.chapter_name=c.chapters.find(ch=>ch.id===r.chapter_id)?.name||'Глава недоступна';}catch(e){for(const r of data.rules.filter(r=>r.book_id===id&&!r.chapter_name))r.chapter_name='Глава недоступна';}}));routingDirty=false;routingEditing=null;routingHome();$('book-rules-result').textContent='';renderRouting();routingMeetings($('routing-example'),'Выберите встречу — необязательно');routingMeetings($('routing-test-meeting'),'Выберите встречу для проверки');$('book-rules-dialog').showModal();}
+ catch(e){notifyUser(e.message,true,'book-rules');}
+}
+function routingHome(){routingChapterTicket++;$('routing-editor').hidden=true;for(const id of ['routing-list','routing-add','routing-intro'])$(id).hidden=false;$('book-rules-dialog').querySelector('.dialog-form').scrollTop=0;}
+function routingSummary(){const phrase=$('routing-phrases').value.trim().split('\n').filter(Boolean).join(' + '),b=$('routing-book').selectedOptions[0],c=$('routing-chapter').selectedOptions[0];$('routing-summary').textContent=phrase&&b?.value&&c?.value!==''&&c?'Для встреч «'+phrase+'» предложим: '+b.textContent+' → '+c.textContent+'.':'Укажите название встречи, затем выберите книгу и главу.';}
+function renderRouting(){
+ const root=$('routing-list');root.replaceChildren();
+ for(const rule of routingState.rules){
+  const available=[routingCatalogue.original_book,...routingCatalogue.books].some(b=>b.id===rule.book_id);
+  const card=element('article','routing-card'),head=element('div','routing-card-head');head.append(element('strong','',rule.name),element('span','status '+(rule.enabled?'ready':''),!rule.enabled?'Выключено':available?'Включено':'Книга недоступна'));card.append(head);
+  card.append(element('p','', (rule.match_mode==='exact'?'Встреча: «':'Название содержит: «')+rule.title_contains.join('» и «')+'»'));
+  const book=rule.book_name||[routingCatalogue.original_book,...routingCatalogue.books].find(b=>b.id===rule.book_id)?.name||'Книга недоступна';
+  card.append(element('p',available?'routing-destination':'routing-unavailable',available?'Куда: '+book+' → '+(rule.chapter_name||(rule.chapter_id?'Нужно проверить главу':'Без главы')):'Книга больше недоступна. Нажмите «Изменить» и выберите другую.'));
+  const actions=element('div','action-row'),edit=element('button','button','Изменить'),remove=element('button','button','Удалить настройку');edit.onclick=()=>openRoutingEditor(rule);remove.onclick=()=>busy(remove,async()=>{if(routingDirty&&!await taskConfirm('Отменить несохранённые изменения?'))return;if(!await taskConfirm('Удалить настройку «'+rule.name+'»? Опубликованные протоколы сохранятся.'))return;await saveRoutingRules(routingState.rules.filter(r=>r.id!==rule.id));},routingError);actions.append(edit,remove);card.append(actions);root.append(card);
+ }
+ if(!routingState.rules.length)root.append(element('p','muted','Назначений пока нет. Книгу и главу можно выбирать вручную при публикации.'));
+}
+async function openRoutingEditor(rule=null){
+ if(routingDirty&&!await taskConfirm('Отменить несохранённые изменения?'))return;
+ routingEditing=rule?{...rule}:null;routingDirty=false;for(const id of ['routing-list','routing-add','routing-intro'])$(id).hidden=true;$('routing-editor').hidden=false;$('routing-advanced').open=false;$('routing-disabled-hint').hidden=rule?.enabled!==false;$('routing-name').value=rule?.name||'';$('routing-match').value=rule?.match_mode||'contains';if(!rule)$('routing-match').value='exact';$('routing-phrases').value=rule?.title_contains.join('\n')||'';$('routing-enabled').checked=rule?.enabled??true;$('routing-example').value='';$('routing-test-meeting').value='';$('routing-test-result').textContent='';$('book-rules-result').textContent='';$('routing-mode').value=rule?.mode||'full';$('routing-legacy-label').hidden=rule?.mode!=='link';
+ const title=$('routing-title');for(const o of [...title.options])if(o.dataset.custom)o.remove();if(rule&&!Array.from(title.options).some(o=>o.value===rule.title_template)){const o=new Option('Прежний формат названия',rule.title_template);o.dataset.custom='1';title.add(o);}title.value=rule?.title_template||'{date} — {title}';
+ const books=PublicationChoices.books(routingCatalogue,{original:true});$('routing-book').replaceChildren(new Option('Выберите книгу',''),...books.map(b=>new Option(b.name,b.id)));$('routing-book').value=rule?String(rule.book_id):'';if(!$('routing-book').value)$('routing-book').value='';routingMatchHelp();$('book-rules-dialog').querySelector('.dialog-form').scrollTop=0;await routingChapters(rule?.chapter_id);routingSummary();
+}
+function routingSaveAvailability(){$('routing-save').disabled=($('routing-book').value===''||$('routing-chapter').value===''||$('routing-chapter').disabled)&&($('routing-enabled').checked||!routingEditing);}
+function routingMatchHelp(){$('routing-match-help').textContent=$('routing-match').value==='exact'?'Подойдут встречи с таким же названием. Регистр букв не важен.':'Подойдут встречи, в названии которых есть эти слова. Каждую обязательную фразу можно указать с новой строки.';}
+async function routingChapters(chosen){
+ const ticket=++routingChapterTicket,book=$('routing-book').value,select=$('routing-chapter');select.replaceChildren(new Option(book?'Загружаем главы…':'Сначала выберите книгу',''));select.disabled=true;$('routing-save').disabled=true;$('routing-chapter-help').textContent='';if(!book){routingSummary();return;}
+ try{const result=await command('book_catalog',{book_id:Number(book)});if(ticket!==routingChapterTicket||$('routing-book').value!==book)return;const chapters=result.chapters||[];select.replaceChildren(...(Number(book)===routingCatalogue.original_book.id?[new Option('Без главы — прямо в книге','0')]:[]),...chapters.map(c=>new Option(c.name,c.id)));if(chosen!==undefined)select.value=String(chosen);if(!select.options.length){select.add(new Option('Сначала добавьте главу в разделе BookStack',''));$('routing-chapter-help').textContent='Выберите книгу в разделе BookStack и нажмите «Добавить главу». Затем откройте настройку заново.';}select.disabled=!select.options.length||(select.options.length===1&&select.options[0].value==='');$('routing-save').disabled=select.disabled||select.value==='';routingSummary();}
+ catch(e){if(ticket===routingChapterTicket){select.replaceChildren(new Option('Главы не загружены',''));routingError(e);}}
+}
+function routingValue(){
+ const phrases=$('routing-phrases').value.split('\n').map(s=>s.trim()).filter(Boolean),book=Number($('routing-book').value),chapter=$('routing-chapter').value,name=$('routing-name').value.trim()||phrases.join(' / ').slice(0,120);
+ if(!name||!phrases.length||((!book||chapter==='')&&($('routing-enabled').checked||!routingEditing)))throw Error('Укажите название настройки, название встречи, книгу и главу.');if($('routing-match').value==='exact'&&phrases.length!==1)throw Error('Для точного совпадения укажите одно название в одной строке.');
+ return {id:routingEditing?.id||'route-'+nonce(),name,enabled:$('routing-enabled').checked,match_mode:$('routing-match').value,title_contains:phrases,shelf_id:0,book_id:book||routingEditing?.book_id,chapter_id:chapter!==''?Number(chapter):routingEditing?.chapter_id,mode:$('routing-mode').value,title_template:$('routing-title').value,book_name:book?$('routing-book').selectedOptions[0].textContent:(routingEditing?.book_name||''),chapter_name:chapter!==''?$('routing-chapter').selectedOptions[0].textContent:(routingEditing?.chapter_name||'')};
+}
+async function saveRoutingRules(rules){
+ routingBusy=true;$('book-rules-close').disabled=true;$('routing-add').disabled=true;
+ try{routingState=await command('book_rules_save',{version:routingState.version,rules});routingDirty=false;routingEditing=null;routingHome();renderRouting();notifyUser('Назначения встреч сохранены. Они будут предложены при следующем открытии публикации.',false,'book-rules');}
+ finally{routingBusy=false;$('book-rules-close').disabled=false;$('routing-add').disabled=false;}
+}
+$('routing-add').onclick=()=>openRoutingEditor();$('routing-book').onchange=()=>{routingDirty=true;routingChapters();};$('routing-match').onchange=()=>{routingDirty=true;routingMatchHelp();routingSummary();};
+$('routing-example').onchange=()=>{const m=routingState.meetings.find(m=>m.id===$('routing-example').value);if(m){$('routing-phrases').value=m.title;$('routing-test-meeting').value=m.id;routingDirty=true;routingSummary();}};
+for(const id of ['routing-name','routing-phrases','routing-title','routing-chapter','routing-enabled','routing-mode'])$(id).addEventListener('input',()=>{routingDirty=true;routingSummary();if(id==='routing-enabled')$('routing-disabled-hint').hidden=$('routing-enabled').checked;if(id==='routing-chapter'||id==='routing-enabled')routingSaveAvailability();$('routing-test-result').textContent='';});
+$('routing-save').onclick=()=>busy($('routing-save'),async()=>{const rule=routingValue();await saveRoutingRules(routingEditing?routingState.rules.map(r=>r.id===rule.id?rule:r):[...routingState.rules,rule]);},routingError);
+$('routing-test').onclick=()=>busy($('routing-test'),async()=>{const rule=routingValue(),id=$('routing-test-meeting').value;if(!id)throw Error('Выберите встречу для проверки.');const result=await command('book_rules_test',{rule,material_id:id});$('routing-test-result').textContent=result.status==='matched'?'Подходит: '+result.place.book_name+' → '+result.place.chapter_name+'. Страница: «'+result.title+'». Публикация не запускалась.':(rule.enabled?'Название не подходит под эту настройку.':'Настройка выключена — она не предлагается.');},text=>$('routing-test-result').textContent=text);
+async function closeBookRules(){if(routingBusy)return;if(routingDirty&&!await taskConfirm('Закрыть настройки без сохранения изменений?'))return;routingChapterTicket++;$('book-rules-dialog').close();routingDirty=false;}
+$('routing-back').onclick=async()=>{if(routingBusy)return;if(routingDirty&&!await taskConfirm('Отменить несохранённые изменения?'))return;routingDirty=false;routingHome();};
+$('book-rules-open').onclick=openBookRules;$('library-rules-open').onclick=openBookRules;$('book-rules-close').onclick=closeBookRules;$('book-rules-dialog').addEventListener('cancel',e=>{e.preventDefault();closeBookRules();});

@@ -87,7 +87,8 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["events"], [])
         text = reports.render(result)
         self.assertIn("Роль сотрудника: контролирующий", text)
-        self.assertIn("исполнитель: Имя (second)", text)
+        self.assertIn("исполнитель: Имя;", text)
+        self.assertNotIn("Имя (second)", text)
         self.assertIn("Нет подключённого подтверждённого источника", text)
         self.assertEqual(result["attendance"], [])
 
@@ -198,6 +199,7 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         session = SyntheticSession()
         client = Bot("999:synthetic-test-token", session=session)
         count = 0
+        replay_allowed = {}
         async def send(text=None, button=None, user_id=101):
             nonlocal count
             count += 1
@@ -207,6 +209,7 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
             update = Update(update_id=count, message=message) if text is not None else Update(
                 update_id=count, callback_query=CallbackQuery(id=str(count), from_user=user,
                     message=message, chat_instance="synthetic", data=button))
+            replay_allowed[update.update_id] = telegram_receipts.may_replay(update)
             await dispatcher.feed_update(client, update)
             return update
         update = await send(text="/report 2026-10-01 2026-10-20 board=5")
@@ -214,11 +217,28 @@ class ReportTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertIn("Отчёт проектного офиса", session.calls[-1].text)
         self.assertLessEqual(len(session.calls[-1].text), 4096)
         await send(text="/employee first 2026-10-01 2026-10-20")
-        self.assertIn("Отчёт по сотруднику first", session.calls[-1].text)
+        self.assertIn("Отчёт по сотруднику Одинаковое имя", session.calls[-1].text)
         await send(button="rep:office:0")
         self.assertIn("Отчёт проектного офиса", session.calls[-1].text)
         await send(text="/direction 5 Разработка")
         self.assertIn("сохранено", session.calls[-1].text)
+        await send(text="/direction")
+        self.assertIn("группа проектов", session.calls[-1].text)
+        await send(button="rep:dirboard:5")
+        self.assertIn("Напишите название", session.calls[-1].text)
+        update = await send(text="Продажи")
+        self.assertFalse(replay_allowed[update.update_id])
+        self.assertIn("сохранено", session.calls[-1].text)
+        with identity.acting_as(101):
+            self.assertEqual(reports.directions()[5], "Продажи")
+        await send(button="rep:export:xlsx")
+        self.assertEqual(session.calls[-1].__api_method__, "sendDocument")
+        self.assertTrue(session.calls[-1].document.filename.endswith(".xlsx"))
+        await send(button="rep:export:docx")
+        self.assertEqual(session.calls[-1].__api_method__, "sendDocument")
+        await send(button="rep:dirclear:5")
+        with identity.acting_as(101):
+            self.assertEqual(reports.directions(), {})
         await send(text="/employee")
         self.assertIn("Выберите аккаунт", session.calls[-1].text)
         await send(button="rep:person:"+reports.person_key("second"))

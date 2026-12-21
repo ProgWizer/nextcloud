@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +16,9 @@ from transcription import TranscriptionSettings, load_transcription_model, trans
 
 class TranscriptionTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict(os.environ, {}, clear=True)
+        ffmpeg = shutil.which('ffmpeg')
+        path = str(Path(ffmpeg).parent) if ffmpeg else os.defpath
+        self.env = patch.dict(os.environ, {'PATH': path}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.temp = tempfile.TemporaryDirectory()
@@ -116,12 +119,13 @@ class TranscriptionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'checksum'):
                 check_models(self.root, verify_hashes=True)
 
-    def test_transcript_names_gigaam_without_invented_language_confidence(self):
+    def test_transcript_omits_internal_model_metadata(self):
         output = self.root/'transcript.md'
         bot.write_transcript('synthetic.wav', [self.segment], None, output)
         text = output.read_text(encoding='utf-8')
-        self.assertIn('GigaAM v3 E2E RNNT', text)
-        self.assertIn('00:00:00.100–00:00:00.800', text)
+        self.assertNotIn('GigaAM', text)
+        self.assertNotIn('Модель:', text)
+        self.assertIn('00:00:00–00:00:00', text)
         self.assertNotIn('Уверенность определения языка', text)
         self.assertNotIn('принудительно', text)
 

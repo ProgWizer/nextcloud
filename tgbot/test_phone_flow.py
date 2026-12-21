@@ -74,7 +74,19 @@ class PhoneFlowTests(unittest.IsolatedAsyncioTestCase):
                 await dispatcher.feed_update(client,Update(update_id=count,callback_query=query))
             await send('/start')
             self.assertIn('Что хотите сделать?',session.calls[-1].text)
-            await send('Создать карточку')
+            self.assertEqual([button.text for row in session.calls[-1].reply_markup.keyboard for button in row],
+                             ['Главное меню', 'Мои материалы', 'Задачи'])
+            await send('Главное меню')
+            self.assertIn('Главное меню', session.calls[-1].text)
+            await send('Мои материалы')
+            self.assertIn('материал', session.calls[-1].text.lower())
+            await send('Задачи')
+            self.assertEqual('Задачи', session.calls[-1].text)
+            self.assertIn('Создать задачу', [b.text for row in session.calls[-1].reply_markup.inline_keyboard for b in row])
+            await send('/transcripts')
+            self.assertIn('Расшифровок пока нет', session.calls[-1].text)
+            await send('/task')
+            self.assertIn('Сначала я покажу черновик', session.calls[-1].text)
             await send('Подготовить баннер; срок: 2026-10-15')
             material=store.recent_materials(101)[0]
             item=store.list_items(material['draft_id'],101)[0]

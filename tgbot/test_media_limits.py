@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 import tempfile
@@ -18,7 +19,11 @@ from transcription import transcribe_file
 
 class MediaLimitTests(unittest.TestCase):
     def setUp(self):
-        self.environment=patch.dict(os.environ,{},clear=True);self.environment.start();self.addCleanup(self.environment.stop)
+        ffmpeg = shutil.which('ffmpeg')
+        path = str(Path(ffmpeg).parent) if ffmpeg else os.defpath
+        self.environment = patch.dict(os.environ, {'PATH': path}, clear=True)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup);self.root=Path(self.directory.name)
         self.source=self.root/'synthetic.wav'
         with wave.open(str(self.source),'wb') as audio:
@@ -72,13 +77,21 @@ time.sleep(30)
             self.assertTrue(not stat.exists() or stat.read_text().split()[2]=='Z')
     def test_timeout_stops_asr_grandchild_and_removes_decoded_audio(self):
         worker=ASRProcess()
-        with self.assertRaises(MediaProcessingError) as caught:worker.transcribe(self.source)
+        with self.assertRaises(MediaProcessingError) as caught:worker._transcribe_single(self.source)
         self.assertEqual(caught.exception.stage,'processing_timeout');self.assert_stopped()
+    def test_memory_guard_stops_and_reaps_worker_group(self):
+        worker=ASRProcess()
+        with patch('asr_resources.memory_ceiling_reached',side_effect=lambda rss:self.pids.exists()):
+            with self.assertRaises(MediaProcessingError) as caught:worker._transcribe_single(self.source)
+        self.assertEqual(caught.exception.stage,'memory')
+        self.assert_stopped()
+        self.assertIsNone(worker.process)
+
     def test_close_during_processing_stops_whole_group_and_frees_temp_space(self):
         from concurrent.futures import ThreadPoolExecutor
         worker=ASRProcess()
         with ThreadPoolExecutor(max_workers=1) as pool:
-            result=pool.submit(worker.transcribe,self.source)
+            result=pool.submit(worker._transcribe_single,self.source)
             until=time.monotonic()+3
             while not self.pids.exists() and time.monotonic()<until:time.sleep(.02)
             self.assertTrue(self.pids.exists());worker.close()

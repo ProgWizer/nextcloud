@@ -6,7 +6,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import bot
+import conference_import as imports
+import identity
 import media_jobs as jobs
+import talk_recording_files as files
 import workflow_store as store
 import test_media_pipeline as fixtures
 
@@ -26,8 +29,33 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         self.telegram.send_message = AsyncMock(return_value=self.status)
         self.telegram.edit_message_text = AsyncMock()
 
-    async def remote_download(self, name, destination):
+    async def remote_download(self, name, destination, **kwargs):
         Path(destination).write_bytes(b'synthetic-only-media')
+
+    async def test_talk_queue_uses_personal_source_in_the_regular_worker(self):
+        job, _ = jobs.enqueue(101, submission_key='talk:synthetic', chat_id=101,
+            file_id=imports.SOURCE, file_size=32, source_name='talk.ogg', kind='meeting',
+            original_filename='talk.ogg', stamp='synthetic', recording_target='synthetic_talk.ogg')
+        recorded = {'file_id': 99, 'etag': '"fixture"', 'size': 32}
+
+        async def verify_source(queued):
+            self.assertEqual(identity.actor_id(), 101)
+            self.assertEqual(queued['material_id'], job['material_id'])
+            return recorded
+
+        async def download(source, destination):
+            self.assertEqual(identity.actor_id(), 101)
+            self.assertEqual(source, recorded)
+            Path(destination).write_bytes(b'synthetic-only-media')
+
+        with patch.object(imports, 'source', new=AsyncMock(side_effect=verify_source)), \
+             patch.object(files, 'download', new=AsyncMock(side_effect=download)) as transfer:
+            await bot.resume_media_jobs(self.telegram)
+        transfer.assert_awaited_once()
+        self.telegram.get_file.assert_not_awaited()
+        bot.transcribe_file.assert_called_once()
+        self.assertEqual(jobs.get(job['material_id'], 101)['state'], 'done')
+        self.assertEqual(store.get_material(job['material_id'], 101)['recording_name'], 'synthetic_talk.ogg')
 
     async def test_media_intake_returns_while_other_job_holds_worker(self):
         await bot.job_lock.acquire()
@@ -38,6 +66,15 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
             bot.get_model.assert_not_awaited()
         finally:
             bot.job_lock.release()
+
+    async def test_attached_audio_goes_directly_to_transcription_without_a_mode_question(self):
+        self.message.audio = SimpleNamespace()
+        await bot.media_handler(self.message, self.telegram)
+        material = store.recent_materials(101)[0]
+        self.assertEqual(material['kind'], 'meeting')
+        self.assertEqual(jobs.get(material['id'], 101)['state'], 'queued')
+        self.assertNotIn('голосовое поручение', self.message.answer.await_args.args[0])
+        self.telegram.get_file.assert_not_awaited()
 
     async def test_expired_callback_does_not_lose_accepted_recording(self):
         await bot.media_handler(self.message,self.telegram)
@@ -91,7 +128,7 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         self.telegram.get_file.assert_awaited_once()
         final = store.get_material(original['id'],101)
         self.assertEqual(final['raw_text'],original['raw_text'])
-        self.assertEqual(final['status'],'review')
+        self.assertEqual(final['status'],'passed')
         self.assertTrue(final['checked_text'])
 
     async def test_final_checkpoint_does_not_repeat_moderation(self):
@@ -182,7 +219,7 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         names = ['one.wav','two.wav','three.wav']
         for index,name in enumerate(names):
             message = SimpleNamespace(from_user=SimpleNamespace(id=101),chat=SimpleNamespace(id=101),
-                                      message_id=50+index,answer=AsyncMock(return_value=self.status))
+                                      document=None,message_id=50+index,answer=AsyncMock(return_value=self.status))
             tasks.append(asyncio.create_task(bot.media_handler(message,self.telegram,
                 attachment_override=(f'file-{index}',name,20),selected_mode='meeting')))
             for _ in range(3):
@@ -199,14 +236,14 @@ class DurableMediaTests(unittest.IsolatedAsyncioTestCase):
         await bot.resume_media_jobs(self.telegram)
         self.assertEqual(seen,names)
         self.assertEqual(self.telegram.get_file.await_count,3)
-        self.assertTrue(all(item['status']=='review' for item in store.recent_materials(101)))
+        self.assertTrue(all(item['status']=='passed' for item in store.recent_materials(101)))
 
     async def test_progress_failure_does_not_discard_completed_material(self):
         self.message.answer.side_effect = RuntimeError('synthetic Telegram outage')
         with self.assertLogs(level='WARNING'):
             await self.submit(self.message,self.telegram,selected_mode='meeting')
         material = store.recent_materials(101)[0]
-        self.assertEqual(material['status'],'review')
+        self.assertEqual(material['status'],'passed')
         self.assertTrue(material['raw_text'])
         self.assertEqual(jobs.get(material['id'],101)['state'],'done')
 

@@ -23,6 +23,13 @@ class ReviewPersistenceTests(unittest.TestCase):
             os.environ["REVIEW_DB_PATH"] = self.previous
         self.temp.cleanup()
 
+    def test_whole_summary_edit_mode_round_trips(self):
+        mode = "protocol-replace:abcdef012345:" + "a" * 64
+        store.set_input_mode(101, mode)
+        self.assertEqual(store.get_input_mode(101), mode)
+        store.set_input_mode(101, None)
+        self.assertIsNone(store.get_input_mode(101))
+
     def test_owner_isolation_and_one_time_publish_claim(self):
         transcript = "- **00:00:01.000–00:00:04.000** Иван, подготовь смету.\n"
         draft_id = store.save_draft(101, "test.md", transcript, {
@@ -145,12 +152,16 @@ class DeckCreationTests(unittest.IsolatedAsyncioTestCase):
                 "timecode": "", "due_date": None,
             },
         }
-        with patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "http://nextcloud.example"}), \
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "http://nextcloud.example",
+                                     "REVIEW_DB_PATH": str(Path(folder) / "state.sqlite3")}), \
              patch.object(nc, "_json", new=AsyncMock(return_value={"id": 42})) as create:
+            store.initialize()
             await nc.create_card(item)
         payload = create.await_args.kwargs["json_data"]
-        self.assertIn("Ответственный: Александр", payload["description"])
-        self.assertIn("Источник: письменное поручение.", payload["description"])
+        self.assertIn("Александр · аккаунт не выбран", payload["description"])
+        self.assertEqual(payload["description"].count("Александр"), 1)
+        self.assertNotIn("Источник: письменное поручение.", payload["description"])
         self.assertNotIn("/Транскрибация встреч/", payload["description"])
 
 
@@ -220,8 +231,8 @@ class CalendarPublishingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(args.args[1].endswith("meeting-event-safe-1.ics"))
         self.assertEqual(args.kwargs["extra_headers"]["If-None-Match"], "*")
         data = args.kwargs["data"].decode("utf-8")
-        self.assertIn("DTSTART:20261015T110000Z", data)
-        self.assertIn("DTEND:20261015T114500Z", data)
+        self.assertIn("DTSTART;TZID=Europe/Moscow:20261015T140000", data)
+        self.assertIn("DTEND;TZID=Europe/Moscow:20261015T144500", data)
         unfolded = data.replace("\r\n ", "")
         self.assertIn("Расшифровка: http://nc.example/file/2", unfolded)
 

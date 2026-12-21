@@ -33,7 +33,7 @@ def initialize():
 
 
 def eligible(item):
-    return bool(item and item["kind"] == "meeting" and item["status"] in {"flagged", "review"}
+    return bool(item and item["kind"] == "meeting" and item["status"] in {"passed", "flagged", "review"}
                 and item["generation_state"] == "ready" and not item["draft_id"]
                 and item["checked_text"])
 
@@ -45,12 +45,26 @@ def body_of_copy(text):
 
 
 def clear_input(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope.pop("review", None)
+        return
     with store._connect() as db:
         db.execute("DELETE FROM material_check_inputs WHERE user_id=?", (user,))
         db.execute("UPDATE material_checks SET state='cancelled' WHERE user_id=? AND state='preview'", (user,))
 
 
 def begin_input(ident, user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        item = store.get_material(ident, user)
+        if not eligible(item):
+            return False
+        scope["review"] = {"material_id": ident, "base_version": store.material_version(item),
+                           "created_at": int(time.time())}
+        return True
     import personal_tasks
     personal_tasks.clear_input(user)
     import calendar_read
@@ -68,6 +82,10 @@ def begin_input(ident, user):
 
 
 def input_request(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        return scope.get("review")
     with store._connect() as db:
         row = db.execute("SELECT * FROM material_check_inputs WHERE user_id=?", (user,)).fetchone()
     return dict(row) if row else None
@@ -96,6 +114,7 @@ def by_receipt(receipt, user):
 
 def prepare(ident, user, text=None, *, base_version=None, receipt=None):
     """Save an immutable candidate; this is not approval or a cloud consent."""
+    from miniapp_tools import running_in_cabinet
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if receipt:
@@ -119,7 +138,8 @@ def prepare(ident, user, text=None, *, base_version=None, receipt=None):
                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
                    (token, ident, user, version, "cleaned" if text is None else "manual",
                     candidate, int(time.time()), receipt, item["checked_text"], item["policy_hash"]))
-        db.execute("DELETE FROM material_check_inputs WHERE user_id=?", (user,))
+        if not running_in_cabinet.get():
+            db.execute("DELETE FROM material_check_inputs WHERE user_id=?", (user,))
     return get(token, user)
 
 
@@ -136,7 +156,8 @@ def enqueue(token, user, chat_id):
         db.execute("UPDATE material_checks SET state='queued',chat_id=? WHERE id=?", (chat_id, token))
         db.execute("UPDATE materials SET status='review_queued',updated_at=? WHERE id=?",
                    (int(time.time()), job["material_id"]))
-        db.execute("DELETE FROM material_check_inputs WHERE user_id=?", (user,))
+        if chat_id:
+            db.execute("DELETE FROM material_check_inputs WHERE user_id=?", (user,))
     return True
 
 

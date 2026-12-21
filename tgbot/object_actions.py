@@ -109,7 +109,7 @@ def allowed(query) -> bool:
 
 
 @router.callback_query(F.data.startswith('o:'))
-async def action_callback(query: CallbackQuery) -> None:
+async def action_callback(query: CallbackQuery, *, recordings_only=False) -> None:
     if not allowed(query):
         await query.answer('Нет доступа.', show_alert=True)
         return
@@ -118,13 +118,17 @@ async def action_callback(query: CallbackQuery) -> None:
         await query.answer('Откройте объект заново.')
         return
     action = parts[1]
+    accepted_kinds = {'conference_recording', 'conference_import', 'telemost_recording',
+                      'zoom_recording'} if recordings_only else None
     if action == 'cancel':
-        store.cancel_object_action(parts[2], user_id)
+        if not store.cancel_object_action(parts[2], user_id, accepted_kinds=accepted_kinds):
+            await query.answer('Действие недоступно или уже завершено.', show_alert=True)
+            return
         await query.answer('Отменено.')
         await query.message.answer('Изменения не применены. Вернитесь к объекту или откройте список.', reply_markup=ui.help_keyboard())
         return
     if action == 'confirm':
-        claimed = store.claim_object_action(parts[2], user_id)
+        claimed = store.claim_object_action(parts[2], user_id, accepted_kinds=accepted_kinds)
         if not claimed:
             await query.answer('Подтверждение истекло или уже использовано. Откройте объект заново.', show_alert=True)
             return
@@ -135,6 +139,26 @@ async def action_callback(query: CallbackQuery) -> None:
             return
         if claimed['kind'] == 'project_summary':
             from project_summary import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'conference_recording':
+            from conference_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'conference_import':
+            from conference_ui import confirm_import
+            await confirm_import(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'telemost_recording':
+            from telemost_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'zoom_recording':
+            from zoom_ui import confirm
+            await confirm(query, claimed, parts[2])
+            return
+        if claimed['kind'] == 'conference_attendance':
+            from attendance_ui import confirm
             await confirm(query, claimed, parts[2])
             return
         if claimed['kind'] not in {'task_control', 'task_roles', 'edit', 'delete'}:

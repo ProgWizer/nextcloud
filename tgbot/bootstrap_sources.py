@@ -16,7 +16,7 @@ def bootstrap_sources():
     password=os.environ['NEXTCLOUD_PASSWORD']
     owner=os.environ['NEXTCLOUD_OWNER_USER']
     if user==owner: raise RuntimeError('A separate non-administrator bot account is required')
-    policy_folder=os.getenv('NEXTCLOUD_POLICY_FOLDER','Настройки обработки').strip('/')
+    policy_folder=os.getenv('NEXTCLOUD_POLICY_FOLDER','Транскрибатор_настройки/Промпты').strip('/')
     policy_file=os.getenv('NEXTCLOUD_POLICY_FILE','Политика проверки.md')
     if not policy_folder or policy_file in {'','.','..'} or '/' in policy_file or '\\' in policy_file:
         raise RuntimeError('Invalid configured policy path')

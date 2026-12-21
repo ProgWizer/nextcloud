@@ -24,11 +24,20 @@ def initialize():
 
 
 def clear_input(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope.pop("calendar", None)
+        return
     with store._connect() as db:
         db.execute("DELETE FROM calendar_inputs WHERE user_id=?", (user,))
 
 
 def input_request(user):
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        return scope.get("calendar")
     with store._connect() as db:
         row = db.execute("SELECT * FROM calendar_inputs WHERE user_id=?", (user,)).fetchone()
     return {**dict(row), "expired": row["created_at"] < int(clock_time.time())-1800} if row else None
@@ -37,6 +46,11 @@ def input_request(user):
 def set_input(user, kind):
     if kind not in {"range", "hours", "weekdays", "timezone", "duration", "buffer"}:
         raise ValueError("Неизвестная настройка.")
+    from miniapp_tools import cabinet_input
+    scope = cabinet_input.get()
+    if scope is not None:
+        scope["calendar"] = {"kind": kind, "expired": False}
+        return
     store.clear_edit_request(user)
     store.cancel_ready_actions(user)
     store.set_input_mode(user, None)
@@ -121,7 +135,7 @@ def properties(ics):
         if event is None or not stack or stack[-1] != "VEVENT":
             continue  # VALARM and VTIMEZONE properties do not become event fields.
         if name not in {"UID", "DTSTART", "DTEND", "DURATION", "RECURRENCE-ID", "SUMMARY", "CLASS", "STATUS",
-                        "TRANSP", "RRULE", "RDATE", "EXDATE", "EXRULE"}:
+                        "TRANSP", "RRULE", "RDATE", "EXDATE", "EXRULE", "URL", "DESCRIPTION", "LOCATION"}:
             continue
         parameters = {}
         for part in parts[1:]:
@@ -163,7 +177,7 @@ def text_property(value):
     return re.sub(r"\\([nN,;\\])", lambda match: "\n" if match[1] in "nN" else match[1], value)
 
 
-def parse_events(ics, calendar, start, end, zone):
+def parse_events(ics, calendar, start, end, zone, *, for_recording=False):
     result = []
     source_zone = ZoneInfo(calendar.get("timezone") or str(zone))
     for event in properties(ics):
@@ -201,10 +215,16 @@ def parse_events(ics, calendar, start, end, zone):
                        "title": "Занято" if private else " ".join(text_property(value("SUMMARY", "Без названия")).split())[:240],
                        "private": private, "all_day": all_day, "busy": value("TRANSP").upper() != "TRANSPARENT",
                        "calendar": str(calendar["name"])[:100], "calendar_url": calendar["url_path"]})
+        if for_recording:
+            result[-1]["recording_links"] = list(dict.fromkeys(
+                match for field in ("URL", "LOCATION", "DESCRIPTION")
+                for match in re.findall(r"https://telemost\.yandex\.ru/j/[0-9]{8,20}(?![0-9A-Za-z_/])",
+                                        text_property(value(field)))
+            ))
     return result
 
 
-async def read_calendar(calendar, start, end, zone):
+async def read_calendar(calendar, start, end, zone, *, for_recording=False):
     stamp = lambda value: value.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     body = (f'<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
             f'<d:prop><c:calendar-data><c:expand start="{stamp(start)}" end="{stamp(end)}"/>'
@@ -230,7 +250,7 @@ async def read_calendar(calendar, start, end, zone):
             if not re.search(r"\s200(?:\s|$)", propstat.findtext(DAV+"status") or ""):
                 raise ValueError("Не удалось прочитать все события календаря.")
             found = True
-            events.extend(parse_events(data.text or "", calendar, start, end, zone))
+            events.extend(parse_events(data.text or "", calendar, start, end, zone, for_recording=for_recording))
         if not found:
             raise ValueError("Не удалось прочитать все события календаря.")
     return events

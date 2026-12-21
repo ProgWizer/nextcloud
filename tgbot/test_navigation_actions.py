@@ -34,16 +34,56 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
     def confirm(self, query):
         return query.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data
 
-    async def test_help_exposes_all_commands_and_button_routes(self):
-        for command in ['start','help','task','tasks','materials','drafts','reprocess','status','cancel']:
-            self.assertIn('/'+command, ui.help_text())
-        callbacks = {b.callback_data for row in ui.help_keyboard().inline_keyboard for b in row}
-        self.assertTrue({'d:back','m:legacy','m:repair','m:diagnostics','m:cancel','m:home','m:history:0'} <= callbacks)
+    async def test_simple_menu_and_help_are_recording_only(self):
+        self.assertEqual([[button.text for button in row] for row in ui.menu_keyboard().keyboard],
+                         [['Мои материалы', 'Активные записи'], ['Главное меню']])
+        self.assertNotIn('Кабинет', ui.home_text())
+        self.assertNotIn('/task', ui.help_text())
+        for command in ['start','help','materials','reprocess','cancel']:
+            self.assertIn('/'+command, ui.reference_text())
+        callbacks = {b.callback_data for name in ('more', 'tasks', 'calendar', 'projects', 'connections')
+                     for row in ui.section(name)[1].inline_keyboard for b in row}
+        self.assertTrue({'m:active:0', 'cf:rooms:0', 'm:history:0'} <= callbacks)
+        self.assertFalse({'m:input:card', 'm:input:event', 'd:back', 'm:legacy'} & callbacks)
+        self.assertFalse({'m:diagnostics', 'm:cancel', 'm:home'} & callbacks)
         query = self.query('m:diagnostics')
         query.message.model_copy = lambda update: SimpleNamespace(**update)
         with patch.object(ui,'diagnostics_handler',new=AsyncMock(),create=True) as diagnostics:
             await ui.navigation_callback(query)
             self.assertEqual(diagnostics.await_args.args[0].from_user.id,101)
+
+    async def test_left_menu_exposes_active_commands_independently_of_the_keyboard(self):
+        import bot
+
+        def commands(*, telemost=False, zoom=False, cabinet=False):
+            return [entry.command for entry in bot.chat_commands(
+                telemost_enabled=telemost, zoom_enabled=zoom, cabinet_enabled=cabinet)]
+
+        base = commands()
+        self.assertEqual(len(base), len(set(base)))
+        self.assertEqual(set(base), {
+            'start', 'transcripts', 'materials', 'reprocess', 'conference',
+            'account', 'help', 'status', 'cancel', 'login',
+        })
+        self.assertEqual(set(commands(telemost=True, zoom=True, cabinet=True)) - set(base),
+                         {'meetings', 'telemost', 'schedule', 'zoom'})
+
+    async def test_transcripts_show_only_owned_meetings_in_date_order(self):
+        older = store.create_material(101, 'Первая встреча', 'meeting')
+        latest = store.create_material(101, 'Новая встреча', 'meeting')
+        store.create_material(101, 'Черновик поручения', 'text_card')
+        store.create_material(202, 'Чужая встреча', 'meeting')
+        with store._connect() as connection:
+            connection.execute('UPDATE materials SET created_at=0 WHERE id=?', (older,))
+        message = SimpleNamespace(answer=AsyncMock())
+        await ui.history(message, 101, transcripts=True)
+        text = message.answer.await_args.args[0]
+        self.assertLess(text.index('Новая встреча'), text.index('Первая встреча'))
+        self.assertNotIn('Черновик поручения', text)
+        self.assertNotIn('Чужая встреча', text)
+        rows = message.answer.await_args.kwargs['reply_markup'].inline_keyboard
+        self.assertEqual([row[0].callback_data for row in rows], [f'm:open:{latest}', f'm:open:{older}', 'm:home'])
+        self.assertRegex(rows[1][0].text, r'01\.01\.1970 \d\d:\d\d')
 
     async def test_durable_action_latest_owner_expiry_and_restart(self):
         resource=actions.deck_resource(1,2,3)
@@ -159,18 +199,72 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(posts),1)
             self.assertEqual(posts[0].kwargs['json_data']['permissions'],1)
             self.assertEqual(posts[0].kwargs['json_data']['shareType'],0)
-        props=b'<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><oc:fileid>123</oc:fileid></d:multistatus>'
+        path = '/remote.php/dav/files/testbot/'+nc._safe_path('Записи встреч','synthetic.ogg')
+        props=(f'<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response><d:href>{path}</d:href>'
+               '<d:propstat><d:prop><oc:fileid>123</oc:fileid><d:resourcetype/></d:prop>'
+               '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>').encode()
         with patch.object(nc,'_request',new=AsyncMock(return_value=(207,props))), \
-             patch.object(nc,'source_folder_access',new=AsyncMock(return_value=False)):
-            with self.assertRaises(nc.NextcloudError):
+             patch.object(nc,'source_folder_access',new=AsyncMock(return_value=False)) as access:
+            with self.assertRaisesRegex(nc.NextcloudError,'доступ владельцу'):
                 await nc._file_browser_link('Записи встреч','synthetic.ogg')
+            access.assert_awaited_once_with('Записи встреч')
+        with patch.object(nc, '_request', new=AsyncMock(return_value=(207, props))), \
+             patch.object(nc, 'source_folder_access', new=AsyncMock(return_value=True)), \
+             patch.dict(os.environ, {'NEXTCLOUD_PUBLIC_URL': 'https://cloud.example'}):
+            self.assertEqual(await nc._file_browser_link('Записи встреч', 'synthetic.ogg'), 'https://cloud.example/f/123')
 
     async def test_sources_show_each_result_without_inventing_missing_file(self):
         with patch.object(nc,'_file_browser_link',new=AsyncMock(side_effect=[None,'http://synthetic.invalid/file/2',nc.NextcloudError('Нет доступа')])):
-            results=await nc.material_sources({'recording_name':'synthetic.ogg','transcript_name':'synthetic.md'})
+            results=await nc.material_sources({'recording_name':'synthetic.ogg','transcript_name':'synthetic.md','cloud_saved':1})
         self.assertIsNone(results[0]['url'])
         self.assertTrue(results[1]['url'])
         self.assertEqual(results[2]['message'],'Нет доступа')
+
+    async def test_failed_new_checked_copy_does_not_link_an_old_version(self):
+        with patch.object(nc,'_file_browser_link',new=AsyncMock(return_value='http://synthetic.invalid/file/1')) as lookup:
+            results = await nc.material_sources({'transcript_name':'synthetic.md','checked_name':'','cloud_saved':0,
+                                                'failure_stage':'review_save'})
+        lookup.assert_awaited_once()
+        self.assertEqual(lookup.await_args.args[1], 'synthetic.md')
+        self.assertIsNone(results[2]['url'])
+        self.assertEqual(results[2]['message'],'Сохранение пока не подтверждено.')
+
+    async def test_disabled_browser_route_blocks_meeting_source_links_only(self):
+        source = {'source_kind':'meeting','source_name':'recording.md','source_recording_name':'recording.wav'}
+        with patch.dict(os.environ,{'NEXTCLOUD_BROWSER_FILE_LINKS':'0'}), \
+             patch.object(nc,'_file_browser_link',new=AsyncMock()) as lookup:
+            with self.assertRaisesRegex(nc.SourceLinksUnavailable,'Браузерные ссылки'):
+                await nc.resolve_source_links(source)
+            self.assertEqual(await nc.resolve_source_links({**source,'source_kind':'text'}),[])
+            lookup.assert_not_awaited()
+
+    async def test_linked_material_requires_its_confirmed_transcript_filename(self):
+        material = store.create_material(101,'display.md','meeting')
+        draft = store.save_draft(101,'display.md','Синтетическая копия',
+            {'wiki_draft':{'title':'Протокол','body':'Итог'}},source_recording_name='fixture.wav',material_id=material)
+        item = store.list_items(draft,101)[0]
+        with patch.object(nc,'_file_browser_link',new=AsyncMock(return_value='https://example.test/file')) as lookup:
+            with self.assertRaisesRegex(nc.SourceLinksUnavailable,'Сохранение исходной расшифровки'):
+                await nc.resolve_source_links(item)
+            lookup.assert_not_awaited()
+            store.update_material(material,101,transcript_name='confirmed.md')
+            await nc.resolve_source_links(store.get_item(item['id'],101))
+        self.assertEqual([call.args[1] for call in lookup.await_args_list],['fixture.wav','confirmed.md'])
+
+    async def test_source_lost_after_preflight_leaves_wiki_pending_without_a_write(self):
+        draft = store.save_draft(101,'fixture.md','Синтетическая копия',
+            {'wiki_draft':{'title':'Протокол','body':'Итог'}},source_recording_name='fixture.wav')
+        item = store.list_items(draft,101)[0]
+        store.change_payload(item['id'],101,{'collective_id':5,'collective_name':'Синтетика'})
+        query = self.query(f'r:publish:{item["id"]}')
+        with patch.object(nc,'list_collectives',new=AsyncMock(return_value=[{'id':5}])), \
+             patch.object(nc,'_file_browser_link',new=AsyncMock(side_effect=[
+                 'https://example.test/recording','https://example.test/transcript',None])), \
+             patch.object(nc,'_json',new=AsyncMock()) as request:
+            await review.publish_callback(query)
+        request.assert_not_awaited()
+        self.assertEqual(store.get_item(item['id'],101)['status'],'pending')
+        self.assertIn('Оригинальная запись',query.message.answer.await_args.args[0])
 
     async def test_all_destination_pages_and_empty_stack_have_navigation(self):
         from card_draft import draft_from_text
@@ -199,7 +293,7 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
              patch('bot.get_model',new=AsyncMock()) as model:
             await bot.media_handler(message,SimpleNamespace(),selected_mode='meeting')
             model.assert_not_awaited()
-            self.assertIn('редактируется',message.answer.await_args.args[0])
+        self.assertIn('/cancel', message.answer.await_args.args[0])
 
     async def test_destination_creation_is_owner_confirmed_and_single_use(self):
         from card_draft import draft_from_text
@@ -234,7 +328,7 @@ class NavigationActionsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(nc,'_json',new=AsyncMock(return_value=card)) as request:
             await nc.update_card(1,2,card,{'title':'Новое название'})
         self.assertEqual(request.await_args.kwargs['json_data']['owner'],'testbot')
-        self.assertEqual(request.await_args.kwargs['json_data']['duedate'],card['duedate'])
+        self.assertEqual(request.await_args.kwargs['json_data']['duedate'], '2026-10-14T21:00:00+00:00')
 
     async def test_legacy_foreign_host_cannot_target_current_server_by_same_id(self):
         item={'status':'done','kind':'task','payload':{'board_id':1,'stack_id':2},

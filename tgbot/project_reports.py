@@ -1,16 +1,18 @@
 """Source-based on-demand office and employee reports; no invented retrospective state."""
 import asyncio
-from datetime import datetime, timezone
 import hashlib
 import json
 import time
 
 import identity
+import conference_attendance as attendance
 import nextcloud_objects as nc
 import project_history as history
 import task_control
 import task_schema
 import workflow_store as store
+import display_dates as dates
+import activity_text
 
 
 def initialize():
@@ -117,7 +119,7 @@ async def snapshot(board_id=None):
             "version": fingerprint([(row["board"]["id"], row["stack"]["id"], row["card"]) for row in rows])}
 
 
-async def participants(snapshot, events=()):
+async def participants(snapshot, events=(), attendance_entries=()):
     """Exact account IDs from accessible boards, native roles or visible activity."""
     people, warnings = {}, []
     sem = asyncio.Semaphore(4)
@@ -138,6 +140,8 @@ async def participants(snapshot, events=()):
     for event in events:
         if event["actor_uid"]:
             people.setdefault(event["actor_uid"], {"uid": event["actor_uid"], "name": event["actor_uid"]})
+    for observation in attendance_entries:
+        people.setdefault(observation['uid'],{'uid':observation['uid'],'name':observation['uid']})
     return sorted(people.values(), key=lambda person: (person["name"], person["uid"])), warnings
 
 
@@ -161,15 +165,14 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     owner = history.context()
     current = await snapshot(board)
     changes = await history.collect(first, last, board=board)
-    people, people_notes = await participants(current, changes["events"])
-    if employee is not None and employee not in {person["uid"] for person in people}:
-        raise ValueError("Аккаунт сотрудника не подтверждён доступными участниками, ролями или историей за период.")
     labels = directions()
     selected = {int(entry["id"]) for entry in current["boards"]}
     if direction is not None:
         selected = {ident for ident in selected if labels.get(ident) == direction}
         if not selected:
             raise ValueError("В этом направлении нет доступных досок. Проверьте настройку направления.")
+    observed = await attendance.collect(first,last,selected) if employee is not None else {'entries':[],'warnings':[],'status':''}
+    people, people_notes = await participants(current, changes['events'])
     rows = [row for row in current["tasks"] if int(row["board"]["id"]) in selected and
             (employee is None or related(row, employee))]
     events = [event for event in changes["events"] if
@@ -184,10 +187,16 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     if after["version"] != current["version"] or fingerprint(after["boards"]) != fingerprint(current["boards"]):
         raise ValueError("Карточки или права изменились при сборе отчёта. Повторите запрос.")
     events, history_notes = await history.revalidate(events)
+    observed['entries'],attendance_notes = await attendance.revalidate(observed['entries'])
+    known = {person['uid']:person for person in people}
+    for entry in observed['entries']:known.setdefault(entry['uid'],{'uid':entry['uid'],'name':entry['uid']})
+    people = sorted(known.values(),key=lambda value:(value['name'],value['uid']))
+    if employee is not None and employee not in known:
+        raise ValueError('Аккаунт сотрудника не подтверждён доступными участниками, ролями, историей или наблюдениями Talk за период.')
     await identity.validate_current()
     if history.context() != owner:
         raise ValueError("Личное подключение изменилось. Повторите запрос.")
-    notes = current["warnings"]+after["warnings"]+people_notes+changes["warnings"]+history_notes
+    notes = current["warnings"]+after["warnings"]+people_notes+changes["warnings"]+history_notes+observed['warnings']+attendance_notes
     notes += ["Срез задач показывает состояние на момент запроса и не восстанавливает назначения и статусы на прошлую дату.",
               "В результаты периода входят только завершения с подтверждённой датой в текущем источнике.",
               "Нерешённые вопросы вне карточек и неподтверждённое участие во встречах в выводах не восстанавливаются."]
@@ -200,22 +209,32 @@ async def build(first, last, *, board=None, employee=None, direction=None):
     if not labels:
         notes.append("Направления не заданы; отчёт сгруппирован по проектным доскам.")
     return {"first": first, "last": last, "employee": employee, "direction": direction,
+            "source_version": current["version"], "source_boards": fingerprint(current["boards"]),
             "as_of": int(time.time()), "results": results, "open": open_tasks, "unassigned": unassigned,
             "events": events, "people": people, "boards": [entry for entry in current["boards"] if int(entry["id"]) in selected],
             "directions": labels, "warnings": list(dict.fromkeys(notes)), "history_since": changes["observed_since"],
-            "attendance": [], "attendance_status": "Нет подключённого подтверждённого источника участия во встречах."}
+            "attendance": [entry for entry in observed['entries'] if entry['uid']==employee],
+            "attendance_status": observed['status']}
 
 
-def render(report):
+def person_name(report, uid, unknown="Имя не указано"):
+    return next((person["name"] for person in report.get("people", [])
+                 if person["uid"] == uid and person["name"] != uid), unknown)
+
+
+def render(report, *, telegram=False):
     """Plain text pages and same-origin native source URLs for Telegram."""
     lines, links = [], {}
     def source(title, url):
+        if telegram:
+            from protocol_links import markdown_label
+            return f"[{markdown_label(title)}]({url})"
         if url not in links:
             links[url] = (len(links)+1, title)
         return f'[{links[url][0]}]'
     def task_line(row):
         card, meta = row["card"], row["meta"] or {}
-        people = ", ".join(person["name"]+" ("+person["uid"]+")" for person in row["assignees"]) or "не назначен"
+        people = ", ".join(person["name"] for person in row["assignees"]) or "не назначен"
         role = ""
         if report["employee"]:
             uid = report["employee"]
@@ -225,38 +244,60 @@ def render(report):
             if uid in {person["uid"] for person in meta.get("controllers", [])}:
                 names.append("контролирующий")
             role = "  Роль сотрудника: "+", ".join(names)+"\n"
-        return (f'{card.get("title") or "Без названия"} {source(str(card.get("title") or "Карточка"), row["url"])}\n'+role+
-                f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {str(card.get("duedate") or "не указан")[:60]}\n'
+        link = source(str(card.get("title") or "Карточка"), row["url"])
+        title = f"- {link}" if telegram else f'{card.get("title") or "Без названия"} {link}'
+        if telegram:
+            result = str(meta.get("result") or "").strip()
+            return (f'{title}\n  {task_control.LABELS[row["state"]]} · {people[:180]} · срок {dates.due(card.get("duedate"))}'
+                    + ("\n" + role.rstrip() if role else "")
+                    + (f"\n  Результат: {result[:450]}" if result else ""))
+        return (f'{title}\n'+role+
+                f'  {task_control.LABELS[row["state"]]} · исполнитель: {people[:250]}; срок: {dates.due(card.get("duedate"))}\n'
                 f'  Заявленный результат: {str(meta.get("result") or "не указан")[:800]}')
-    kind = "Отчёт по сотруднику "+report["employee"] if report["employee"] else "Отчёт проектного офиса"
-    lines += [kind, f'Период: {report["first"]} — {report["last"]}',
-              "Текущий срез: "+datetime.fromtimestamp(report["as_of"], timezone.utc).isoformat(timespec="seconds"),
+    kind = "Отчёт по сотруднику "+person_name(report, report["employee"]) if report["employee"] else "Отчёт проектного офиса"
+    lines += [kind, f'Период: {dates.day(report["first"])} — {dates.day(report["last"])}',
+              "Текущий срез: "+dates.moment(report["as_of"]),
               f'По прочитанным данным: результаты периода — {len(report["results"])}; текущие незавершённые — {len(report["open"])}; '
               f'без личного исполнителя: {len(report["unassigned"])}.']
+    if telegram:
+        lines.clear()
     groups = {}
     for board in report["boards"]:
         label = report["directions"].get(int(board["id"]), "Без направления")
         groups.setdefault(label, []).append(board)
     for direction, boards in sorted(groups.items()):
-        lines += ["", "Направление: "+direction]
+        if not telegram or direction != "Без направления":
+            lines += ["", ("## " if telegram else "") + "Направление: "+direction]
         for board in boards:
             bid = int(board["id"])
-            lines += ["", "Проект: "+str(board.get("title") or bid)]
+            lines += ["", ("## " if telegram else "") + "Проект: "+str(board.get("title") or bid)]
             for key, title in (("results", "Завершено за период"), ("open", "Остаётся в работе на момент запроса")):
                 rows = [row for row in report[key] if int(row["board"]["id"]) == bid]
-                lines += [title+f": {len(rows)}"]
+                if telegram and not rows:
+                    continue
+                lines.append(f"### {title} · {len(rows)}" if telegram else f"{title}: {len(rows)}")
                 lines += [task_line(row) for row in rows]
-    lines += ["", f'Зарегистрированные действия за период: {len(report["events"])}']
+    lines += ["", ("## " if telegram else "") + f'Зарегистрированные действия за период: {len(report["events"])}']
     for event in report["events"]:
         resource = event["resource"]
-        lines += [f'{datetime.fromtimestamp(event["occurred_at"], timezone.utc).isoformat(timespec="seconds")} · '
-                  f'{event["actor_uid"] or "автор не указан"} · '
-                  f'{source(resource["title"], resource["url"])} {event["subject"][:1000]}']
+        lines += [("- " if telegram else "") + f'{dates.moment(event["occurred_at"])} · '
+                  f'{person_name(report, event["actor_uid"], "Автор не указан")} · '
+                  f'{source(resource["title"], resource["url"])} {activity_text.display(event)[:1000]}']
     if report["employee"]:
-        lines += ["", "Подтверждённое участие во встречах", report["attendance_status"]]
-    lines += ["", "Неполнота данных", *report["warnings"]]
+        lines += ["", ("## " if telegram else "") + "Подтверждённое участие во встречах", report["attendance_status"]]
+        for entry in report['attendance']:
+            first = dates.moment(entry['first_seen'])
+            last = dates.moment(entry['last_seen'])
+            call = dates.moment(entry['call_start'])
+            lines += [f'{entry["room_title"]} · проект: {entry["board_title"]} '
+                      f'{source("Talk: "+entry["room_title"],entry["url"])}\n'
+                      f'  Звонок начался: {call}; подтверждённых наблюдений: {entry["samples"]}.\n'
+                      f'  Первое наблюдение в периоде: {first}; последнее: {last}. '
+                      'Непрерывность и длительность участия не установлены.']
+    lines += ["", ("## Как читать данные" if telegram else "Неполнота данных"), *report["warnings"]]
     if report["history_since"]:
-        lines.append("Начало наблюдений: "+datetime.fromtimestamp(report["history_since"], timezone.utc).isoformat(timespec="seconds"))
-    lines += ["", "Источники"]
-    lines += [f'[{number}] {title}: {url}' for url, (number, title) in links.items()]
-    return "\n\n".join(lines)
+        lines.append("Начало наблюдений: "+dates.moment(report["history_since"]))
+    if not telegram:
+        lines += ["", "Источники"]
+        lines += [f'[{number}] {title}: {url}' for url, (number, title) in links.items()]
+    return "\n\n".join(lines).strip()

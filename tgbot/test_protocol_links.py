@@ -25,19 +25,26 @@ URL = BASE + "/apps/collectives/Проекты/Протокол?fileId=801"
 
 
 class ManagedSectionTests(unittest.TestCase):
+    def test_old_transcript_processing_date_is_rendered_in_moscow(self):
+        from display_dates import transcript_dates
+
+        self.assertEqual(transcript_dates("- Дата обработки: 2026-11-15 13:59:27 +0000"),
+                         "- Дата обработки: 15.11.2026 16:59 МСК")
+
     def test_replace_preserves_manual_content_and_is_idempotent(self):
+        previous = links.section([]).rstrip("\n")
         first = links.replace_section("# Статья\n\nРучное дополнение\n", links.section([]))
         before = first + "\nПоследняя ручная строка без перевода"
         changed = links.replace_section(before, links.section([{
-            "title": "Задача", "url": BASE+"/apps/deck/#/board/1/card/11", "board_id": 1, "card_id": 11}]))
+            "title": "Задача", "url": BASE+"/apps/deck/#/board/1/card/11", "board_id": 1, "card_id": 11, "board_name": "Проект"}]), previous)
         self.assertTrue(changed.startswith("# Статья\n\nРучное дополнение\n"))
         self.assertTrue(changed.endswith("\nПоследняя ручная строка без перевода"))
-        self.assertEqual(changed.count(links.PREFIX), 1)
-        self.assertEqual(links.replace_section(changed, links.section([{
-            "title": "Задача", "url": BASE+"/apps/deck/#/board/1/card/11", "board_id": 1, "card_id": 11}])), changed)
+        self.assertNotIn(links.PREFIX, changed)
+        self.assertIn('доска «Проект»', changed)
 
     def test_manual_corruption_unknown_version_and_duplicate_blocks_are_preserved(self):
-        original = links.replace_section("", links.section([]))
+        section = links.section([])
+        original = links.PREFIX + "v1:" + links.digest(section) + " -->\n" + section + links.END
         documents = (original.replace("пока нет", "здесь есть"), original.replace(":v1:", ":v99:"),
                      original+original, links.PREFIX+"partial", links.END)
         for document in documents:
@@ -46,10 +53,10 @@ class ManagedSectionTests(unittest.TestCase):
 
     def test_native_titles_cannot_inject_markdown_links(self):
         text = links.section([{"title": "Тест](https://other.example)\n<script>",
-                               "url": BASE+"/apps/deck/#/board/1/card/11", "card_id": 11, "board_id": 1}])
+                               "url": BASE+"/apps/deck/#/board/1/card/11", "card_id": 11, "board_id": 1, "board_name": "Проект"}])
         self.assertIn(r"Тест\]", text)
         self.assertIn(r"\<script\>", text)
-        self.assertIn("ID 11, доска 1", text)
+        self.assertIn("доска «Проект»", text)
 
 
 class ProtocolLinkFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -147,11 +154,11 @@ class ProtocolLinkFlowTests(unittest.IsolatedAsyncioTestCase):
         button = await self.stage()
         self.assertNotIn("/card/11", self.text)  # preview does not write
         await self.confirm(button)
-        self.assertIn("ID 11, доска 1", self.text)
+        self.assertIn("доска «Проект»", self.text)
         self.assertIn("Настоящее название 11", self.text)
         self.publish_task(1, 12)
         await self.confirm(await self.stage())
-        self.assertEqual(self.text.count(links.PREFIX), 1)
+        self.assertNotIn(links.PREFIX, self.text)
         self.assertEqual(self.text.count("/card/11)"), 1)
         self.assertEqual(self.text.count("/card/12)"), 1)
         self.assertEqual(len(self.posts), 1)
@@ -160,10 +167,23 @@ class ProtocolLinkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.puts), count)
         self.assertIn("уже актуальны", self.query.message.answer.await_args.args[0])
 
+    async def test_automatic_project_publication_requires_verified_destination_and_runs_once(self):
+        draft = store.save_draft(101, "meeting.md", "Согласованный текст", {
+            "wiki_draft": {"title": "Итоги", "body": "Краткий итог"},
+        })
+        with patch("project_wiki.article_destination", new=AsyncMock(return_value={})) as destination:
+            self.assertFalse(await review.publish_project_article(self.query.message, draft, 101))
+            destination.assert_awaited_once()
+        with patch("project_wiki.article_destination", new=AsyncMock(
+                   return_value={"collective_id": 5, "collective_name": "Проекты"})):
+            self.assertTrue(await review.publish_project_article(self.query.message, draft, 101))
+            self.assertFalse(await review.publish_project_article(self.query.message, draft, 101))
+        self.assertEqual(len(self.posts), 1)
+
     async def test_article_created_after_cards_has_actual_ids_immediately(self):
         self.publish_task()
         await nc.create_collective_page(self.wiki)
-        self.assertIn("ID 11, доска 1", self.text)
+        self.assertIn("доска «Проект»", self.text)
         self.assertIn("## Полная расшифровка после проверки", self.text)
         self.assertIn("Подготовить план", self.text)
 
@@ -183,7 +203,7 @@ class ProtocolLinkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.publish_task(1, 12)
         await self.confirm(await self.stage())
         self.assertTrue(self.text.endswith("Проверено владельцем: добавить приложение."))
-        self.text = self.text.replace("ID 11", "ID вручную")
+        self.text = self.text.replace("доска «Проект»", "Название изменено")
         self.version += 1
         with self.assertRaisesRegex(ValueError, "вручную"):
             await self.stage()

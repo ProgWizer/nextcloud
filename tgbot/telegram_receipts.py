@@ -6,9 +6,40 @@ import time
 
 from aiogram import Dispatcher
 from aiogram.dispatcher.event.bases import UNHANDLED
-from aiogram.types import Update
+from aiogram.types import ReplyKeyboardRemove, Update
 
 import workflow_store as store
+
+KEYBOARD_REVISION = 4
+
+
+def initialize_keyboard():
+    with store._connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS telegram_keyboards(
+            telegram_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)""")
+
+
+async def refresh_keyboard(bot, user, update):
+    from material_ui import menu_keyboard
+
+    with store._connect() as db:
+        previous = db.execute("SELECT revision FROM telegram_keyboards WHERE telegram_id=?", (user,)).fetchone()
+    if previous and previous[0] == KEYBOARD_REVISION:
+        return
+    message = update.message or update.callback_query.message
+    if message.chat.type != "private" or message.chat.id != user:
+        return
+    try:
+        await bot.send_message(user, "Обновляю кнопки под полем сообщения.", reply_markup=ReplyKeyboardRemove())
+        command = (update.message.text or "").split() if update.message else []
+        if not command or command[0].split("@")[0] != "/start" or len(command) > 1:
+            await bot.send_message(user, "Нижние кнопки обновлены. Все команды находятся слева.",
+                                   reply_markup=menu_keyboard())
+    except Exception as exc:
+        logging.warning("Telegram keyboard refresh deferred (%s)", type(exc).__name__)
+        return
+    with store._connect() as db:
+        db.execute("INSERT OR REPLACE INTO telegram_keyboards VALUES(?,?)", (user, KEYBOARD_REVISION))
 
 
 def text_key(message, user_id):
@@ -28,11 +59,16 @@ def identity(bot_id, update):
 
 
 def receive(bot_id, update, allowed):
+    from identity_ui import is_credential_reply
+    if is_credential_reply(update.message, bot_id):
+        return None
     owner = identity(bot_id,update)
     if owner is None or owner[1] not in allowed:
         return None
     key,user,chat = owner
-    payload = update.model_dump_json(exclude_none=True)
+    # Save fields received from Telegram, including nested objects. Aiogram adds
+    # non-JSON Default values to missing fields such as link preview options.
+    payload = update.model_dump_json(exclude_none=True, exclude_unset=True)
     now = int(time.time())
     with store._connect() as connection:
         connection.execute('''INSERT OR IGNORE INTO telegram_receipts
@@ -82,6 +118,13 @@ def may_replay(update):
     if message is None:
         return False
     user = message.from_user.id
+    from telemost_ui import links
+    if links(message):
+        # Durable telemost_inputs prevents a replay from starting a second capture,
+        # even when the original meeting has already ended before recovery.
+        return True
+    if store.get_input_mode(user) in {"direction", "telemost"}:
+        return False
     from review_ui import _deck_edit_requests
     from personal_tasks import get_input
     from calendar_read import input_request
@@ -99,12 +142,14 @@ def may_replay(update):
 
 
 class DurableDispatcher(Dispatcher):
-    def __init__(self, allowed_user_ids, **kwargs):
+    def __init__(self, allowed_user_ids, *, refresh_keyboards=False, **kwargs):
         super().__init__(**kwargs)
         from identity_ui import IdentityMiddleware
         self.update.outer_middleware(IdentityMiddleware())
         self.allowed_user_ids = allowed_user_ids
+        self.refresh_keyboards = refresh_keyboards
         self.owner_locks = {}
+        self.owner_revisions = {}
 
     async def _listen_updates(self, bot, **kwargs):
         async for update in super()._listen_updates(bot, **kwargs):
@@ -114,6 +159,15 @@ class DurableDispatcher(Dispatcher):
             yield update
 
     async def feed_update(self, bot, update, **kwargs):
+        from identity_ui import credential_reply, is_credential_reply
+        if is_credential_reply(update.message, bot.id):
+            user = update.message.from_user.id
+            async with self.owner_locks.setdefault(user, asyncio.Lock()):
+                try:
+                    await credential_reply(update.message.as_(bot), user in self.allowed_user_ids())
+                except Exception as exc:
+                    logging.warning("Credential update could not be processed (%s)", type(exc).__name__)
+            return None
         owner = receive(bot.id,update,self.allowed_user_ids())
         if owner is None:
             return await super().feed_update(bot,update,**kwargs)
@@ -121,7 +175,10 @@ class DurableDispatcher(Dispatcher):
         async with self.owner_locks.setdefault(user,asyncio.Lock()):
             if not claim(key,may_replay(update)):
                 return UNHANDLED
+            self.owner_revisions[user] = self.owner_revisions.get(user, 0) + 1
             try:
+                if self.refresh_keyboards and chat == user:
+                    await refresh_keyboard(bot, user, update)
                 result = await super().feed_update(bot,update,**kwargs)
             except Exception as exc:
                 finish(key,'attention')

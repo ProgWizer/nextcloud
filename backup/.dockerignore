@@ -1,5 +1,0 @@
-*
-!Dockerfile
-!backup.py
-!runtime_images.py
-!restore_check.py

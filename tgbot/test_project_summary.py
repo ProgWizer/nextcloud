@@ -168,6 +168,9 @@ class SummaryTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first["page_id"], first["card_id"]), (second["page_id"], second["card_id"]))
         self.assertEqual(len(self.posts()), 2)
         self.assertTrue(any("/files/second/" in path for _, path in self.calls))
+        with store._connect() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT user_id FROM project_recording_pages")},
+                             {101, 202})
 
     async def test_manual_additions_preserved_in_both_objects(self):
         saved = await self.publish()
@@ -176,11 +179,13 @@ class SummaryTests(HistoryFixture, unittest.IsolatedAsyncioTestCase):
         card = next(card for card in self.cards[5] if card["id"] == saved["card_id"])
         card["description"] += "\nРучная заметка координатора.\n"
         card.update(duedate="2026-11-30T09:00:00+03:00", done=None, order=17)
-        self.cards[5][0]["duedate"] = "2026-10-25T10:00:00+03:00"
+        self.cards[5][0].update(duedate="2026-10-25T10:00:00+03:00", done="2026-10-24T07:00:00+00:00")
         await self.publish()
         self.assertTrue(self.texts[saved["page_id"]].endswith("Общий статус: ожидаем решение заказчика.\n"))
         self.assertTrue(card["description"].endswith("Ручная заметка координатора.\n"))
-        self.assertEqual((card["duedate"], card["order"]), ("2026-11-30T09:00:00+03:00", 17))
+        self.assertIn("завершено по текущим карточкам: 1", card["description"])
+        self.assertEqual(datetime.fromisoformat(card["duedate"]), datetime(2026, 11, 30, 6, tzinfo=timezone.utc))
+        self.assertEqual(card["order"], 17)
         self.assertEqual(len(self.posts()), 2)
 
     async def test_hand_edited_managed_block_refuses_overwrite(self):

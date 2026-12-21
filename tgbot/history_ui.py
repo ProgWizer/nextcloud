@@ -12,6 +12,8 @@ from aiogram.types import InlineKeyboardButton
 import material_ui as ui
 import project_history as history
 import workflow_store as store
+import display_dates as dates
+import activity_text
 
 router = Router(name="project_history")
 LABEL = "История проектов"
@@ -71,10 +73,9 @@ async def show(message, user, page=0):
     rows = result["events"]
     last = max(0, (len(rows)-1)//6)
     page = min(max(0, page), last)
-    zone = ZoneInfo(os.getenv("MEETING_TIMEZONE", "Europe/Moscow"))
-    def moment(stamp):
-        return datetime.fromtimestamp(stamp, zone).strftime("%d.%m.%Y %H:%M %Z")
-    lines = [f'История: {value["first"]} — {value["last"]}',
+    moment = dates.moment
+    rows = [{**row, "subject": activity_text.display(row)} for row in rows]
+    lines = [f'История: {dates.day(value["first"])} — {dates.day(value["last"])}',
              f'Найдено: {len(rows)}; страница {page+1}/{last+1}.',
              "Начало наблюдений: "+(moment(result["observed_since"]) if result["observed_since"] else "нет успешного чтения")]
     coverage = result["coverage"]

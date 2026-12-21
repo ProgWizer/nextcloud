@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import nextcloud_objects as nc
 import task_index as index
 import task_schema as schema
+import task_metadata_store as metadata_store
 import task_role_ui as role_ui
 import workflow_store as store
 import object_actions
@@ -30,7 +31,8 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(suffix, "")
         self.assertEqual(restored["controllers"], USERS)
         self.assertIn("Исполнитель", text)
-        self.assertIn(CARD["duedate"], text)
+        self.assertIn("21.10.2026 в 12:00", text)
+        self.assertNotIn(CARD["duedate"], text)
         self.assertIn("достаточно одного", text)
         self.assertEqual(schema.render(text, CARD, restored), text)
         self.assertEqual(schema.render(text + "\nРучное дополнение", CARD, restored).count("\nРучное дополнение"), 1)
@@ -147,6 +149,49 @@ class IndexTests(StoreFixture, unittest.TestCase):
 
 
 class AdapterTests(StoreFixture, unittest.IsolatedAsyncioTestCase):
+    def restored_meta(self, description):
+        self.assertNotIn('meeting-bot:task', description)
+        restored = metadata_store.hydrate([CARD | {'description': description}])[0]
+        return schema.parse(restored['description'])[2]
+
+    async def test_removing_legacy_marker_preserves_table_and_manual_prose(self):
+        old = schema.render(CARD['description'], CARD, schema.metadata(USERS))
+        plain, _ = metadata_store.detach(old)
+        after = CARD | {'description': plain}
+        with patch.object(nc, '_json', new=AsyncMock(side_effect=[CARD | {'description': old}, after, after])) as remote:
+            self.assertTrue(await nc.clean_legacy_task_description(1, 3, 17, old))
+        self.assertEqual(remote.await_args_list[1].kwargs['json_data']['description'], plain)
+        self.assertEqual(self.restored_meta(plain + '\nДополнение')['controllers'], USERS)
+        with self.assertRaises(schema.TaskFormatError):
+            self.restored_meta(plain.replace('| План |', '| Правка |'))
+
+    async def test_existing_task_source_labels_keep_urls_and_task_control_state(self):
+        import task_control
+        urls = ['https://cloud.example/apps/files/files/42?openfile=true',
+                'https://cloud.example/apps/files/files/43?openfile=true']
+        sources = ['Оригинальная запись: ' + urls[0], 'Расшифровка: ' + urls[1]]
+        original = CARD | {'description': schema.render('Ручной текст', CARD, schema.metadata(USERS, sources=sources, result='Готово'))}
+        meta, native = task_control.transition(original, 'worker', 'submit')
+        card = {**original, **native}
+        original_format = schema._source_lines
+        with patch.object(schema, '_source_lines', side_effect=lambda lines: original_format(lines, canonical=False)):
+            old = schema.render(original['description'], card, meta)
+        plain, managed = metadata_store.detach(old)
+        metadata_store.remember(CARD['id'], plain, managed)
+        card['description'] = plain
+        expected, _ = metadata_store.detach(schema.refresh_source_labels(old))
+        with patch.object(nc, '_json', new=AsyncMock(side_effect=[card, {}, card | {'description': expected}])) as remote:
+            self.assertTrue(await nc.refresh_task_source_labels(1, 3, 17, plain))
+        raw = remote.await_args_list[1].kwargs['json_data']['description']
+        self.assertIn('[Оригинальная запись](https://cloud.example/f/42)', raw)
+        self.assertIn('[Расшифровка](https://cloud.example/f/43)', raw)
+        self.assertNotIn('openfile=true', raw)
+        self.assertNotIn(schema.START, raw)
+        stored = metadata_store.hydrate([card | {'description': raw}])[0]
+        self.assertEqual(task_control.state(stored), 'review')
+        self.assertEqual(schema.parse(stored['description'])[2]['sources'], sources)
+        self.assertEqual(schema.refresh_source_labels(stored['description']), stored['description'])
+
     async def test_prewrite_read_failure_is_cancelled_but_uncertain_write_is_blocked(self):
         resource = object_actions.deck_resource(1, 3, 17)
         for failed_write in (False, True):
@@ -177,21 +222,22 @@ class AdapterTests(StoreFixture, unittest.IsolatedAsyncioTestCase):
         with patch.object(nc, "_json", new=AsyncMock(return_value={})) as remote:
             await nc.update_card(1, 3, card, {"task_result": "Новый результат"})
         payload = remote.await_args.kwargs["json_data"]
-        meta = schema.parse(payload["description"])[2]
+        meta = self.restored_meta(payload["description"])
         self.assertEqual(meta["result"], "Новый результат")
         self.assertEqual(meta["controllers"], USERS)
-        self.assertEqual(payload["duedate"], CARD["duedate"])
+        self.assertEqual(payload["duedate"], "2026-10-21T09:00:00+00:00")
         self.assertEqual(payload["done"], CARD["done"])
 
     async def test_role_update_preserves_native_state_and_old_description(self):
         with patch.object(nc, "_json", new=AsyncMock(return_value={})) as remote:
             await nc.update_card(1, 3, CARD, {}, task_metadata=schema.metadata(USERS, project="Проект", stage="В работе"))
         payload = remote.await_args.kwargs["json_data"]
-        for field in ("title", "duedate", "order", "done", "archived"):
+        for field in ("title", "order", "done", "archived"):
             self.assertEqual(payload[field], CARD[field])
+        self.assertEqual(payload["duedate"], "2026-10-21T09:00:00+00:00")
         self.assertEqual(payload["owner"], "owner")
         self.assertTrue(payload["description"].startswith(CARD["description"]))
-        self.assertEqual(schema.parse(payload["description"])[2]["controllers"], USERS)
+        self.assertEqual(self.restored_meta(payload["description"])["controllers"], USERS)
 
     async def test_text_edit_keeps_existing_role_metadata(self):
         card = CARD | {"description": schema.render("old", CARD, schema.metadata(USERS, sources=["source"]))}
@@ -200,20 +246,22 @@ class AdapterTests(StoreFixture, unittest.IsolatedAsyncioTestCase):
         description = remote.await_args.kwargs["json_data"]["description"]
         self.assertTrue(description.startswith("changed"))
         self.assertIn("| New |", description)
-        self.assertEqual(schema.parse(description)[2]["controllers"], USERS)
+        self.assertEqual(self.restored_meta(description)["controllers"], USERS)
         self.assertIn("source", description)
 
     async def test_creation_contains_table_and_only_assigns_the_executor(self):
         item = copy.deepcopy(self.item)
         item["payload"].update(controllers=USERS, assignee_uid="worker", assignee_name="Исполнитель",
-                               board_name="Проект", stack_name="В работе")
+                               board_name="Проект", stack_name="В работе", due_date="2026-11-10T17:20:00+03:00")
         with patch.object(nc, "_json", new=AsyncMock(side_effect=[{"id": 17}, {}])) as remote, \
              patch.object(nc, "resolve_source_links", new=AsyncMock(return_value=["[Источник](https://example.test/source)"])), \
              patch.dict(os.environ, {"NEXTCLOUD_PUBLIC_URL": "https://example.test"}):
             url = await nc.create_card(item)
+            self.assertEqual(self.restored_meta(remote.await_args_list[0].kwargs['json_data']['description'])['controllers'], USERS)
         self.assertIn("/card/17", url)
-        body = remote.await_args_list[0].kwargs["json_data"]["description"]
-        self.assertEqual(schema.parse(body)[2]["controllers"], USERS)
+        payload = remote.await_args_list[0].kwargs["json_data"]
+        self.assertEqual(payload["duedate"], "2026-11-10T14:20:00+00:00")
+        body = payload["description"]
         self.assertIn("[Источник](https://example.test/source)", body)
         self.assertEqual(remote.await_args_list[1].kwargs["json_data"], {"userId": "worker"})
 

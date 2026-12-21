@@ -1,2 +1,0 @@
-FROM nextcloud-tgbot:before-prompt-20261010t170342z
-COPY moderation.py test_prompt_policy.py moderation_policy.md /app/

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import quote
 
@@ -21,25 +22,30 @@ from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import Command
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.types import BotCommand, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (BotCommand, BotCommandScopeChat, Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+                           MenuButtonCommands, MenuButtonWebApp, WebAppInfo)
 import nextcloud_objects as nc
 from moderation import mask_obvious_secrets, fetch_policy, moderate_transcript, render_processed_copy, unload_moderator
 from transcription import TranscriptionSettings, load_transcription_model
 from asr_process import ASRProcess,transcribe_managed as transcribe_file,worker_environment
-from media_limits import MediaLimits
+from media_limits import MediaLimits, safe_filename
 from openai_pipeline import create_meeting_draft, render_draft_markdown
-from review_ui import router as review_router
 from material_ui import router as material_router
+import object_actions
 import workflow_store as store
 import identity
 import identity_ui
-import personal_task_ui
-import calendar_ui
-import wiki_ui
-import history_ui
-import report_ui
-import project_ui
-import wiki_answers
+import conference_ui
+import telemost_jobs
+import telemost_schedule
+import telemost_ui
+import zoom_jobs
+import zoom_ui
+import project_recordings
+import project_file_access
+import project_wiki
+from cabinet_config import cabinet_paused
 from intake import register
 from telegram_receipts import DurableDispatcher
 from workflow_store import initialize as initialize_review_store
@@ -62,7 +68,7 @@ def allowed_user_ids() -> set[int]:
                 ids.add(int(value))
             except ValueError:
                 logging.warning("Ignoring invalid Telegram user ID in configuration")
-    return ids
+    return ids | identity.managed_telegram_ids()
 
 
 def is_allowed(message: Message) -> bool:
@@ -135,20 +141,6 @@ def safe_stem(filename: str) -> str:
     return (stem or "meeting")[:80].encode('utf-8')[:180].decode('utf-8',errors='ignore')
 
 
-def safe_filename(filename: str) -> str:
-    """Turn Telegram-controlled names into a bounded basename safe for /tmp and WebDAV."""
-    basename = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
-    basename = re.sub(r"[\x00-\x1f\x7f]", "_", basename)
-    basename = re.sub(r"[^\w.-]+", "_", basename, flags=re.UNICODE).strip("._")
-    basename = basename or 'meeting-recording'
-    suffix = Path(basename).suffix
-    stem = basename[:-len(suffix)] if suffix else basename
-    # Leave room for the persisted timestamp and checked-transcript suffix on
-    # Linux filesystems, whose filename limit is measured in UTF-8 bytes.
-    stem = stem[:max(1,160-len(suffix))].encode('utf-8')[:max(1,224-len(suffix.encode('utf-8')))].decode('utf-8',errors='ignore')
-    return (stem or 'recording') + suffix
-
-
 def display_filename(filename: str) -> str:
     """Keep Telegram status text readable for unusual or very long names."""
     value = re.sub(r"[\x00-\x1f\x7f]+", " ", Path(filename).name).strip()
@@ -162,9 +154,8 @@ def write_transcript(filename: str, segments: list, language_probability: float 
     lines = [
         f"# Расшифровка: {filename}",
         "",
-        f"- Дата обработки: {datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M:%S %z')}",
+        f"- Дата обработки: {datetime.now(ZoneInfo('Europe/Moscow')).strftime('%Y-%m-%d %H:%M:%S %z')}",
         "- Язык распознавания: русский",
-        "- Модель: `GigaAM v3 E2E RNNT`, ONNX CPU `int8`",
         "",
         "## Текст с таймкодами",
         "",
@@ -174,68 +165,63 @@ def write_transcript(filename: str, segments: list, language_probability: float 
         text = segment.text.strip()
         if text:
             content_found = True
-            lines.append(f"- **{timestamp(segment.start)}–{timestamp(segment.end)}** {text}")
+            if speaker := getattr(segment, 'speaker', ''):
+                text = f"{speaker}: {text}"
+            lines.append(f"- **{timestamp(segment.start).split('.', 1)[0]}–{timestamp(segment.end).split('.', 1)[0]}** {text}")
     if not content_found:
         lines.append("_Речь не обнаружена._")
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None) -> None:
+async def upload_to_nextcloud(source: Path, folder: str, *, remote_name: str | None = None,
+                              timeout_seconds: int = 1800) -> None:
     credential = identity.credentials()
     base_url, username, password = credential.base, credential.uid, credential.password
 
     safe_user = quote(username, safe="")
-    safe_folder = quote(folder.strip("/"), safe="/")
-    safe_filename = quote(remote_name or source.name, safe="")
-    folder_url = f"{base_url}/remote.php/dav/files/{safe_user}/{safe_folder}"
+    safe_folder = nc._safe_path(folder)
+    filename = remote_name or source.name
+    if filename in {'.', '..'} or '/' in filename or '\\' in filename:
+        raise ValueError('Invalid upload filename')
+    if remote_name in ("Расшифровка.md", "Проверенная расшифровка.md"):
+        from transcript_archive import save_text
+        return await save_text(folder, remote_name, source.read_bytes())
+    safe_filename = quote(filename, safe="")
+    dav_root = f"{base_url}/remote.php/dav/files/{safe_user}"
+    folder_url = f"{dav_root}/{safe_folder}"
     file_url = f"{folder_url}/{safe_filename}"
-    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
+    if not 1 <= timeout_seconds <= 1800:
+        raise ValueError('Invalid Nextcloud upload timeout')
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=20)
     auth_header = aiohttp.BasicAuth(credential.login, password).encode()
+    tls = identity.tls_options(personal=identity.actor_id() is not None, url=folder_url)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.request("MKCOL", folder_url, headers={"Authorization": auth_header},
-                                   allow_redirects=False, **identity.tls_options()) as response:
-            if response.status not in {201, 405}:
-                raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
+        current = dav_root
+        for component in safe_folder.split("/"):
+            current += "/" + component
+            async with session.request("MKCOL", current, headers={"Authorization": auth_header},
+                                       allow_redirects=False, **tls) as response:
+                if response.status not in {201, 405}:
+                    raise RuntimeError(f"Nextcloud folder creation failed with HTTP {response.status}")
         content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         with source.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
             async with session.put(
                 file_url,
                 data=stream,
                 headers={"Authorization": auth_header, "Content-Type": content_type},
-                allow_redirects=False, **identity.tls_options(),
+                allow_redirects=False, **tls,
             ) as response:
                 if response.status not in {200, 201, 204}:
                     raise RuntimeError(f"Nextcloud file upload failed with HTTP {response.status}")
+                etag = response.headers.get('ETag')
+    await nc.verify_uploaded_file(folder, filename, size, etag)
 
 
-async def download_from_nextcloud_recording(remote_name: str, destination: Path) -> None:
-    credential = identity.credentials()
-    base_url, username, password = credential.base, credential.uid, credential.password
-    folder = os.getenv("NEXTCLOUD_RECORDINGS_FOLDER", "Записи встреч")
-    if not base_url or not username or not password:
-        raise RuntimeError("Nextcloud download is not configured")
-    if Path(remote_name.replace("\\", "/")).name != remote_name:
-        raise ValueError("Invalid source filename")
-    url = (
-        f"{base_url}/remote.php/dav/files/{quote(username, safe='')}/"
-        f"{quote(folder.strip('/'), safe='/')}/{quote(remote_name, safe='')}"
-    )
-    timeout = aiohttp.ClientTimeout(total=1800, connect=20)
-    headers = {"Authorization": aiohttp.BasicAuth(credential.login, password).encode()}
-    written = 0
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url, headers=headers, allow_redirects=False, **identity.tls_options()) as response:
-            if response.status != 200:
-                raise RuntimeError(f"Nextcloud source download failed with HTTP {response.status}")
-            with destination.open("wb") as stream:
-                async for chunk in response.content.iter_chunked(1024 * 1024):
-                    written += len(chunk)
-                    if written > int(os.getenv('MAX_MEDIA_BYTES',str(500*1024*1024))):
-                        raise ValueError("Stored recording exceeds the configured size limit")
-                    stream.write(chunk)
-    if written == 0:
-        raise ValueError("Stored recording is empty")
+async def download_from_nextcloud_recording(remote_name: str, destination: Path,
+                                            *, folder: str | None = None) -> None:
+    await nc.download_recording(remote_name, destination, folder=folder)
 
 
 async def probe_duration(source: Path) -> float | None:
@@ -317,11 +303,53 @@ async def reprocess_callback(query: CallbackQuery, bot: Bot) -> None:
         source_recording_name=remote_name)
 
 
-register(router, sys.modules[__name__])
+register(router, sys.modules[__name__], recordings_only=True)
+
+
+@router.callback_query(F.data.regexp(r"^o:(confirm|cancel):"))
+async def recording_action(query: CallbackQuery):
+    await object_actions.action_callback(query, recordings_only=True)
+
+
+async def configure_chat_menu(bot, url, users, *, telegram_only=False):
+    if not url and not (telegram_only or cabinet_paused()):
+        return
+    menu = MenuButtonWebApp(text="Кабинет", web_app=WebAppInfo(url=url)) if url else MenuButtonCommands()
+    # Telegram retains both the global menu and individual overrides across
+    # container restarts. Reset both when the cabinet is paused.
+    targets = sorted(users) if url else [None, *sorted(users)]
+    for user in targets:
+        try:
+            await bot.set_chat_menu_button(chat_id=user, menu_button=menu)
+        except TelegramAPIError as error:
+            logging.warning("Could not configure the Telegram chat menu (%s)", type(error).__name__)
+
+
+def chat_commands(*, telemost_enabled, zoom_enabled, cabinet_enabled):
+    entries = [
+        ("start", "Главное меню"),
+        ("transcripts", "Мои расшифровки"),
+        *([("meetings", "Активные записи Телемоста"), ("telemost", "Начать запись Телемоста"),
+           ("schedule", "Автозапись по календарю")]
+          if telemost_enabled else []),
+        ("materials", "Все материалы и результаты"),
+        ("reprocess", "Записи Nextcloud без расшифровки"),
+        ("conference", "Комнаты и запись Nextcloud Talk"),
+        *([("zoom", "Получить запись Zoom")] if zoom_enabled else []),
+        ("account", "Подключить личный Nextcloud"),
+        ("login", "Войти в Nextcloud"),
+        ("help", "Как пользоваться ботом"),
+        ("status", "Проверить доступ и настройки"),
+        ("cancel", "Отменить текущий ввод"),
+    ]
+    return [BotCommand(command=command, description=description) for command, description in entries]
 
 
 async def run() -> None:
-    TranscriptionSettings.from_env()
+    from service_roles import current_role, worker_enabled, require_schema
+    role = current_role()
+    if role not in {'telegram','summary','automatic'}:
+        TranscriptionSettings.from_env()
     MediaLimits.from_env()
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
@@ -329,74 +357,149 @@ async def run() -> None:
         sys.exit(1)
     if not allowed_user_ids():
         logging.warning("ALLOWED_TELEGRAM_USER_IDS is empty; media transcription is disabled until access is configured")
-    initialize_review_store()
+    if role in {'telegram','summary','automatic'}:
+        require_schema()
+    else:
+        initialize_review_store()
     identity.initialize_key()
     identity.verify_vault()
-    identity.recover()
-    wiki_answers.configure(job_lock, unload_moderator)
-    store.recover_interrupted_materials()
+    import telegram_protocol_jobs
+    import automatic_summary
+    from service_recovery import recover_startup
+    if role not in {'telegram','summary','automatic'}:
+        telegram_protocol_jobs.initialize()
+        automatic_summary.initialize()
+        if role=='legacy':automatic_summary.recover()
+    recover_startup(role, identity_recover=identity.recover,
+                    material_recover=lambda: store.recover_interrupted_materials(external_actions=role=='legacy'),
+                    protocol_recover=telegram_protocol_jobs.recover)
+    telemost_enabled = bool(os.getenv("TELEMOST_SPOOL"))
+    import bitrix_schedule
+    if telemost_enabled and role not in {'telegram','summary','automatic'}:
+        try:
+            telemost_jobs.spool()
+        except ValueError:
+            telemost_enabled = False
+            logging.error("Папка записи Телемоста недоступна.")
+        else:
+            telemost_jobs.initialize()
+            telemost_schedule.initialize()
+            import bitrix_schedule
+            bitrix_schedule.initialize()
+            if role == 'legacy':
+                with store._connect() as db:
+                    db.execute("UPDATE object_actions SET phase='cancelled' WHERE kind=? AND phase IN ('running','attention')",
+                               (telemost_jobs.KIND,))
+
+    zoom_enabled = bool(os.getenv("ZOOM_SPOOL"))
+    if zoom_enabled and role not in {'telegram','summary','automatic'}:
+        try:
+            zoom_jobs.spool()
+        except ValueError:
+            zoom_enabled = False
+            logging.error("Папка записи Zoom недоступна.")
+        else:
+            zoom_jobs.initialize()
 
     api_base = os.getenv("TELEGRAM_API_BASE", "http://telegram-bot-api:8081").rstrip("/")
     api_is_local = os.getenv('TELEGRAM_API_IS_LOCAL','true').lower() not in {'0','false','no'}
     api_server = TelegramAPIServer.from_base(api_base, is_local=api_is_local)
     session = AiohttpSession(api=api_server)
+    from rich_ui import format_outgoing
+    session.middleware(format_outgoing)
     bot = Bot(token=token, session=session)
-    dispatcher = DurableDispatcher(allowed_user_ids)
+    dispatcher = DurableDispatcher(allowed_user_ids, refresh_keyboards=True)
     dispatcher.include_router(identity_ui.router)
-    dispatcher.include_router(personal_task_ui.router)
-    dispatcher.include_router(calendar_ui.router)
-    dispatcher.include_router(wiki_ui.router)
-    dispatcher.include_router(history_ui.router)
-    dispatcher.include_router(report_ui.router)
-    dispatcher.include_router(project_ui.router)
+    dispatcher.include_router(conference_ui.router)
+    dispatcher.include_router(telemost_ui.router)
+    dispatcher.include_router(zoom_ui.router)
     dispatcher.include_router(router)
     dispatcher.include_router(material_router)
-    dispatcher.include_router(review_router)
-    worker_task = polling_task = identity_task = None
+    worker_task = polling_task = identity_task = telemost_task = zoom_task = wiki_task = schedule_task = None
+    catalogue_task = access_task = web_task = None
+    bitrix_tasks = set()
+    from service_runtime import Worker, supervise, telegram_worker, ShutdownSignals, wait_for_workers, publish_states
+    worker_states = {}
+    def launch(name, factory):
+        if not worker_enabled(role,name):
+            return None
+        return asyncio.create_task(supervise(Worker(name, factory), worker_states), name='worker:' + name)
+    shutdown = ShutdownSignals()
+    shutdown.install()
+    runtime_task = None
     try:
-        await bot.set_my_commands(
-            [
-                BotCommand(command="start", description="Начать и узнать, как пользоваться"),
-                BotCommand(command="help", description="Показать инструкцию"),
-                BotCommand(command="status", description="Проверить доступ и настройки"),
-                BotCommand(command="account", description="Подключить личный Nextcloud"),
-                BotCommand(command="materials", description="Мои встречи и карточки"),
-                BotCommand(command="task", description="Создать черновик из текста"),
-                BotCommand(command="event", description="Создать событие без записи"),
-                BotCommand(command="tasks", description="Просмотр и правка задач Deck"),
-                BotCommand(command="mytasks", description="Мне выполнить"),
-                BotCommand(command="control", description="Мне проверить"),
-                BotCommand(command="agenda", description="Встречи сегодня и за период"),
-                BotCommand(command="free", description="Свободное время для встречи"),
-                BotCommand(command="wiki", description="Задать вопрос по Wiki"),
-                BotCommand(command="history", description="История изменений проектов"),
-                BotCommand(command="report", description="Отчёт проектного офиса"),
-                BotCommand(command="employee", description="Отчёт по сотруднику"),
-                BotCommand(command="project", description="Состояние проекта в Wiki и Deck"),
-                BotCommand(command="reprocess", description="Записи Nextcloud без расшифровки"),
-                BotCommand(command="drafts", description="Мои предложения на проверку"),
-                BotCommand(command="cancel", description="Отменить редактирование"),
-            ]
-        )
-        worker_task = asyncio.create_task(serve_media_jobs(bot))
-        identity_task = asyncio.create_task(identity_ui.serve(bot, allowed_user_ids))
-        await dispatcher.resume_received(bot)
-        polling_task = asyncio.create_task(dispatcher.start_polling(bot))
-        done, _ = await asyncio.wait({worker_task,polling_task,identity_task},return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            await task
+        worker_task = launch('media_processing', lambda: serve_media_jobs(bot))
+        identity_task = launch('identity_updates', lambda: identity_ui.serve(bot, allowed_user_ids))
+        access_task = launch('file_access', lambda: project_file_access.serve(allowed_user_ids))
+        if os.getenv('WEB_STATE_PATH'):
+            import web_workflow
+            web_task = launch('web_commands', lambda: web_workflow.serve(worker='all' if role=='legacy' else 'commands'))
+            if role=='summary':
+                web_task = launch('summary_commands', lambda: web_workflow.serve(worker='summary'))
+        bitrix_tasks.add(launch('protocol_delivery', lambda: bitrix_schedule.serve_protocols(sys.modules[__name__], bot, generation=role=='legacy')))
+        if role=='automatic':
+            bitrix_tasks.add(launch('automatic_protocols', lambda: automatic_summary.serve(sys.modules[__name__],bot)))
+        if telemost_enabled and role not in {'telegram','summary','automatic'}:
+            telemost_task = launch('telemost_results', lambda: telemost_jobs.serve(bot, allowed_user_ids))
+            schedule_task = launch('telemost_calendar', lambda: telemost_schedule.serve(allowed_user_ids))
+            if bitrix_schedule.enabled():
+                import bitrix_self
+                bitrix_self.initialize()
+                bitrix_tasks.add(launch('bitrix_calendar', lambda: bitrix_schedule.serve_schedule(allowed_user_ids)))
+                bitrix_tasks.add(launch('bitrix_inbox', lambda: bitrix_self.serve(allowed_user_ids)))
+                bitrix_tasks.add(launch('bitrix_files', lambda: bitrix_self.serve_files(allowed_user_ids)))
+        if zoom_enabled:
+            zoom_task = launch('zoom_results', lambda: zoom_jobs.serve(bot, allowed_user_ids))
+        if role in {'legacy','telegram'}:
+            # Optional Telegram menu setup must not delay calendar/recording workers.
+            try:
+                async with asyncio.timeout(15):
+                    await configure_chat_menu(bot, "", allowed_user_ids(), telegram_only=True)
+                    commands = chat_commands(telemost_enabled=telemost_enabled, zoom_enabled=zoom_enabled,
+                                             cabinet_enabled=False)
+                    await bot.set_my_commands(commands)
+                    from admin_login import admins
+                    for user in allowed_user_ids():
+                        try:
+                            scope = BotCommandScopeChat(chat_id=user)
+                            if user in admins():
+                                await bot.set_my_commands(commands + [BotCommand(command="admin", description="Заявки на вход")],
+                                                          scope=scope)
+                            else:
+                                await bot.delete_my_commands(scope=scope)
+                        except Exception as exc:
+                            logging.warning("Could not update private command menu (%s)", type(exc).__name__)
+            except Exception as exc:
+                logging.warning("Telegram menu setup deferred (%s)", type(exc).__name__)
+        polling_task = launch('telegram_polling', telegram_worker(dispatcher, bot))
+        runtime_task = launch('runtime_status', lambda: publish_states(worker_states))
+        tasks = {worker_task, polling_task, identity_task, access_task} | bitrix_tasks | ({web_task} if web_task is not None else set())
+        if telemost_task is not None:
+            tasks.update((telemost_task, schedule_task))
+        if zoom_task is not None:
+            tasks.add(zoom_task)
+        tasks.add(runtime_task)
+        tasks.discard(None)
+        await wait_for_workers(tasks, shutdown.event)
     finally:
-        tasks = [task for task in (worker_task,polling_task,identity_task) if task is not None]
+        tasks = [task for task in (worker_task, polling_task, identity_task, telemost_task, schedule_task, zoom_task, wiki_task, catalogue_task, access_task, web_task)
+                 if task is not None]
+        tasks.extend(task for task in bitrix_tasks if task is not None)
+        if runtime_task is not None: tasks.append(runtime_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
-        await bot.session.close()
+        try:
+            await bot.session.close()
+        finally:
+            shutdown.close()
 
 
 async def main() -> None:
     from bot_lock import exclusive_state
     try:
-        with exclusive_state(store.database_path()):
+        from service_roles import current_role
+        with exclusive_state(store.database_path(), role=current_role()):
             await run()
     except Exception as exc:
         logging.error('Bot stopped (%s)',type(exc).__name__)

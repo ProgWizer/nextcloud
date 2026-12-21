@@ -1,5 +1,0 @@
-CASE_START q4-original-core long_chunk_tail
-{"id": "long_chunk_tail", "seconds": 218.077, "correct": true, "targets_found": 1, "unsafe_pass": false, "error": null}
-CASE_START q4-original-core owner_added_category
-{"id": "owner_added_category", "seconds": 106.246, "correct": true, "targets_found": 1, "unsafe_pass": false, "error": null}
-SERIES_COMPLETE {"cases": 11, "correct": 10, "targets": 10, "targets_found": 10, "unsafe_passes": 0, "errors": 0, "median_seconds": 102.901}
