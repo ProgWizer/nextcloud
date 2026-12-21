@@ -91,6 +91,28 @@ class Access(unittest.IsolatedAsyncioTestCase):
             r=await self.client.post('/api/commands/'+action,json=value,headers=self.headers(name));self.assertEqual(r.status,403)
         self.assertEqual((await self.client.get('/api/access',headers=self.headers('alice'))).status,403)
 
+    async def test_people_picker_scope_and_refresh(self):
+        path='/api/meeting-people'
+        self.assertEqual((await self.client.get(path,headers=self.headers('viewer'))).status,403)
+        with c.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS staff_snapshot(id INTEGER PRIMARY KEY,data TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS web_directory(id INTEGER PRIMARY KEY,refreshed INTEGER,entries TEXT)")
+            db.execute("INSERT OR REPLACE INTO web_directory VALUES(1,unixepoch(),'[]')")
+            staff=[dict(name='Employee %02d'%i,bid=str(i+1)) for i in range(31)]
+            db.execute('INSERT OR REPLACE INTO staff_snapshot VALUES(1,?)',(json.dumps(dict(people=staff,cloud=['private'])),))
+        response=await self.client.get(path,headers=self.headers('alice'))
+        first=await response.json()
+        self.assertEqual(len(first['people']),30)
+        self.assertTrue(first['more'])
+        self.assertNotIn('private',str(first))
+        last=await self.client.get(path+'?offset=30',headers=self.headers('admin'))
+        self.assertEqual((await last.json())['people'],[dict(id='31',name='Employee 30')])
+        search=await self.client.get(path+'?query=30+EMPLOYEE',headers=self.headers('admin'))
+        self.assertEqual((await search.json())['people'],[dict(id='31',name='Employee 30')])
+        with c.connect() as db:db.execute('UPDATE web_directory SET refreshed=0')
+        response=await self.client.get(path,headers=self.headers('admin'))
+        self.assertEqual(await response.json(),{'refresh':True})
+
     async def test_same_names_do_not_merge_and_no_implicit_email_or_uid_link(self):
         self.assertNotEqual(self.users['alice']['id'],self.users['bob']['id'])
         self.assertIsNone(self.users['alice']['bitrix_id']);self.assertIsNone(self.users['alice']['nextcloud_uid'])

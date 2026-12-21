@@ -34,39 +34,20 @@ $('close-protocol-history').onclick=()=>$('protocol-history-dialog').close();
 $('version-history').onchange=async()=>{const id=current?.id,version=$('version-history').value;if(!id||!version)return;$('history-error').textContent='Загружаем версию…';try{const data=await command('version',{material_id:id,id:Number(version)});if(current?.id!==id||$('version-history').value!==version||!$('protocol-history-dialog').open)return;renderMarkdown(data.text,$('history-document'));$('history-origin').textContent=data.origin?.name?'Шаблон этой версии: «'+data.origin.name+'»':'Название шаблона для этой версии не сохранено.';$('history-error').textContent='';}catch(e){if(current?.id===id)$('history-error').textContent=e.message;}};
 
 function renderPeople(){
- const unresolved=editorState?.access_warnings||[];
- rosterWarning.hidden=peopleDirty()||!unresolved.length;
- rosterWarning.replaceChildren();
- if(!rosterWarning.hidden){
-  const summary=element('summary','','Доступ не подтверждён · '+unresolved.length);
-  summary.style.cursor='pointer';
-  const list=document.createElement('ul');
-  for(const p of unresolved)list.append(element('li','',p.name+' (№'+p.id+') — '+p.reason));
-  const help=element('p','','Попросите сотрудника войти на сайт. Затем проверьте роль и привязку в разделе «Доступы».');
-  rosterWarning.append(summary,list,help);
- }
  rosterStatus.textContent=peopleDirty()?'Изменения не сохранены.':'';
  $('selected-people').replaceChildren();for(const p of selectedPeople){const b=element('button','chip',p.name+' ×');b.type='button';b.title='Убрать участника';b.onclick=()=>{selectedPeople=selectedPeople.filter(x=>x.id!==p.id);renderPeople();};$('selected-people').append(b);}
- if(!selectedPeople.length)$('selected-people').append(element('span','muted','Нажмите на сотрудника в списке, чтобы добавить его.'));
  document.querySelectorAll('[data-person]').forEach(check=>{check.checked=selectedPeople.some(p=>p.id===check.dataset.person);check.closest('.person-row').classList.toggle('selected',check.checked);});
  $('save-people').textContent='Сохранить участников'+(selectedPeople.length?' ('+selectedPeople.length+')':'');
 }
 $('participants-button').onclick=async()=>{if(!current)return;if(!editorState)await loadManagement(current.id);$('participants-panel').hidden=false;
  $('participants-panel').querySelector('h3').textContent=editorState?.archived_roster?'Участники встречи':'Кто участвовал во встрече';
- let hint=$('privacy-roster-note');
- if(!hint){hint=document.createElement('p');hint.id='privacy-roster-note';$('people-query').before(hint)}
- hint.hidden=!editorState?.private_roster&&!editorState?.archived_roster;
- hint.textContent=editorState?.archived_roster?'Изменение состава не меняет права доступа.':'Для доступа по списку нужна роль на сайте и привязка к Битрикс24. Сохраните изменения. Для файлов нужен связанный аккаунт Nextcloud.';
+ $('people-query').value='';
  renderPeople();await searchPeople(false);$('people-query').focus();};
 $('close-people').onclick=async()=>{if(await confirmDiscard('people')){selectedPeople=editorState.participants.slice();renderPeople();$('participants-panel').hidden=true;}};
 $('people-search').onsubmit=e=>{e.preventDefault();searchPeople(false);};
 const rosterSave=$('save-people'),rosterStatus=element('p','muted','');
 rosterStatus.setAttribute('role','status');
-const rosterWarning=element('details','muted','');
-rosterWarning.hidden=true;
-rosterWarning.style.color='#92400e';
-rosterWarning.setAttribute('aria-live','polite');
-$('selected-people').after(rosterSave,rosterStatus,rosterWarning);
+$('selected-people').after(rosterSave,rosterStatus);
 const rosterKey=people=>JSON.stringify(people.map(p=>String(p.id)).sort());
 rosterSave.onclick=()=>busy(rosterSave,async()=>{
  const id=current.id,ids=selectedPeople.map(p=>p.id),key=rosterKey(selectedPeople);
@@ -76,12 +57,11 @@ rosterSave.onclick=()=>busy(rosterSave,async()=>{
  const fresh=await command('editor',{material_id:id});
  if(current?.id!==id||editorState?.material_id!==id)return;
  if(rosterKey(fresh.participants)!==key)throw Error('Список на сервере отличается. Проверьте участников.');
- editorState.access_warnings=fresh.access_warnings;
  editorState.roster_revision=fresh.roster_revision;
  editorState.participants=fresh.participants.slice();
  if(rosterKey(selectedPeople)===key)selectedPeople=fresh.participants.slice();
  renderPeople();
- if(!peopleDirty())rosterStatus.textContent=fresh.access_warnings?.length?'Состав сохранён. Проверьте доступ участников ниже.':'Сохранено. '+saved.message;
+ if(!peopleDirty())rosterStatus.textContent='Сохранено.';
 },message=>{rosterStatus.textContent='Сохранение не подтверждено. '+message;});
 $('move-project').onclick=async()=>{if(!current||!await confirmDiscard('all'))return;$('editor-panel').hidden=true;$('participants-panel').hidden=true;busy($('move-project'),async()=>{if(!$('meeting-project').value)throw Error('Выберите папку проекта.');const id=current.id;const data=await command('move',{material_id:id,project_id:Number($('meeting-project').value)});await openMeeting(id);notice(data.message);load();});};
 $('create-project').onclick=()=>{$('project-title').value='';$('project-error').textContent='';$('project-dialog').showModal();$('project-title').focus();};
@@ -115,15 +95,18 @@ function renderProjectChoices(){const chosen=projectChoices.find(p=>p.label===cu
 $('project-form').onsubmit=e=>{e.preventDefault();busy($('submit-project'),async()=>{const title=$('project-title').value.trim();if(!title)throw Error('Введите название проекта.');const made=await command('create_project',{title});const data=await command('projects');projectChoices=data.projects;renderProjectChoices();$('meeting-project').value=made.id;$('project-dialog').close();notice('Папка «'+made.label+'» создана. Нажмите «Перенести», чтобы поместить в неё встречу.');},text=>$('project-error').textContent=text);};
 async function searchPeople(append){
  const query=$('people-query').value.trim();const seq=++peopleSeq;const id=current?.id;if(!id)return;
- if(query.length===1){$('people-hint').textContent='Введите ещё один символ для поиска по сотрудникам.';return;}
+ if(query.length===1){$('people-more').hidden=true;$('people-results').textContent='Введите ещё один символ.';return;}
  if(!append){peopleOffset=0;peopleQuery=query;$('people-results').textContent='Загружаем сотрудников…';}else peopleOffset+=30;
- try{const data=await command('people',{query:peopleQuery,offset:peopleOffset});if(seq!==peopleSeq||current?.id!==id||$('participants-panel').hidden)return;
+ try{
+ const params=new URLSearchParams({query:peopleQuery,offset:String(peopleOffset)});
+ const cached=await jsonRequest('/api/meeting-people?'+params);
+ const data=cached.refresh?await command('people',{query:peopleQuery,offset:peopleOffset}):cached;
+ if(seq!==peopleSeq||current?.id!==id||$('participants-panel').hidden)return;
  if(!append)$('people-results').replaceChildren();
- $('people-hint').textContent=data.scope==='all'?'Все действующие сотрудники Битрикс24. Выберите участников или воспользуйтесь поиском.':'Результаты поиска в Битрикс24';
  for(const person of data.people){const row=element('label','person-row'),check=element('input');check.type='checkbox';check.dataset.person=person.id;const avatar=element('span','person-avatar',person.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());row.append(check,avatar,element('span','person-name',person.name));check.onchange=()=>{selectedPeople=selectedPeople.filter(p=>p.id!==person.id);if(check.checked)selectedPeople.push(person);renderPeople();};$('people-results').append(row);}
  if(!data.people.length&&!append)$('people-results').textContent='Сотрудники не найдены. Уточните имя или фамилию.';
  $('people-more').hidden=!data.more;renderPeople();
- }catch(e){if(seq===peopleSeq)$('people-results').textContent=e.message;}
+ }catch(e){if(seq===peopleSeq&&current?.id===id){$('people-more').hidden=true;$('people-results').textContent='Не удалось загрузить список. Повторите поиск.';}}
 }
 $('people-query').oninput=()=>{clearTimeout(peopleTimer);peopleTimer=setTimeout(()=>searchPeople(false),300);};
 $('people-more').onclick=()=>searchPeople(true);

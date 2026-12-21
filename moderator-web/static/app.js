@@ -81,7 +81,7 @@ async function fetchJSON(path,options={}){
  if(!response.ok)throw Error(data.error||data.result?.error||'Не удалось выполнить действие.');return data;
 }
 async function api(path){return fetchJSON(path);}
-function badge(item){const b=element('span','badge '+item.state);b.append(element('i','dot '+item.state),document.createTextNode(item.state_label));return b;}
+function badge(item){if(item.state==='empty')return element('span','muted small','Не состоялась');const b=element('span','badge '+item.state);b.append(element('i','dot '+item.state),document.createTextNode(item.state_label));return b;}
 async function load(){const seq=++requestNo;const params=new URLSearchParams({page,folder:$('project').dataset.folder||'',q:$('search').value,state:$('state').value,project:$('project').value,from:$('from').value,to:$('to').value});$('refresh').disabled=true;try{const data=await api('/api/meetings?'+params);if(seq!==requestNo)return;page=data.page;pages=data.pages;const size=data.page_size||10;$('notice').hidden=true;$('nav-count').textContent=data.all_total;$('total-badge').textContent=data.total;
 for(const [key,value] of Object.entries(data.counts)){const node=$('count-'+key);if(node)node.textContent=value;}
 const chosen=$('project').value;$('project').replaceChildren(new Option('Все разделы',''),...data.projects.map(p=>new Option(p,p)));$('project').value=chosen;

@@ -97,17 +97,6 @@ def enrich(row):
         with access.c.connect() as db:
             cmd=db.execute("SELECT payload FROM commands WHERE id=? AND action='editor'",(row['id'],)).fetchone()
         if cmd:row['result'].update(archive_people(json.loads(cmd[0])['material_id']))
-    if row and row['state']=='done' and isinstance(row['result'],dict):
-        result=row['result']
-        if result.get('participants') and not result.get('archived_roster'):
-            import site_identity
-            with access.c.connect() as db:
-                cmd=db.execute("SELECT payload FROM commands WHERE id=? AND action='editor'", (row['id'],)).fetchone()
-            if cmd:
-                mid=json.loads(cmd[0])['material_id']
-                item=access.material(mid)
-                if item and access.meeting_mode(item)=='roster':
-                    result['access_warnings']=site_identity.warnings(mid,result['participants'])
     return row
 
 def save_archive(user,value):
@@ -155,7 +144,39 @@ async def upload(request):
         raise
     return await response(ident)
 
+async def meeting_people(request):
+    if access.enabled():
+        try:
+            access.authorize(request['principal'], 'people', {})
+        except access.Denied as exc:
+            raise web.HTTPForbidden(text=str(exc))
+    query = ' '.join(request.query.get('query', '').split()).casefold()
+    raw_offset = request.query.get('offset', '0')
+    if len(query) > 120 or not re.fullmatch('[0-9]{1,5}', raw_offset):
+        raise web.HTTPBadRequest(text='Проверьте параметры поиска.')
+    offset = int(raw_offset)
+    headers = {'Cache-Control': 'private, no-store'}
+    with commands.connect() as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        row = None
+        if {'web_directory', 'staff_snapshot'} <= tables:
+            row = db.execute("""SELECT s.data FROM staff_snapshot s JOIN web_directory d ON d.id=s.id
+                                WHERE s.id=1 AND d.refreshed BETWEEN ? AND ?""",
+                             (int(time.time()) - 900, int(time.time()))).fetchone()
+    if not row:
+        return web.json_response({'refresh': True}, headers=headers)
+    staff = json.loads(row[0]).get('people') or []
+    if not staff:
+        return web.json_response({'refresh': True}, headers=headers)
+    people = [{'id': str(p['bid']), 'name': p['name']} for p in staff
+              if all(word in p['name'].casefold() for word in query.split())]
+    people.sort(key=lambda p: (p['name'].casefold(),p['id']))
+    return web.json_response({'people': people[offset:offset+30], 'more': len(people)>offset+30},
+                             headers=headers)
+
+
 def routes(application):
+    application.router.add_get('/api/meeting-people',meeting_people)
     application.router.add_get('/api/session',session)
     application.router.add_post('/api/commands/{action}',submit)
     application.router.add_get('/api/commands/{ident}',status)
