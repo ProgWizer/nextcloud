@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 from aiohttp import web, ClientSession, ClientTimeout, BasicAuth
 import web_access as access
+import site_identity
 import web_commands as commands
 
 COOKIE = '__Host-clerk-session'
@@ -167,6 +168,7 @@ async def callback(request):
         token = tokens.get('access_token')
         if not isinstance(token, str) or not token or len(token)>32000: raise access.Denied('Не получен токен доступа.')
         info = await provider.userinfo(token, claims['sub'])
+        info = site_identity.merged(info, claims)
         user = access.upsert_user(metadata['issuer'], info)
         if user['disabled']: raise access.Denied('Доступ аккаунта отключён.')
         # A browser stores only an opaque session identifier, never provider tokens.
@@ -177,6 +179,7 @@ async def callback(request):
             if old: db.execute('DELETE FROM web_sessions WHERE token_hash=?', (access.digest(old),))
             db.execute('INSERT INTO web_sessions VALUES(?,?,?,?,?)',
                 (access.digest(session_id), user['id'], int(time.time())+lifetime, int(time.time()), token))
+            site_identity.remember(db, access.digest(session_id), info, claims, int(time.time())+lifetime)
         response = web.HTTPFound('/')
         response.set_cookie(COOKIE, session_id, secure=True, httponly=True, samesite='Lax', path='/', max_age=lifetime)
     except Exception:
@@ -214,7 +217,8 @@ async def middleware(request, handler):
         user = access.session(request.cookies.get(COOKIE))
         if user['session_checked'] < time.time()-240:
             info = await request.app['oidc_provider'].userinfo(user['access_token'], user['subject'])
-            access.upsert_user(user['issuer'], info)
+            info, proof = site_identity.refreshed(user, info)
+            access.upsert_user(user['issuer'], info, session_mail_hash=proof)
             with commands.connect() as db: db.execute('UPDATE web_sessions SET checked=? WHERE token_hash=?', (int(time.time()), user['token_hash']))
             user = access.session(request.cookies.get(COOKIE))
         request['principal'] = user

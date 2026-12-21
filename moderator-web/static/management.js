@@ -34,6 +34,17 @@ $('close-protocol-history').onclick=()=>$('protocol-history-dialog').close();
 $('version-history').onchange=async()=>{const id=current?.id,version=$('version-history').value;if(!id||!version)return;$('history-error').textContent='Загружаем версию…';try{const data=await command('version',{material_id:id,id:Number(version)});if(current?.id!==id||$('version-history').value!==version||!$('protocol-history-dialog').open)return;renderMarkdown(data.text,$('history-document'));$('history-origin').textContent=data.origin?.name?'Шаблон этой версии: «'+data.origin.name+'»':'Название шаблона для этой версии не сохранено.';$('history-error').textContent='';}catch(e){if(current?.id===id)$('history-error').textContent=e.message;}};
 
 function renderPeople(){
+ const unresolved=editorState?.access_warnings||[];
+ rosterWarning.hidden=peopleDirty()||!unresolved.length;
+ rosterWarning.replaceChildren();
+ if(!rosterWarning.hidden){
+  const summary=element('summary','','Доступ не подтверждён · '+unresolved.length);
+  summary.style.cursor='pointer';
+  const list=document.createElement('ul');
+  for(const p of unresolved)list.append(element('li','',p.name+' (№'+p.id+') — '+p.reason));
+  const help=element('p','','Попросите сотрудника войти на сайт. Затем проверьте роль и привязку в разделе «Доступы».');
+  rosterWarning.append(summary,list,help);
+ }
  rosterStatus.textContent=peopleDirty()?'Изменения не сохранены.':'';
  $('selected-people').replaceChildren();for(const p of selectedPeople){const b=element('button','chip',p.name+' ×');b.type='button';b.title='Убрать участника';b.onclick=()=>{selectedPeople=selectedPeople.filter(x=>x.id!==p.id);renderPeople();};$('selected-people').append(b);}
  if(!selectedPeople.length)$('selected-people').append(element('span','muted','Нажмите на сотрудника в списке, чтобы добавить его.'));
@@ -45,13 +56,17 @@ $('participants-button').onclick=async()=>{if(!current)return;if(!editorState)aw
  let hint=$('privacy-roster-note');
  if(!hint){hint=document.createElement('p');hint.id='privacy-roster-note';$('people-query').before(hint)}
  hint.hidden=!editorState?.private_roster&&!editorState?.archived_roster;
- hint.textContent=editorState?.archived_roster?'Изменение состава не меняет права доступа.':'Для новых встреч из Битрикс24 доступ получают все в списке, даже если они не подключались. Измените список и сохраните его. Для файлов нужен связанный аккаунт Nextcloud.';
+ hint.textContent=editorState?.archived_roster?'Изменение состава не меняет права доступа.':'Для доступа по списку нужна роль на сайте и привязка к Битрикс24. Сохраните изменения. Для файлов нужен связанный аккаунт Nextcloud.';
  renderPeople();await searchPeople(false);$('people-query').focus();};
 $('close-people').onclick=async()=>{if(await confirmDiscard('people')){selectedPeople=editorState.participants.slice();renderPeople();$('participants-panel').hidden=true;}};
 $('people-search').onsubmit=e=>{e.preventDefault();searchPeople(false);};
 const rosterSave=$('save-people'),rosterStatus=element('p','muted','');
 rosterStatus.setAttribute('role','status');
-$('selected-people').after(rosterSave,rosterStatus);
+const rosterWarning=element('details','muted','');
+rosterWarning.hidden=true;
+rosterWarning.style.color='#92400e';
+rosterWarning.setAttribute('aria-live','polite');
+$('selected-people').after(rosterSave,rosterStatus,rosterWarning);
 const rosterKey=people=>JSON.stringify(people.map(p=>String(p.id)).sort());
 rosterSave.onclick=()=>busy(rosterSave,async()=>{
  const id=current.id,ids=selectedPeople.map(p=>p.id),key=rosterKey(selectedPeople);
@@ -61,11 +76,12 @@ rosterSave.onclick=()=>busy(rosterSave,async()=>{
  const fresh=await command('editor',{material_id:id});
  if(current?.id!==id||editorState?.material_id!==id)return;
  if(rosterKey(fresh.participants)!==key)throw Error('Список на сервере отличается. Проверьте участников.');
+ editorState.access_warnings=fresh.access_warnings;
  editorState.roster_revision=fresh.roster_revision;
  editorState.participants=fresh.participants.slice();
  if(rosterKey(selectedPeople)===key)selectedPeople=fresh.participants.slice();
  renderPeople();
- if(!peopleDirty())rosterStatus.textContent='Сохранено. '+saved.message;
+ if(!peopleDirty())rosterStatus.textContent=fresh.access_warnings?.length?'Состав сохранён. Проверьте доступ участников ниже.':'Сохранено. '+saved.message;
 },message=>{rosterStatus.textContent='Сохранение не подтверждено. '+message;});
 $('move-project').onclick=async()=>{if(!current||!await confirmDiscard('all'))return;$('editor-panel').hidden=true;$('participants-panel').hidden=true;busy($('move-project'),async()=>{if(!$('meeting-project').value)throw Error('Выберите папку проекта.');const id=current.id;const data=await command('move',{material_id:id,project_id:Number($('meeting-project').value)});await openMeeting(id);notice(data.message);load();});};
 $('create-project').onclick=()=>{$('project-title').value='';$('project-error').textContent='';$('project-dialog').showModal();$('project-title').focus();};

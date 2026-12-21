@@ -97,6 +97,17 @@ def enrich(row):
         with access.c.connect() as db:
             cmd=db.execute("SELECT payload FROM commands WHERE id=? AND action='editor'",(row['id'],)).fetchone()
         if cmd:row['result'].update(archive_people(json.loads(cmd[0])['material_id']))
+    if row and row['state']=='done' and isinstance(row['result'],dict):
+        result=row['result']
+        if result.get('participants') and not result.get('archived_roster'):
+            import site_identity
+            with access.c.connect() as db:
+                cmd=db.execute("SELECT payload FROM commands WHERE id=? AND action='editor'", (row['id'],)).fetchone()
+            if cmd:
+                mid=json.loads(cmd[0])['material_id']
+                item=access.material(mid)
+                if item and access.meeting_mode(item)=='roster':
+                    result['access_warnings']=site_identity.warnings(mid,result['participants'])
     return row
 
 def save_archive(user,value):

@@ -38,8 +38,15 @@ function render(){
  el('access-status').textContent=u.disabled?'Вход заблокирован':'Вход разрешён';el('access-status').classList.toggle('blocked',!!u.disabled);
  const admin=u.roles.includes('admin');
  el('access-role-help').textContent=u.disabled?'Доступ к сайту отключён. Разблокировать сотрудника можно в разделе ниже.':admin?'Полный доступ к встречам, настройкам и управлению доступом.':u.roles.includes('editor')?'Может просматривать и изменять встречи, к которым выдали доступ.':u.roles.includes('viewer')?'Может просматривать встречи, к которым выдали доступ.':'Пока роль не назначена, встречи недоступны. Сначала администратор корпоративных аккаунтов должен добавить сотрудника в нужную группу authentik.';
+ if(u.site_status)el('access-role-help').textContent+=' '+u.site_status;
  el('access-groups').replaceChildren(...u.groups.map(g=>{const s=document.createElement('span');s.textContent=g;return s;}));
  if(!u.groups.length)el('access-groups').textContent='Группы не переданы.';
+ let list=el('bitrix-staff-ids');
+ if(!list){
+  list=document.createElement('datalist');list.id='bitrix-staff-ids';
+  el('access-bitrix').after(list);el('access-bitrix').setAttribute('list',list.id);
+ }
+ list.replaceChildren(...(state.directory?.people||[]).map(person=>new Option(person.name,person.bid)));
  el('access-bitrix').value=u.bitrix_id||'';el('access-nextcloud').value=u.nextcloud_uid||'';el('access-disabled').checked=!!u.disabled;
  el('access-admin-note').hidden=!admin;el('access-grant-controls').hidden=admin;
  el('access-grant-help').textContent=admin?'Этот сотрудник видит все встречи.':'Новые встречи видят участники, создатель и администраторы. Права проекта не открывают их.';

@@ -212,6 +212,23 @@ class OIDC(Access):
         self.token_claims={'iss':self.metadata['issuer'],'sub':'new-person','aud':'clerk-test','iat':int(time.time()),'exp':int(time.time())+300,'nonce':row['nonce']}
         return state,browser
 
+    async def test_verified_email_only_in_signed_token_survives_userinfo_refresh(self):
+        with patch.dict(os.environ, {'STAFF_MAIL_DOMAIN':'example.test'}), \
+             patch.object(self.provider, 'request', side_effect=self.fake_request):
+            access.sync_site_staff({'89':('Fixture','employee@example.test')})
+            state,browser=await self.flow()
+            self.token_claims.update(email='employee@example.test',email_verified=True)
+            response=await self.client.get('/auth/callback?state='+state+'&code=test',
+                headers={'Cookie':oidc.FLOW_COOKIE+'='+browser},allow_redirects=False)
+            self.assertEqual(response.status,302)
+            cookie=response.cookies[oidc.COOKIE].value
+            self.assertEqual(access.site_user(access.session(cookie))['bitrix_id'],'89')
+            with c.connect() as db:
+                db.execute('UPDATE web_sessions SET checked=0 WHERE token_hash=?',(access.digest(cookie),))
+            refreshed=await self.client.get('/api/session',headers={'Cookie':oidc.COOKIE+'='+cookie})
+            self.assertEqual(refreshed.status,200)
+            self.assertEqual(access.site_user(access.session(cookie))['bitrix_id'],'89')
+
     async def test_code_flow_cookie_and_replay_protection(self):
         with patch.object(self.provider,'request',side_effect=self.fake_request):
             state,browser=await self.flow()

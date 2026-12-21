@@ -28,7 +28,7 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status,200)
         self.assertEqual((await r.json())['access'],'shared')
     async def test_visitor_can_submit_and_read_results_without_login(self):
-        async def immediate(ident):return web.json_response(commands.result(ident),status=202)
+        async def immediate(ident,admin=False):return web.json_response(commands.result(ident),status=202)
         with patch.object(actions,'response',side_effect=immediate):
             r=await self.client.post('/api/commands/projects',json={},headers={'X-Requested-With':'Transcriber','Idempotency-Key':'c'*32})
             self.assertEqual(r.status,202)
@@ -45,7 +45,7 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('auth-button',html)
     async def test_command_is_idempotent_and_payload_bound(self):
         await self.login()
-        async def immediate(ident):return web.json_response(commands.result(ident),status=202)
+        async def immediate(ident,admin=False):return web.json_response(commands.result(ident),status=202)
         headers={'X-Requested-With':'Transcriber','Idempotency-Key':'a'*32}
         with patch.object(actions,'response',side_effect=immediate):
             for i in range(2):self.assertEqual((await self.client.post('/api/commands/projects',json={},headers=headers)).status,202)
@@ -56,7 +56,7 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         form=FormData();form.add_field('file',b'test',filename='file.exe')
         r=await self.client.post('/api/upload',data=form,headers={'X-Requested-With':'Transcriber'});self.assertEqual(r.status,400)
         form=FormData();form.add_field('file',b'fake-media',filename='file.mp3')
-        async def immediate(ident):return web.json_response(commands.result(ident),status=202)
+        async def immediate(ident,admin=False):return web.json_response(commands.result(ident),status=202)
         with patch.object(actions,'response',side_effect=immediate),patch.object(actions.shutil,'disk_usage',return_value=SimpleNamespace(free=2*1024**3)):
             r=await self.client.post('/api/upload?title=Meeting',data=form,headers={'X-Requested-With':'Transcriber'})
             self.assertEqual(r.status,202);value=await r.json()

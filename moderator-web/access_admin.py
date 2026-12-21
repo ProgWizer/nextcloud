@@ -18,7 +18,9 @@ async def listing(request):
         users=[dict(r) for r in db.execute('SELECT id,name,issuer,subject,groups_json,disabled,bitrix_id,nextcloud_uid FROM web_users ORDER BY name,id')]
         grants=[dict(r) for r in db.execute('SELECT * FROM web_grants ORDER BY subject,scope,target')]
         projects=[dict(r) for r in db.execute('SELECT * FROM web_project_index ORDER BY title')]
+    import site_identity
     for user in users:
+        user['site_status']=site_identity.directory_status(user)
         user['auto_linked']=bool(access.linked_user(user).get('bitrix_id') and not user.get('bitrix_id'))
         user['roles']=sorted(access.roles(user));user['groups']=json.loads(user.pop('groups_json'))
     from server import rows

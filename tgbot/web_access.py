@@ -111,7 +111,7 @@ def linked_user(user):
     return dict(user,**dict(row)) if row else user
 
 
-def upsert_user(issuer, claims):
+def upsert_user(issuer, claims, *, session_mail_hash=None):
     subject = claims.get('sub')
     groups = claims.get('groups', [])
     if not isinstance(subject, str) or not subject or len(subject) > 512:
@@ -125,6 +125,8 @@ def upsert_user(issuer, claims):
                    (secrets.token_hex(16), issuer, subject, name, json.dumps(groups), int(time.time())))
         u=dict(db.execute('SELECT * FROM web_users WHERE issuer=? AND subject=?', (issuer, subject)).fetchone())
         mail=verified_mail(claims.get('email')) if claims.get('email_verified') is True else None
+        if 'email' not in claims and 'email_verified' not in claims and session_mail_hash:
+            mail=session_mail_hash
         previous=db.execute('SELECT mail_hash FROM web_verified_mail WHERE user_id=?',(u['id'],)).fetchone()
         if not mail or not previous or previous[0]!=mail:
             db.execute('DELETE FROM web_auto_links WHERE user_id=? OR user_id IN (SELECT user_id FROM web_verified_mail WHERE mail_hash=?)',(u['id'],mail))
