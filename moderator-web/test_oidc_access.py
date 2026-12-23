@@ -78,6 +78,28 @@ class Access(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status,401)
         r=await self.client.get('/');self.assertIn('Войти через authentik',await r.text())
 
+    @patch.object(access, 'meeting_mode', return_value='roster')
+    async def test_personal_roster_read_without_bitrix(self, mode):
+        user=self.users['viewer']
+        headers=self.headers('viewer')
+        self.assertFalse(access.site_user(user).get('bitrix_id'))
+        data=await (await self.client.get('/api/meetings',headers=headers)).json()
+        self.assertEqual([r['id'] for r in data['items']],['mine'])
+        self.assertEqual((await self.client.get('/api/meetings/mine',headers=headers)).status,200)
+        self.assertEqual((await self.client.get('/api/meetings/other',headers=headers)).status,404)
+        self.assertFalse(access.can_view(dict(user,disabled=1),'mine'))
+        self.assertFalse(access.can_view(dict(user,groups_json='[]'),'mine'))
+        self.assertFalse(access.can_view(self.users['alice'],'mine',True))
+        self.assertTrue(access.can_view(self.users['alice'],'mine'))
+        with c.connect() as db:
+            db.execute("UPDATE web_users SET nextcloud_uid='test-cloud' WHERE id=?",(user['id'],))
+        self.assertNotIn('test-cloud',access.cloud_readers(access.material('mine')))
+        with c.connect() as db:
+            db.execute("DELETE FROM web_grants WHERE subject=?",('user:'+user['id'],))
+            db.execute("INSERT INTO web_grants VALUES(?,?,?,?)",('user:'+user['id'],'project','project-a','edit'))
+        self.assertEqual((await self.client.get('/api/meetings/mine',headers=headers)).status,404)
+        self.assertEqual((await (await self.client.get('/api/meetings',headers=headers)).json())['all_total'],0)
+
     async def test_scope_applies_to_list_counts_search_detail_status_links(self):
         h=self.headers('alice');r=await self.client.get('/api/meetings',headers=h);data=await r.json()
         self.assertEqual(data['all_total'],1);self.assertEqual(data['counts']['ready'],1);self.assertEqual(data['projects'],['A'])

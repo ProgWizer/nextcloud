@@ -49,7 +49,7 @@ function render(){
  list.replaceChildren(...(state.directory?.people||[]).map(person=>new Option(person.name,person.bid)));
  el('access-bitrix').value=u.bitrix_id||'';el('access-nextcloud').value=u.nextcloud_uid||'';el('access-disabled').checked=!!u.disabled;
  el('access-admin-note').hidden=!admin;el('access-grant-controls').hidden=admin;
- el('access-grant-help').textContent=admin?'Этот сотрудник видит все встречи.':'Новые встречи видят участники, создатель и администраторы. Права проекта не открывают их.';
+ el('access-grant-help').textContent=admin?'Этот сотрудник видит все встречи.':'Личный доступ к встрече открывает её на сайте без привязки к Битрикс24. Права проекта не открывают новые встречи.';
  const grants=state.grants.filter(g=>g.subject==='user:'+u.id);el('access-grant-count').textContent=grants.length;el('access-grants').replaceChildren();
  for(const grant of grants){
   const row=document.createElement('div'),body=document.createElement('div'),title=document.createElement('strong'),meta=document.createElement('small'),remove=document.createElement('button');row.className='access-grant-row';

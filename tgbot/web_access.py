@@ -322,13 +322,17 @@ def archived_on_site(item):
     return bool(row and int(item.get('created_at') or 0)<row[0])
 
 
-def archive_visible(user,item,edit):
-    if not roles(user) or edit and 'editor' not in roles(user):
-        return False
+def personal_grant(user,item,edit):
     with c.connect() as db:
         direct=db.execute("SELECT level FROM web_grants WHERE subject=? AND scope='material' AND target=?",
                           ('user:'+user['id'],item['id'])).fetchone()
-    if direct and direct[0] in (('edit',) if edit else ('view','edit')):
+    return bool(direct and direct[0] in (('edit',) if edit else ('view','edit')))
+
+
+def archive_visible(user,item,edit):
+    if not roles(user) or edit and 'editor' not in roles(user):
+        return False
+    if personal_grant(user,item,edit):
         return True
     if edit:
         return False
@@ -346,6 +350,9 @@ def can_view(user, ident, edit=False):
     if not item:return False
     if archived_on_site(item):return archive_visible(user,item,edit)
     mode=meeting_mode(item)
+    # Personal exceptions apply only to site reads, never to cloud shares or edits.
+    if mode=='roster' and not edit and roles(user) and personal_grant(user,item,False):
+        return True
     return permitted(user,item,mode,selected_event(item,mode),edit)
 
 
