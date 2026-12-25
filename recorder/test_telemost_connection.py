@@ -52,6 +52,24 @@ class BrowserTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.browser.close();cls.pw.stop()
 
+    def test_sidebar_microphone_is_not_a_meeting_control(self):
+        from telemost_browser import mute_devices, CaptureError
+        page=self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""<div class="yamb-call-widget-placement">
+          <button onclick="this.remove()">Выключить микрофон</button></div>
+          <button onclick="this.innerText='Включить микрофон'">Выключить микрофон</button>
+          <button onclick="this.innerText='Включить камеру'">Выключить камеру</button>""")
+        def check(condition, seconds, error):
+            if condition() is None:
+                raise CaptureError(error)
+        mute_devices(page.main_frame, check)
+        mute_devices(page.main_frame, check)
+        self.assertEqual(page.locator("div button").count(), 1)
+        page.evaluate("document.body.insertAdjacentHTML('beforeend','<button>Выключить микрофон</button>')")
+        with self.assertRaisesRegex(CaptureError, "device_state"):
+            mute_devices(page.main_frame, check)
+
     def scenario(self,kind):
         counts={'joins':0,'pages':0}
         with tempfile.TemporaryDirectory() as temp:

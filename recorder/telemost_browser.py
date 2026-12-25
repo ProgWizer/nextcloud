@@ -41,6 +41,22 @@ def button(frame, label):
     return visible(frame.get_by_role("button", name=label, exact=True))
 
 
+def mute_devices(frame, wait):
+    # The sidebar call widget has a separate microphone. Only operate on
+    # meeting controls and fail closed if their state is still ambiguous.
+    controls = frame.locator("button:not(.yamb-call-widget-placement *)")
+    for device in ("микрофон", "камеру"):
+        off = "Включить " + device
+        on = "Выключить " + device
+        toggle = controls.and_(frame.get_by_role("button", name=re.compile(f"^({off}|{on})$")))
+        active = controls.and_(frame.get_by_role("button", name=on, exact=True))
+        muted = controls.and_(frame.get_by_role("button", name=off, exact=True))
+        wait(lambda: visible(toggle), 8, "device_state")
+        if visible(active) is not None:
+            active.click(timeout=3000)
+        wait(lambda: visible(toggle) and visible(muted), 5, "device_state")
+
+
 def guest_form(page):
     for frame in frames(page):
         field = visible(frame.get_by_role("textbox"))
@@ -130,11 +146,7 @@ def record_in_context(context, url, run, limit, max_bytes, audio, *, presence_se
     frame, field = wait(page,lambda:guest_form(page),20,"guest_form")
     # The participant name makes the recording bot's purpose visible in the call.
     field.fill("Транскрибатор — запись",timeout=5000)
-    for device in ("микрофон","камеру"):
-        enabled = button(frame,"Выключить "+device)
-        if enabled is not None:
-            enabled.click(timeout=3000)
-        wait(page,lambda:button(frame,"Включить "+device),5,"device_state")
+    mute_devices(frame, lambda condition, seconds, error: wait(page, condition, seconds, error))
     # Warm the local encoder before joining, so the first audible words are
     # captured too. Lobby-only audio is never published as a recorded meeting.
     (run/"prejoin-audio").touch()
@@ -285,24 +297,15 @@ def reconnect(context, old_page, url, *, cancelled, audio, deadline):
         initial = wait(lambda: guest_form(page) or button(page, 'Продолжить в браузере') or find_call(page),20,'guest_form')
         current = find_call(page)
         if current is not None:
-            for device in ('микрофон','камеру'):
-                enabled=button(current,'Выключить '+device)
-                if enabled is not None:enabled.click(timeout=3000)
-                wait(lambda:button(current,'Включить '+device),5,'device_state')
+            mute_devices(current, wait)
             return page, True
         if not isinstance(initial,tuple):initial.click(timeout=3000)
         frame, field = wait(lambda:guest_form(page),20,'guest_form')
         field.fill('Транскрибатор — запись',timeout=3000)
-        for device in ('микрофон','камеру'):
-            enabled=button(frame,'Выключить '+device)
-            if enabled is not None:enabled.click(timeout=3000)
-            wait(lambda:button(frame,'Включить '+device),5,'device_state')
+        mute_devices(frame, wait)
         wait(lambda:button(frame,'Подключиться'),5,'guest_form').click(timeout=3000)
         current = wait(lambda:find_call(page),120,'admission_timeout')
-        for device in ('микрофон','камеру'):
-            enabled=button(current,'Выключить '+device)
-            if enabled is not None:enabled.click(timeout=3000)
-            wait(lambda:button(current,'Включить '+device),5,'device_state')
+        mute_devices(current, wait)
         return page, True
     except CaptureError as error:
         if str(error) in {'cancelled','interrupted'}:raise
