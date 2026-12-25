@@ -3,9 +3,9 @@ import re
 import time
 from urllib.parse import urlsplit
 from telemost_bridge import MAX_BYTES, write_json
-from telemost_connection import RTC_OBSERVER, rtc_health, has_connection, post_call
+from telemost_connection import MEETING_HOSTS, meeting_origin, RTC_OBSERVER, rtc_health, has_connection, post_call
 
-ORIGIN = "https://telemost.yandex.ru"
+ORIGIN = "https://" + MEETING_HOSTS[0]
 END_CALL = "Выйти из встречи"
 WAITING = re.compile(r"комнат[аеуы] ожидания|организатор.*впустит|ожидайте допуска", re.I)
 ENDED = re.compile(r"^(?:(?:встреча|звонок|созвон) заверш[её]н[ао]?|"
@@ -26,7 +26,7 @@ class CaptureError(RuntimeError):
 
 
 def frames(page):
-    return [frame for frame in page.frames if urlsplit(frame.url).netloc == "telemost.yandex.ru"]
+    return [frame for frame in page.frames if meeting_origin(urlsplit(frame.url))]
 
 
 def visible(locator):
@@ -336,7 +336,8 @@ def capture(url, run, limit, max_bytes=MAX_BYTES, *, presence_settings=None):
                 from telemost_speaking import SAMPLE
                 context.add_init_script(RTC_OBSERVER)
                 context.add_init_script(SAMPLE)
-                context.grant_permissions(["microphone","camera"],origin=ORIGIN)
+                for host in MEETING_HOSTS:
+                    context.grant_permissions(["microphone","camera"],origin="https://" + host)
                 return record_in_context(context,url,run,limit,max_bytes,audio,presence_settings=presence_settings)
             finally:
                 browser.close()

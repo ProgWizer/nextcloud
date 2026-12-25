@@ -31,6 +31,16 @@ class ConnectionTests(unittest.TestCase):
         page.url='https://telemost.yandex.ru/@/chats'
         self.assertTrue(post_call(page))
 
+    def test_360_redirect_and_untrusted_origins(self):
+        page=SimpleNamespace(get_by_text=lambda *a,**k:SimpleNamespace(is_visible=lambda:True))
+        for origin, trusted in [('https://telemost.360.yandex.ru', True),
+                                ('https://telemost.360.yandex.ru.example.org', False),
+                                ('http://telemost.360.yandex.ru', False)]:
+            page.url=origin+'/@/chats'
+            page.frames=[SimpleNamespace(url=page.url)]
+            self.assertEqual(bool(capture.frames(page)),trusted)
+            self.assertEqual(post_call(page),trusted)
+
     def test_rtc_probe_does_not_return_identifiers(self):
         frame=SimpleNamespace(url='https://telemost.yandex.ru/j/12345678901234',
             locator=lambda selector:SimpleNamespace(get_attribute=lambda *a,**k:

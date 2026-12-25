@@ -3,6 +3,13 @@ import re
 import json
 from urllib.parse import urlsplit
 
+MEETING_HOSTS = ("telemost.yandex.ru", "telemost.360.yandex.ru")
+
+
+def meeting_origin(url):
+    return url.scheme == "https" and url.netloc in MEETING_HOSTS
+
+
 RTC_OBSERVER = r'''(() => {
     if (window.__meetingRtc || !window.RTCPeerConnection) return;
     const peers = [];
@@ -45,7 +52,7 @@ def rtc_health(page):
     total = {'known': False, 'connected': 0, 'failed': 0, 'disconnected': 0}
     try:
         for frame in page.frames:
-            if urlsplit(frame.url).hostname != 'telemost.yandex.ru':
+            if not meeting_origin(urlsplit(frame.url)):
                 continue
             raw = frame.locator('html').get_attribute('data-meeting-rtc', timeout=500)
             sample = json.loads(raw) if raw and len(raw)<1024 else {}
@@ -72,7 +79,7 @@ def post_call(page):
     """The rating screen proves participation ended, not why or completeness."""
     try:
         url = urlsplit(page.url)
-        if url.hostname != 'telemost.yandex.ru' or not re.fullmatch(r'/@/chats/?', url.path):
+        if not meeting_origin(url) or not re.fullmatch(r'/@/chats/?', url.path):
             return False
         return page.get_by_text('Оцените качество связи', exact=True).is_visible()
     except Exception:

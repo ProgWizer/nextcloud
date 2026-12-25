@@ -33,17 +33,29 @@ ACTIVE = "Активные встречи"
 _card_lock = asyncio.Lock()
 
 
+TELEMOST_HOSTS = ("telemost.yandex.ru", "telemost.360.yandex.ru")
+
+
+def meeting_url(raw):
+    try:
+        value = urlsplit(raw.rstrip(").,;!?"))
+    except ValueError:
+        return None
+    if value.scheme == "https" and value.netloc in TELEMOST_HOSTS and re.fullmatch(r"/j/[0-9]{8,20}", value.path):
+        # Both hosts address the same room. Keep one key and the worker's wire format.
+        return "https://telemost.yandex.ru" + value.path
+    return None
+
+
 def links(message):
     text = message.text or message.caption or ""
     urls = re.findall(r"https?://[^\s<>\"']+", text)
     urls += [entity.url for entity in (message.entities or message.caption_entities or []) if entity.url]
     found = []
     for raw in urls:
-        value = urlsplit(raw.rstrip(").,;!?"))
-        if value.scheme == "https" and value.netloc == "telemost.yandex.ru" and re.fullmatch(r"/j/[0-9]{8,20}", value.path):
-            url = "https://telemost.yandex.ru" + value.path
-            if url not in found:
-                found.append(url)
+        url = meeting_url(raw)
+        if url and url not in found:
+            found.append(url)
     return found
 
 
@@ -411,6 +423,7 @@ async def entry(message):
             await message.answer("Пришлите ссылку на встречу Телемоста — я сразу подключусь и начну запись. Проект можно выбрать после созвона.",
                                  reply_markup=ui.markup([[ui.button("Отменить подключение", "tm:cancel:wait")]]))
             return
+        parts[1] = meeting_url(parts[1]) or parts[1]
         room_id(parts[1])
         if len(parts) == 2:
             await begin(message, user, parts[1])
@@ -435,7 +448,7 @@ async def selection_message(message):
     urls=links(message)
     is_link=bool(urls)
     mode = store.get_input_mode(user)
-    looks_like_link = text.startswith(("https://telemost.yandex.ru/", "http://telemost.yandex.ru/"))
+    looks_like_link = any(text.startswith((f"https://{host}/", f"http://{host}/")) for host in TELEMOST_HOSTS)
     if not is_link and not looks_like_link and mode != "telemost":
         raise SkipHandler()
     if not history_ui.allowed(message, user):

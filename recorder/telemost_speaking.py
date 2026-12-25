@@ -2,7 +2,7 @@
 import json,os,time
 
 SAMPLE=r"""(() => {
- if(location.hostname==='telemost.yandex.ru'){
+ if(['https://telemost.yandex.ru','https://telemost.360.yandex.ru'].includes(location.origin)){
   const queue=[];
 
   function sample(){
